@@ -306,7 +306,17 @@ describe("pollGithubRepository", () => {
     // The repository watermark does not move: the entity is only half read.
     expect(first.nextCursor?.updatedAt).toBe(CURSOR.updatedAt);
     expect(first.nextCursor?.continuation).toEqual({
-      listing: { since: "2026-11-17T07:59:59Z", page: 1, announceSince: CURSOR.updatedAt },
+      listing: {
+        since: "2026-11-17T07:59:59Z",
+        page: 1,
+        announceSince: CURSOR.updatedAt,
+        delivered: [
+          "github:issue_comment:5001",
+          "github:issue_comment:5002",
+          "github:pull_request_review:7001",
+          "github:pull_request_review:7002",
+        ],
+      },
       entity: {
         entityNumber: 12,
         commentsDone: false,
@@ -546,6 +556,83 @@ describe("pollGithubRepository", () => {
     expect(second.webhooks.map((webhook) => webhook.deliveryId)).toContain("github:issue:9014:opened");
   });
 
+  it("withholds an event the same catch-up run already delivered", async () => {
+    // A rebase replays the drained prefix, and an entity updated between passes
+    // comes back with the same `opened` and the same comment ids. Three
+    // entities, a page budget of two, the first one updated between passes so it
+    // moved to the end of the listing: the rebase recovered the unread entity,
+    // and then re-delivered the first entity's creation and comment.
+    const t0 = "2026-11-17T08:22:00Z";
+    const t9 = "2026-11-17T08:40:00Z";
+    let shifted = false;
+    const row = (number: number): Record<string, unknown> =>
+      issueRow({
+        id: 9000 + number,
+        number,
+        created_at: t0,
+        updated_at: t0,
+        html_url: `https://github.com/${REPOSITORY}/pull/${number}`,
+      });
+    const row12 = row(12);
+    const row13 = row(13);
+    const row14 = row(14);
+    const { fetch } = fetchStub((url) => {
+      const page = Number(url.searchParams.get("page"));
+      const since = url.searchParams.get("since") ?? "";
+      const number = Number(url.pathname.split("/").at(-2));
+      if (url.pathname.endsWith("/issues")) {
+        const ordered = shifted ? [row13, row14, { ...row12, updated_at: t9 }] : [row12, row13, row14];
+        const visible = ordered.filter((entry) => String(entry.updated_at) > since);
+        return { body: visible.length >= page ? [visible[page - 1]] : [] };
+      }
+      if (url.pathname.endsWith("/comments")) {
+        return { body: page === 1 ? [commentRow({ id: 6000 + number, created_at: "2026-11-17T08:22:30Z" })] : [] };
+      }
+      return { body: [] };
+    });
+
+    const first = await pollGithubRepository({
+      organizationId: ORGANIZATION_ID,
+      repository: REPOSITORY,
+      cursor: CURSOR,
+      fetch,
+      perPage: 1,
+      maxPages: 2,
+    });
+    expect(first.truncated).toBe(true);
+    expect(first.repeated).toBe(0);
+    // The run carries what it delivered, because the next pass may replay it.
+    expect(first.nextCursor?.continuation?.listing?.delivered).toEqual([
+      "github:issue:9012:opened",
+      "github:issue_comment:6012",
+      "github:issue:9013:opened",
+      "github:issue_comment:6013",
+    ]);
+
+    shifted = true;
+    const second = await pollGithubRepository({
+      organizationId: ORGANIZATION_ID,
+      repository: REPOSITORY,
+      cursor: first.nextCursor,
+      fetch,
+      perPage: 1,
+      maxPages: 4,
+    });
+    expect(second.rebased).toBe(true);
+    // 14 is unread and arrives; 12's creation and comment were delivered by the
+    // pass that capped out, so the run withholds the replays and counts them
+    // apart from what it would deliver instead of reporting two deliveries.
+    expect(second.webhooks.map((webhook) => webhook.deliveryId)).toEqual([
+      "github:issue:9014:opened",
+      "github:issue_comment:6014",
+    ]);
+    expect(second.repeated).toBe(2);
+    const deliveredFirst = new Set(first.webhooks.map((webhook) => webhook.deliveryId));
+    expect(second.webhooks.filter((webhook) => deliveredFirst.has(webhook.deliveryId))).toEqual([]);
+    // The run finished, so nothing is left to suppress in the next one.
+    expect(second.nextCursor?.continuation).toBeNull();
+  });
+
   it("keeps same-second entities that span multiple polls", async () => {
     // GitHub's `since` is strictly after the timestamp it is given, so asking
     // from the watermark's own second hid every entity that shared it. Three
@@ -591,7 +678,12 @@ describe("pollGithubRepository", () => {
       "github:issue_comment:6013",
     ]);
     expect(first.nextCursor?.continuation).toEqual({
-      listing: { since: "2026-11-17T07:59:59Z", page: 3, announceSince: CURSOR.updatedAt },
+      listing: {
+        since: "2026-11-17T07:59:59Z",
+        page: 3,
+        announceSince: CURSOR.updatedAt,
+        delivered: ["github:issue_comment:6012", "github:issue_comment:6013"],
+      },
       entity: null,
     });
 

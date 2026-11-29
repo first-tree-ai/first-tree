@@ -14,6 +14,14 @@ const DEFAULT_PER_PAGE = 100;
  * must not advance the watermark past what it read.
  */
 const DEFAULT_MAX_PAGES = 5;
+/**
+ * Delivery IDs one catch-up run remembers so that a re-read cannot deliver the
+ * same event twice. A rebase replays the drained prefix, and an entity updated
+ * between passes comes back with the same `opened` and the same comment ids;
+ * without the set the run counts both copies as deliveries. Trimmed
+ * oldest-first: the page cap bounds how far back a rebase can reach.
+ */
+const MAX_RUN_DELIVERIES = 1_000;
 
 function readString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -122,6 +130,15 @@ export type GithubPollListingProgress = {
    * was never delivered.
    */
   announceSince: string;
+  /**
+   * Delivery IDs this catch-up run already recorded, newest last.
+   *
+   * The run outlives the pass that started it: it is unfinished exactly while a
+   * continuation is stored, so the ids it carries describe the same window the
+   * pinned `announceSince` does. Cleared with the continuation when the run
+   * finishes, which is what keeps a *new* run from suppressing a real event.
+   */
+  delivered?: string[] | null;
 };
 
 export type GithubPollEntityProgress = {
@@ -425,6 +442,14 @@ export type PollGithubRepositoryResult = {
    * instead of reading the dry run as "steady state, nothing to do".
    */
   rebased: boolean;
+  /**
+   * Events this pass withheld because the catch-up run already recorded the same
+   * delivery id — the replayed prefix of a rebase, mainly.
+   *
+   * Counted apart from `webhooks` on purpose: a run that re-reads its prefix
+   * would otherwise look like it delivered the same event twice.
+   */
+  repeated: number;
 };
 
 /**
@@ -471,8 +496,30 @@ export async function pollGithubRepository(input: PollGithubRepositoryInput): Pr
   const webhooks: PolledGithubWebhook[] = [];
   let dropped = 0;
   let requests = 0;
+  // A catch-up run spans several passes, so what it already recorded travels in
+  // the continuation instead of living in this call: the rebase below re-reads
+  // the drained prefix, and an entity updated between passes comes back with
+  // the same `opened` and the same comment ids.
+  const recordedInRun: string[] = [...(listingProgress?.delivered ?? [])];
+  const recorded = new Set(recordedInRun);
+  let repeated = 0;
 
   const record = (deliveryId: string, eventType: string, payload: Record<string, unknown>): void => {
+    if (recorded.has(deliveryId)) {
+      // Replayed prefix, not a new event: withheld and counted apart so the dry
+      // run never reports one change as two deliveries.
+      repeated += 1;
+      return;
+    }
+    recorded.add(deliveryId);
+    recordedInRun.push(deliveryId);
+    if (recordedInRun.length > MAX_RUN_DELIVERIES) {
+      // The page cap bounds how far back a rebase can reach, so the oldest ids
+      // are the ones a later pass cannot meet again.
+      for (const expired of recordedInRun.splice(0, recordedInRun.length - MAX_RUN_DELIVERIES)) {
+        recorded.delete(expired);
+      }
+    }
     const webhook = normalizeGithubWebhook(eventType, payload, ingressFor(deliveryId));
     if (webhook.event === null) {
       // The listing changed, but the shared normalizer drops this shape on
@@ -655,7 +702,7 @@ export async function pollGithubRepository(input: PollGithubRepositoryInput): Pr
         nextCursor: {
           ...(nextCursor ?? { updatedAt: since, entityNumber: 0 }),
           continuation: {
-            listing: { since: listingSince, page: listingPage, announceSince },
+            listing: { since: listingSince, page: listingPage, announceSince, delivered: recordedInRun },
             entity: {
               entityNumber: number,
               commentsDone,
@@ -669,6 +716,7 @@ export async function pollGithubRepository(input: PollGithubRepositoryInput): Pr
         },
         truncated: true,
         rebased,
+        repeated,
       };
     }
 
@@ -684,7 +732,7 @@ export async function pollGithubRepository(input: PollGithubRepositoryInput): Pr
   // next page carry that progress, so the next pass continues there instead
   // of starting over.
   const pendingListing: GithubPollListingProgress | null = listing.truncated
-    ? { since: listingSince, page: listing.nextPage, announceSince }
+    ? { since: listingSince, page: listing.nextPage, announceSince, delivered: recordedInRun }
     : null;
   return {
     requests,
@@ -696,6 +744,7 @@ export async function pollGithubRepository(input: PollGithubRepositoryInput): Pr
     },
     truncated,
     rebased,
+    repeated,
   };
 }
 
@@ -794,6 +843,8 @@ export type GithubPollDryRunSummary = {
   truncated: number;
   /** Passes that could not trust the recorded page and re-read from page one. */
   rebased: number;
+  /** Events withheld because the run already recorded the same delivery id. */
+  repeated: number;
 };
 
 /**
@@ -818,6 +869,7 @@ export async function runGithubPollDryRunOnce(options: {
     failures: 0,
     truncated: 0,
     rebased: 0,
+    repeated: 0,
   };
   if (options.targets.length === 0) {
     log.info("github poll dry run: no targets configured");
@@ -839,6 +891,7 @@ export async function runGithubPollDryRunOnce(options: {
       summary.requests += result.requests;
       summary.wouldDeliver += result.webhooks.length;
       summary.dropped += result.dropped;
+      summary.repeated += result.repeated;
       if (result.truncated) summary.truncated += 1;
       if (result.rebased) summary.rebased += 1;
       log.info(
@@ -847,6 +900,7 @@ export async function runGithubPollDryRunOnce(options: {
           requests: result.requests,
           wouldDeliver: result.webhooks.length,
           dropped: result.dropped,
+          repeated: result.repeated,
           truncated: result.truncated,
           rebased: result.rebased,
           cursor: result.nextCursor,
