@@ -633,6 +633,100 @@ describe("pollGithubRepository", () => {
     expect(second.nextCursor?.continuation).toBeNull();
   });
 
+  it("stops delivering when the run spends its delivery-id budget", async () => {
+    // The page cap bounds pages, not events: an entity carries its own
+    // paginated comments, so a run still inside the listing budget records far
+    // more ids than it may keep. Past the budget it cannot recognise a replay,
+    // and a rebase re-reads entities it would have to guess about — one entity
+    // with 350 comments replays 351 events on its own. Guessing would report one
+    // change twice, so the run withholds and says its observation is partial.
+    const t0 = "2026-11-17T08:22:00Z";
+    const t9 = "2026-11-17T08:40:00Z";
+    const numbers = Array.from({ length: 501 }, (_, index) => 100 + index);
+    const first = numbers[0];
+    // Ids of their own: sharing them with the one-comment entities would make
+    // the run read two different comments as one delivery.
+    const busy = Array.from({ length: 350 }, (_, index) => 70_000 + index);
+    let shifted = false;
+    const { fetch } = fetchStub((url) => {
+      const page = Number(url.searchParams.get("page"));
+      const perPage = Number(url.searchParams.get("per_page") ?? 100);
+      const since = url.searchParams.get("since") ?? "";
+      if (url.pathname.endsWith("/issues")) {
+        const visible = numbers
+          .map((number) =>
+            issueRow({
+              id: 9000 + number,
+              number,
+              created_at: t0,
+              updated_at: number === first && shifted ? t9 : t0,
+              html_url: `https://github.com/${REPOSITORY}/pull/${number}`,
+            }),
+          )
+          .filter((entry) => String(entry.updated_at) > since)
+          // GitHub answers `sort=updated`: an entity updated between passes
+          // moves to the end of the listing, which is what makes the recorded
+          // page number meaningless.
+          .sort((left, right) =>
+            String(left.updated_at) === String(right.updated_at)
+              ? Number(left.number) - Number(right.number)
+              : String(left.updated_at) < String(right.updated_at)
+                ? -1
+                : 1,
+          );
+        return { body: visible.slice((page - 1) * perPage, page * perPage) };
+      }
+      if (url.pathname.endsWith("/comments")) {
+        const number = Number(url.pathname.split("/").at(-2));
+        const ids = number === first ? busy : [6000 + number];
+        return {
+          body: ids.slice((page - 1) * perPage, page * perPage).map((id) => commentRow({ id, created_at: t0 })),
+        };
+      }
+      return { body: [] };
+    });
+
+    const pass1 = await pollGithubRepository({
+      organizationId: ORGANIZATION_ID,
+      repository: REPOSITORY,
+      cursor: CURSOR,
+      fetch,
+    });
+    const passes = [pass1];
+
+    // 500 entities fit into the default page budget; one of them carries 350
+    // comments, so the run records 1,349 ids and keeps the first 1,000.
+    expect(pass1.truncated).toBe(true);
+    expect(pass1.repeated).toBe(0);
+    expect(pass1.withheld).toBe(349);
+    expect(pass1.incomplete).toBe(true);
+    expect(pass1.webhooks.length + pass1.dropped).toBe(1_000);
+    expect(pass1.nextCursor?.continuation?.listing?.delivered).toHaveLength(1_000);
+
+    // The busy entity moves to the end, so the recorded page cannot be trusted
+    // and a later pass reaches it again with all 351 of its events.
+    shifted = true;
+    let cursor = pass1.nextCursor;
+    for (let round = 0; round < 5 && cursor?.continuation !== null; round += 1) {
+      const next = await pollGithubRepository({
+        organizationId: ORGANIZATION_ID,
+        repository: REPOSITORY,
+        cursor,
+        fetch,
+      });
+      passes.push(next);
+      cursor = next.nextCursor;
+    }
+
+    const later = passes.slice(1);
+    // Not one event is delivered again: the replay is recognised because the
+    // run still holds every id it recorded, which is what the budget buys.
+    expect(later.flatMap((pass) => pass.webhooks.map((webhook) => webhook.deliveryId))).toEqual([]);
+    expect(later.reduce((total, pass) => total + pass.repeated, 0)).toBe(351);
+    expect(later.some((pass) => pass.incomplete)).toBe(true);
+    expect(cursor?.continuation).toBeNull();
+  });
+
   it("keeps same-second entities that span multiple polls", async () => {
     // GitHub's `since` is strictly after the timestamp it is given, so asking
     // from the watermark's own second hid every entity that shared it. Three

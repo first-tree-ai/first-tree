@@ -15,11 +15,14 @@ const DEFAULT_PER_PAGE = 100;
  */
 const DEFAULT_MAX_PAGES = 5;
 /**
- * Delivery IDs one catch-up run remembers so that a re-read cannot deliver the
- * same event twice. A rebase replays the drained prefix, and an entity updated
- * between passes comes back with the same `opened` and the same comment ids;
- * without the set the run counts both copies as deliveries. Trimmed
- * oldest-first: the page cap bounds how far back a rebase can reach.
+ * Delivery IDs one catch-up run may remember.
+ *
+ * The page cap does not bound how many that is: an entity carries its own
+ * paginated comments and reviews, so one pass can record thousands of ids while
+ * the listing is still well inside its budget. Past this many, a new id cannot
+ * be told apart from a replay the run has forgotten, and the run stops
+ * delivering rather than guess (see `withheld`/`incomplete`): the budget is a
+ * promise about duplicates, not a cache that silently drops the evidence.
  */
 const MAX_RUN_DELIVERIES = 1_000;
 
@@ -450,6 +453,19 @@ export type PollGithubRepositoryResult = {
    * would otherwise look like it delivered the same event twice.
    */
   repeated: number;
+  /**
+   * Events this pass withheld because the run had already spent its delivery-id
+   * budget and could no longer prove them new.
+   *
+   * A duplicate delivery cannot be detected downstream, a missing one can, so
+   * the run stops delivering at the budget instead of guessing.
+   */
+  withheld: number;
+  /**
+   * True once the run could no longer tell a replay from a new event, which
+   * means `webhooks` is a floor and not a complete observation.
+   */
+  incomplete: boolean;
 };
 
 /**
@@ -503,6 +519,8 @@ export async function pollGithubRepository(input: PollGithubRepositoryInput): Pr
   const recordedInRun: string[] = [...(listingProgress?.delivered ?? [])];
   const recorded = new Set(recordedInRun);
   let repeated = 0;
+  let withheld = 0;
+  let incomplete = false;
 
   const record = (deliveryId: string, eventType: string, payload: Record<string, unknown>): void => {
     if (recorded.has(deliveryId)) {
@@ -511,15 +529,18 @@ export async function pollGithubRepository(input: PollGithubRepositoryInput): Pr
       repeated += 1;
       return;
     }
+    if (recordedInRun.length >= MAX_RUN_DELIVERIES) {
+      // Past the budget this id cannot be told apart from a replay the run no
+      // longer remembers. Dropping the oldest ids instead would let a later
+      // pass deliver the same change twice, so the run withholds and says its
+      // observation is incomplete: a missing delivery is visible, a duplicate
+      // is not.
+      incomplete = true;
+      withheld += 1;
+      return;
+    }
     recorded.add(deliveryId);
     recordedInRun.push(deliveryId);
-    if (recordedInRun.length > MAX_RUN_DELIVERIES) {
-      // The page cap bounds how far back a rebase can reach, so the oldest ids
-      // are the ones a later pass cannot meet again.
-      for (const expired of recordedInRun.splice(0, recordedInRun.length - MAX_RUN_DELIVERIES)) {
-        recorded.delete(expired);
-      }
-    }
     const webhook = normalizeGithubWebhook(eventType, payload, ingressFor(deliveryId));
     if (webhook.event === null) {
       // The listing changed, but the shared normalizer drops this shape on
@@ -717,6 +738,8 @@ export async function pollGithubRepository(input: PollGithubRepositoryInput): Pr
         truncated: true,
         rebased,
         repeated,
+        withheld,
+        incomplete,
       };
     }
 
@@ -745,6 +768,8 @@ export async function pollGithubRepository(input: PollGithubRepositoryInput): Pr
     truncated,
     rebased,
     repeated,
+    withheld,
+    incomplete,
   };
 }
 
@@ -845,6 +870,10 @@ export type GithubPollDryRunSummary = {
   rebased: number;
   /** Events withheld because the run already recorded the same delivery id. */
   repeated: number;
+  /** Events withheld because the run had spent its delivery-id budget. */
+  withheld: number;
+  /** Repository polls whose observation could not be deduplicated to the end. */
+  incomplete: number;
 };
 
 /**
@@ -870,6 +899,8 @@ export async function runGithubPollDryRunOnce(options: {
     truncated: 0,
     rebased: 0,
     repeated: 0,
+    withheld: 0,
+    incomplete: 0,
   };
   if (options.targets.length === 0) {
     log.info("github poll dry run: no targets configured");
@@ -892,6 +923,8 @@ export async function runGithubPollDryRunOnce(options: {
       summary.wouldDeliver += result.webhooks.length;
       summary.dropped += result.dropped;
       summary.repeated += result.repeated;
+      summary.withheld += result.withheld;
+      if (result.incomplete) summary.incomplete += 1;
       if (result.truncated) summary.truncated += 1;
       if (result.rebased) summary.rebased += 1;
       log.info(
@@ -901,12 +934,27 @@ export async function runGithubPollDryRunOnce(options: {
           wouldDeliver: result.webhooks.length,
           dropped: result.dropped,
           repeated: result.repeated,
+          withheld: result.withheld,
+          incomplete: result.incomplete,
           truncated: result.truncated,
           rebased: result.rebased,
           cursor: result.nextCursor,
         },
         "github poll dry run: repository polled",
       );
+      if (result.incomplete) {
+        // The per-poll line above already carries the counts; this one says out
+        // loud that the run's observation stops where its id budget did, so a
+        // quiet repository and a truncated one cannot read the same.
+        log.warn(
+          {
+            repository: target.repository,
+            withheld: result.withheld,
+            wouldDeliver: result.webhooks.length,
+          },
+          "github poll dry run: observation incomplete, delivery-id budget exhausted",
+        );
+      }
       for (const webhook of result.webhooks) {
         log.info(
           {
