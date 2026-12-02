@@ -859,6 +859,23 @@ function dryRunStateKey(target: GithubPollTarget): string {
   return `${target.organizationId}\u0000${target.repository}`;
 }
 
+/**
+ * Repositories each state is polling right now.
+ *
+ * Keyed by the state map: the rule is one poll per cursor, so two independent
+ * states (a test, a second replica) must not block each other, and a module
+ * level set would leak between them.
+ */
+const inFlightByState = new WeakMap<GithubPollDryRunState, Set<string>>();
+
+function inFlightFor(state: GithubPollDryRunState): Set<string> {
+  const existing = inFlightByState.get(state);
+  if (existing) return existing;
+  const created = new Set<string>();
+  inFlightByState.set(state, created);
+  return created;
+}
+
 export type GithubPollDryRunSummary = {
   repositories: number;
   requests: number;
@@ -874,6 +891,8 @@ export type GithubPollDryRunSummary = {
   withheld: number;
   /** Repository polls whose observation could not be deduplicated to the end. */
   incomplete: number;
+  /** Repositories skipped because the previous tick had not finished them. */
+  skipped: number;
 };
 
 /**
@@ -901,6 +920,7 @@ export async function runGithubPollDryRunOnce(options: {
     repeated: 0,
     withheld: 0,
     incomplete: 0,
+    skipped: 0,
   };
   if (options.targets.length === 0) {
     log.info("github poll dry run: no targets configured");
@@ -908,6 +928,21 @@ export async function runGithubPollDryRunOnce(options: {
   }
 
   for (const target of options.targets) {
+    // A tick can fire again before the previous one finished. Two passes on one
+    // cursor each build their own delivery-id set from the same starting point,
+    // so each delivers the events it sees and the pass that finishes last writes
+    // its older cursor over the newer one. One poll per repository at a time.
+    const key = dryRunStateKey(target);
+    const inFlight = inFlightFor(options.state);
+    if (inFlight.has(key)) {
+      summary.skipped += 1;
+      log.warn(
+        { repository: target.repository },
+        "github poll dry run: previous poll still running, skipping this tick",
+      );
+      continue;
+    }
+    inFlight.add(key);
     try {
       const result = await pollGithubRepository({
         organizationId: target.organizationId,
@@ -980,6 +1015,8 @@ export async function runGithubPollDryRunOnce(options: {
         },
         "github poll dry run: poll failed",
       );
+    } finally {
+      inFlight.delete(key);
     }
   }
   return summary;

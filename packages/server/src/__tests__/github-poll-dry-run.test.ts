@@ -1046,4 +1046,76 @@ describe("runGithubPollDryRunOnce", () => {
     // The healthy repository was still polled.
     expect(summary.requests).toBeGreaterThan(0);
   });
+
+  it("does not let a second tick share the cursor of a running poll", async () => {
+    // The interval does not wait for the previous tick. Two passes reading one
+    // cursor each build their own delivery-id set from the same starting point,
+    // so both deliver what they see, and the pass that ends last writes its older
+    // cursor over the newer one — the same event twice and a cursor that went
+    // backwards.
+    const t0 = "2026-11-17T08:22:00Z";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    const fetchImpl: GithubPollFetch = async (raw) => {
+      const url = new URL(raw);
+      if (!held && url.pathname.endsWith("/issues")) {
+        // The older pass is parked here, mid-listing, when the next tick fires.
+        held = true;
+        await gate;
+      }
+      const body = url.pathname.endsWith("/issues")
+        ? [issueRow({ id: 9001, number: 12, created_at: t0, updated_at: t0 })]
+        : [];
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => body } as GithubPollResponse;
+    };
+    const state = createGithubPollDryRunState();
+    const targets = [{ organizationId: ORGANIZATION_ID, repository: REPOSITORY }];
+    const now = () => new Date("2026-11-17T08:05:00Z");
+
+    const first = runGithubPollDryRunOnce({ targets, state, fetch: fetchImpl, now });
+    // The first pass reached the held request synchronously; a second tick now.
+    expect(held).toBe(true);
+    const second = await runGithubPollDryRunOnce({ targets, state, fetch: fetchImpl, now });
+
+    expect(second.skipped).toBe(1);
+    expect(second.wouldDeliver).toBe(0);
+    // The skipped tick must not touch the cursor the running pass owns.
+    expect(state.size).toBe(0);
+
+    release();
+    const firstResult = await first;
+    expect(firstResult.skipped).toBe(0);
+    // The running pass owns the cursor: it is the only writer, so the watermark
+    // it establishes cannot be overwritten by a pass that started earlier.
+    expect(state.size).toBe(1);
+    expect(state.get(`${ORGANIZATION_ID}\u0000${REPOSITORY}`)?.continuation).toBeNull();
+  });
+
+  it("polls the same repository again once the previous pass finished", async () => {
+    // The guard is per in-flight pass, not a one-shot lock: a finished poll must
+    // not stop the next tick.
+    const t0 = "2026-11-17T08:22:00Z";
+    const { fetch } = fetchStub((url) =>
+      url.pathname.endsWith("/issues")
+        ? { body: [issueRow({ id: 9001, number: 12, created_at: t0, updated_at: t0 })] }
+        : { body: [] },
+    );
+    const state = createGithubPollDryRunState();
+    const targets = [{ organizationId: ORGANIZATION_ID, repository: REPOSITORY }];
+    const now = () => new Date("2026-11-17T08:05:00Z");
+
+    const first = await runGithubPollDryRunOnce({ targets, state, fetch, now });
+    const second = await runGithubPollDryRunOnce({ targets, state, fetch, now });
+
+    expect(first.skipped).toBe(0);
+    expect(second.skipped).toBe(0);
+    // The first tick only establishes the watermark (a poll never backfills);
+    // the second one is the tick that sees the change and delivers it once.
+    expect(first.wouldDeliver).toBe(0);
+    expect(second.wouldDeliver).toBe(1);
+    expect(second.requests).toBeGreaterThan(0);
+  });
 });
