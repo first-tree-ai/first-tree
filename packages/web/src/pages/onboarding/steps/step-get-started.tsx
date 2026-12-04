@@ -197,19 +197,32 @@ function ByoSetup({
     queryFn: () => getContextEnablementHandoff(organizationId ?? "", "codex", "onboarding"),
     enabled: Boolean(organizationId) && contextState === "ready",
   });
+  const opencodeHandoff = useQuery({
+    queryKey: ["onboarding", "member-byo-handoff", organizationId, "opencode", "onboarding"],
+    queryFn: () => getContextEnablementHandoff(organizationId ?? "", "opencode", "onboarding"),
+    enabled: Boolean(organizationId) && contextState === "ready",
+  });
   const handoffReady =
     !claudeHandoff.isFetching &&
     !codexHandoff.isFetching &&
+    !opencodeHandoff.isFetching &&
     !claudeHandoff.isError &&
     !codexHandoff.isError &&
+    !opencodeHandoff.isError &&
     Boolean(claudeHandoff.data) &&
-    Boolean(codexHandoff.data);
+    Boolean(codexHandoff.data) &&
+    Boolean(opencodeHandoff.data);
   const setupPrompt =
-    contextState === "ready" && claudeHandoff.data && codexHandoff.data && cliCommand && organizationId
+    contextState === "ready" &&
+    claudeHandoff.data &&
+    codexHandoff.data &&
+    opencodeHandoff.data &&
+    cliCommand &&
+    organizationId
       ? buildByoSetupPrompt({
           organizationId,
           bootstrapCommand: cliCommand,
-          handoffs: [claudeHandoff.data, codexHandoff.data],
+          handoffs: [claudeHandoff.data, codexHandoff.data, opencodeHandoff.data],
           intent: "onboarding",
         })
       : null;
@@ -242,7 +255,7 @@ function ByoSetup({
         </div>
       ) : organizationId ? (
         <div className="flex flex-col" style={{ gap: "var(--sp-4)" }}>
-          {claudeHandoff.isError || codexHandoff.isError ? (
+          {claudeHandoff.isError || codexHandoff.isError || opencodeHandoff.isError ? (
             <div className="flex flex-col" style={{ gap: "var(--sp-3)" }}>
               <FlowHint tone="error" role="alert">
                 {g.byoHandoffError}
@@ -254,6 +267,7 @@ function ByoSetup({
                   onClick={() => {
                     void claudeHandoff.refetch();
                     void codexHandoff.refetch();
+                    void opencodeHandoff.refetch();
                   }}
                 >
                   {g.byoRetryPrompt}
@@ -263,7 +277,7 @@ function ByoSetup({
           ) : (
             <ByoSetupPromptCard
               key={setupPrompt ?? "preparing"}
-              provider="Claude Code or Codex"
+              provider="Claude Code, Codex, or OpenCode"
               team={claudeHandoff.data?.teamDisplayName ?? teamDisplayName ?? "Your team"}
               prompt={setupPrompt}
             />

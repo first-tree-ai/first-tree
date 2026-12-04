@@ -153,7 +153,7 @@ describe("onboarding preview review surface", () => {
     expect(entryPanel.textContent).not.toContain("What happens next");
     expect(entryPanel.textContent).not.toContain("You can set up or change your agent later in Settings.");
     expect(entryPanel.textContent).not.toContain("Start with a Team agent");
-    expect(entryPanel.textContent).not.toContain("Claude Code or Codex");
+    expect(entryPanel.textContent).not.toContain("Claude Code, Codex, or OpenCode");
     await act(async () => entry.root.unmount());
 
     window.history.replaceState(
@@ -171,12 +171,12 @@ describe("onboarding preview review surface", () => {
     expect(teamPicker.container.textContent).toContain("Dev Assistant");
     expect(teamPicker.container.textContent).toContain("Run by Zhang Wei");
     expect(teamPicker.container.textContent).toContain("Uses Zhang Wei's connected computer and coding plan");
-    expect(teamPicker.container.textContent).toContain("Use the Context Tree in Claude Code or Codex");
+    expect(teamPicker.container.textContent).toContain("Use the Context Tree in Claude Code, Codex, or OpenCode");
     expect(teamPicker.container.textContent).toContain("Add this team's Context Tree to one local project");
     expect(teamPicker.container.textContent).not.toContain("Copy setup prompt");
     expect(
       Array.from(teamPicker.container.querySelectorAll("button")).some((button) =>
-        button.textContent?.includes("Use the Context Tree in Claude Code or Codex"),
+        button.textContent?.includes("Use the Context Tree in Claude Code, Codex, or OpenCode"),
       ),
     ).toBe(true);
     await act(async () => teamPicker.root.unmount());
@@ -198,7 +198,7 @@ describe("onboarding preview review surface", () => {
     );
 
     expect(container.textContent).toContain("Set up your First Tree agent");
-    expect(container.textContent).toContain("Use the Context Tree in Claude Code or Codex");
+    expect(container.textContent).toContain("Use the Context Tree in Claude Code, Codex, or OpenCode");
     expect(container.textContent).toContain("Back");
     expect(container.textContent).toContain("Continue without your own agent");
     expect(container.textContent).not.toContain("Pick a team agent");
@@ -207,7 +207,7 @@ describe("onboarding preview review surface", () => {
     expect(container.textContent).not.toContain("Copy setup prompt");
     expect(
       Array.from(container.querySelectorAll("button")).some((button) =>
-        button.textContent?.includes("Use the Context Tree in Claude Code or Codex"),
+        button.textContent?.includes("Use the Context Tree in Claude Code, Codex, or OpenCode"),
       ),
     ).toBe(true);
 
@@ -566,7 +566,7 @@ describe("onboarding preview review surface", () => {
     await waitForText(container, "first-tree login ft_");
     await waitForText(container, "context enable --provider 'claude-code' --team 'org-acme'");
     expect(container.textContent).toContain("Setup prompt");
-    expect(container.textContent).toContain("Claude Code or Codex for Gandy's team");
+    expect(container.textContent).toContain("Claude Code, Codex, or OpenCode for Gandy's team");
     expect(container.textContent).toContain("Connects this computer if needed");
     expect(container.textContent).toContain("enables Team Context for this local project");
     expect(container.textContent).toContain("zero, one, or many source repositories");
@@ -590,7 +590,7 @@ describe("onboarding preview review surface", () => {
       </MemoryRouter>,
     );
 
-    await waitForText(container, "Claude Code or Codex for Gandy's team");
+    await waitForText(container, "Claude Code, Codex, or OpenCode for Gandy's team");
     await waitForText(container, "View full prompt");
     expect(container.textContent).not.toContain("Run this command in your terminal");
     expect(container.textContent).not.toContain("Run manually in Terminal");

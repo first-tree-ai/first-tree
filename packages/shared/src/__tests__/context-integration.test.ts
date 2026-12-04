@@ -140,6 +140,7 @@ describe("context integration contracts", () => {
         providers: {
           codex: { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
           "claude-code": { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
+          opencode: { adapterVersion: "1.0.1", adapterDigest: DIGEST, minimumVersion: "1.18.7" },
         },
       }).policyDigest,
     ).toBe(DIGEST);
@@ -157,6 +158,59 @@ describe("context integration contracts", () => {
         phase: "provider_installing",
       }).phase,
     ).toBe("provider_installing");
+  });
+
+  it("accepts opencode as a BYO Context provider across grants, manifests, and loader responses", () => {
+    expect(
+      contextIntegrationConfigSchema.safeParse({
+        schemaVersion: 3,
+        grants: [
+          {
+            provider: "opencode",
+            organizationId: "org_acme",
+            activationScope: { kind: "global" },
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    const release = contextIntegrationReleaseManifestSchema.parse({
+      schemaVersion: 1,
+      version: "1.0.0",
+      channel: "prod",
+      bundleDigest: DIGEST,
+      policyDigest: DIGEST,
+      core: {
+        digest: DIGEST,
+        policy: { path: "policy/context-tree-policy.md", digest: DIGEST },
+        skills: {
+          "first-tree-read": { path: "skills/first-tree-read/SKILL.md", digest: DIGEST },
+          "first-tree-write": { path: "skills/first-tree-write/SKILL.md", digest: DIGEST },
+        },
+      },
+      providers: {
+        codex: { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
+        "claude-code": { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
+        opencode: { adapterVersion: "1.0.1", adapterDigest: DIGEST, minimumVersion: "1.18.7" },
+      },
+    });
+    expect(release.providers.opencode).toEqual({
+      adapterVersion: "1.0.1",
+      adapterDigest: DIGEST,
+      minimumVersion: "1.18.7",
+    });
+
+    expect(
+      contextIntegrationInstallJournalSchema.safeParse({
+        schemaVersion: 1,
+        provider: "opencode",
+        operation: "install",
+        previousBundleDigest: DIGEST,
+        targetBundleDigest: DIGEST,
+        startedAt: "2026-07-28T00:00:00.000Z",
+        phase: "provider_installing",
+      }).success,
+    ).toBe(true);
   });
 
   it("requires an exact First Tree invocation in BYO loader responses", () => {

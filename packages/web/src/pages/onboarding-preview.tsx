@@ -548,7 +548,11 @@ function handleNet(rawUrl: string): Promise<Response> | Response | null {
     p === `/orgs/${ORG_ID}/context-enablement/handoff` &&
     (activeNet.personalContextHandoff || activeNet.hasCodeRepository)
   ) {
-    const selectedProvider = rawUrl.includes("provider=codex") ? "codex" : "claude-code";
+    const selectedProvider = rawUrl.includes("provider=codex")
+      ? "codex"
+      : rawUrl.includes("provider=opencode")
+        ? "opencode"
+        : "claude-code";
     const intent = rawUrl.includes("intent=onboarding") ? "onboarding" : "settings";
     return jsonResponse({
       protocolVersion: 1,
