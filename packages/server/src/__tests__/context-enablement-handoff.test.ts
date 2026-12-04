@@ -59,4 +59,29 @@ describe("Context enablement handoff", () => {
     expect(response.json().workingDirectoryInstruction).toContain("host-provided Claude project directory");
     expect(response.body).not.toContain("--complete-onboarding");
   });
+
+  it("authors an OpenCode handoff with an honest cwd-based working-directory instruction", async () => {
+    const app = getApp();
+    const admin = await createTestAdmin(app);
+    const response = await app.inject({
+      method: "GET",
+      url: `/api/v1/orgs/${admin.organizationId}/context-enablement/handoff?provider=opencode`,
+      headers: { authorization: `Bearer ${admin.accessToken}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      protocolVersion: 1,
+      organizationId: admin.organizationId,
+      provider: "opencode",
+      intent: "settings",
+    });
+    expect(response.json().command).toBe(
+      `~/.local/bin/first-tree-staging --json context enable --provider 'opencode' --team '${admin.organizationId}' --plan`,
+    );
+    expect(response.json().workingDirectoryInstruction).toContain("real canonical cwd");
+    expect(response.json().workingDirectoryInstruction).toContain("OpenCode");
+    expect(response.json().workingDirectoryInstruction).not.toContain("Codex");
+    expect(response.body).not.toContain("--no-start");
+  });
 });

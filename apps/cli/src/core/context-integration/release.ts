@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  CONTEXT_INTEGRATION_PROVIDERS,
   type ContextIntegrationProvider,
   type ContextIntegrationReleaseManifest,
   contextIntegrationReleaseManifestSchema,
@@ -55,7 +56,7 @@ export function resolveContextIntegrationRelease(
 }
 
 export function verifyContextIntegrationRelease(release: ContextIntegrationRelease): void {
-  for (const provider of ["claude-code", "codex"] as const) {
+  for (const provider of CONTEXT_INTEGRATION_PROVIDERS) {
     const adapterRoot = join(release.root, provider);
     const pluginRoot = providerPluginRoot(release.root, provider);
     const adapterDigest = treeDigest(adapterRoot);
@@ -103,7 +104,7 @@ export function verifyContextIntegrationRelease(release: ContextIntegrationRelea
       JSON.stringify({
         coreDigest,
         policyDigest,
-        providers: (["claude-code", "codex"] as const).map((provider) => [
+        providers: CONTEXT_INTEGRATION_PROVIDERS.map((provider) => [
           provider,
           release.manifest.providers[provider].adapterDigest,
         ]),
