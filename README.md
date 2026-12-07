@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://first-tree.ai/?utm_source=github&utm_medium=readme&utm_campaign=nav-app"><strong>Open App</strong></a> &middot;
+  <a href="https://cloud.first-tree.ai/login?utm_source=github&utm_medium=readme&utm_campaign=nav-app"><strong>Open App</strong></a> &middot;
   <a href="#get-started"><strong>Get Started</strong></a> &middot;
   <a href="#how-it-works"><strong>How It Works</strong></a> &middot;
   <a href="docs/quickstart.md"><strong>Quickstart</strong></a> &middot;
@@ -126,7 +126,7 @@ during, and after execution.
 
 ## Get Started
 
-Open the app at **[first-tree.ai](https://first-tree.ai/?utm_source=github&utm_medium=readme&utm_campaign=getstarted-app)**
+Open the app at **[cloud.first-tree.ai/login](https://cloud.first-tree.ai/login?utm_source=github&utm_medium=readme&utm_campaign=getstarted-app)**
 (or your own deployment) and sign in. The guided setup walks you through the
 first run: name your team, connect a computer, create your first agent, and
 start work.
