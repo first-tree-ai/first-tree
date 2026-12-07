@@ -10,7 +10,7 @@ you finish getting set up. A progress rail on the left tracks where you are,
 and you can leave and resume later. This page mirrors that flow.
 
 > **Self-hosting?** Use your own deployment's URL wherever this guide says
-> <https://first-tree.ai>. The rest is identical — the page gives you a short
+> <https://cloud.first-tree.ai/login>. The rest is identical — the page gives you a short
 > connect code, and `FIRST_TREE_SERVER_URL` can point the CLI at a custom
 > deployment when you are not using the channel default.
 
@@ -22,8 +22,8 @@ and you can leave and resume later. This page mirrors that flow.
 
 ## 1. Sign in and name your team
 
-Open <https://first-tree.ai> and sign in with GitHub. A personal team is
-created for you automatically; the first step, **Name your team**, lets you
+Open <https://cloud.first-tree.ai/login> and sign in with GitHub. A personal
+team is created for you automatically; the first step, **Name your team**, lets you
 confirm or rename it (you can rename it anytime later). Press **Continue**.
 
 ## 2. Connect a computer
