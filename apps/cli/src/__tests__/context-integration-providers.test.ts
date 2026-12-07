@@ -330,7 +330,8 @@ describe("Context provider drivers", () => {
       enabled: false,
     });
 
-    writeFileSync(join(configRoot, "opencode.json"), JSON.stringify({ plugins: [pluginDir] }, null, 2), "utf8");
+    // OpenCode 1.18.7 loads the singular `plugin` field; `plugins` registers nothing.
+    writeFileSync(join(configRoot, "opencode.json"), JSON.stringify({ plugin: [pluginDir] }, null, 2), "utf8");
     const installed = new OpenCodeContextIntegrationDriver(run, { configDir: configRoot }).probe(
       "first-tree-dev",
       "first-tree-context",
@@ -413,7 +414,7 @@ describe("Context provider drivers", () => {
     });
     expect(probe).toMatchObject({ installed: true, enabled: true, compatible: true });
     expect(calls.map((call) => call.args)).not.toContainEqual(["plugin", "add", expect.anything()]);
-    expect(JSON.parse(readFileSync(join(configRoot, "opencode.json"), "utf8")).plugins).toContain(
+    expect(JSON.parse(readFileSync(join(configRoot, "opencode.json"), "utf8")).plugin).toContain(
       join(marketplaceRoot, "plugins", "first-tree-context"),
     );
     expect(readFileSync(join(configRoot, "skills", "first-tree-read", "SKILL.md"), "utf8")).toContain(
@@ -421,9 +422,9 @@ describe("Context provider drivers", () => {
     );
 
     driver.uninstall({ marketplaceName: "first-tree-dev", pluginName: "first-tree-context" });
-    expect(JSON.parse(readFileSync(join(configRoot, "opencode.json"), "utf8")).plugins ?? []).not.toContain(
-      join(marketplaceRoot, "plugins", "first-tree-context"),
-    );
+    // Install created the config file, so uninstall takes it away again rather
+    // than leaving an empty object behind.
+    expect(existsSync(join(configRoot, "opencode.json"))).toBe(false);
     expect(existsSync(join(configRoot, "skills", "first-tree-read", "SKILL.md"))).toBe(false);
     expect(existsSync(join(configRoot, "skills", "first-tree", "SKILL.md"))).toBe(false);
   });

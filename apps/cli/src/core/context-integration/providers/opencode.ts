@@ -1,6 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import semver from "semver";
 import type {
   ContextIntegrationProviderDriver,
@@ -13,9 +24,65 @@ import type {
 import { parseProviderVersion } from "../provider-driver.js";
 import { defaultProviderCommandRunner, safeProviderProbe } from "./shared.js";
 
+const OPENCODE_PLUGIN_DIR_NAME = "first-tree-context";
 const OPENCODE_SKILL_NAMES = ["first-tree", "first-tree-read", "first-tree-write"] as const;
+const OPENCODE_CONFIG_FILENAME = "opencode.json";
+/**
+ * Ownership record for one install. A manifest is the only source of truth for
+ * what uninstall may remove: an entry, a file, or a directory this install
+ * created — never anything inferred from a name match.
+ *
+ * It lives next to the config (`<configDir>/.first-tree/`), so the record that
+ * describes an install travels with the directory it mutated.
+ */
+const OPENCODE_MANIFEST_RELATIVE_PATH = join(".first-tree", "context-plugin-install.json");
 
 export type OpenCodeConfigDirResolver = () => string;
+
+type JsonObject = Record<string, unknown>;
+
+/** Content of a file as it was before this install touched it. */
+type PreviousFile = { existed: boolean; content?: string };
+
+type ManifestSkill = {
+  name: string;
+  dir: string;
+  /** Whether the skill directory already existed before this install. */
+  dirExisted: boolean;
+  file: string;
+  /** Hash of the content this install wrote, used to prove we still own it. */
+  installedSha256: string;
+  previous: PreviousFile;
+};
+
+type OpenCodeInstallManifest = {
+  schemaVersion: 1;
+  provider: "opencode";
+  pluginName: string;
+  marketplaceName: string;
+  /** Exact plugin spec entry this install appended to the singular `plugin` array. */
+  pluginSpec: string;
+  configPath: string;
+  configFileExisted: boolean;
+  /** Whether the config already had a `plugin` key before this install. */
+  pluginKeyExisted: boolean;
+  skills: ManifestSkill[];
+};
+
+/**
+ * Raised when the existing config cannot be understood. The caller writes
+ * nothing in that case: an unreadable file is left byte-identical so the user
+ * never loses settings to a half-parsed merge.
+ */
+export class OpenCodeConfigError extends Error {
+  readonly configPath: string;
+
+  constructor(message: string, configPath: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "OpenCodeConfigError";
+    this.configPath = configPath;
+  }
+}
 
 export class OpenCodeContextIntegrationDriver implements ContextIntegrationProviderDriver {
   readonly provider = "opencode" as const;
@@ -35,11 +102,21 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
   probe(_marketplaceName: string, pluginName: string): ProviderPluginProbe {
     const versionResult = safeProviderProbe(() => this.run(this.executable, ["--version"]));
     const version = versionResult ? parseProviderVersion(versionResult.stdout) : null;
-    const installedPath = this.findInstalledPluginPath(pluginName);
     const issues: string[] = [];
     if (!versionResult) issues.push("OpenCode executable was not found.");
     if (version && semver.lt(version, this.minimumVersion)) {
       issues.push(`OpenCode ${version} is older than the required ${this.minimumVersion}.`);
+    }
+    // OpenCode 1.18.7 reads the SINGULAR `plugin` field (config/config.ts
+    // resolveLoadedPlugins). A `plugins` array is never loaded, so probing it
+    // would report an install that registers nothing.
+    let installedPath: string | null = null;
+    try {
+      installedPath = this.findInstalledPluginPath(pluginName);
+    } catch (error) {
+      issues.push(
+        error instanceof OpenCodeConfigError ? error.message : `OpenCode config could not be read: ${messageOf(error)}`,
+      );
     }
     return {
       provider: this.provider,
@@ -74,7 +151,7 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
   }
 
   validateMarketplace(marketplaceRoot: string): void {
-    const pluginRoot = join(marketplaceRoot, "plugins", "first-tree-context");
+    const pluginRoot = join(marketplaceRoot, "plugins", OPENCODE_PLUGIN_DIR_NAME);
     if (!existsSync(pluginRoot)) {
       throw new Error(`The OpenCode Context Plugin directory is missing from the release payload: ${pluginRoot}`);
     }
@@ -88,20 +165,52 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
 
   install(request: ProviderInstallRequest): ProviderPluginProbe {
     this.validateMarketplace(request.marketplaceRoot);
-    const pluginRoot = join(request.marketplaceRoot, "plugins", "first-tree-context");
-    const configDir = this.resolveConfigDir();
-    const configPath = join(configDir, "opencode.json");
-    const config = readOpenCodeConfig(configPath);
-    const plugins = config.plugins.filter((entry) => entry !== pluginRoot);
-    plugins.push(pluginRoot);
-    writeOpenCodeConfig(configPath, { ...config, plugins });
+    const pluginRoot = resolve(join(request.marketplaceRoot, "plugins", OPENCODE_PLUGIN_DIR_NAME));
+    const configDir = resolve(this.resolveConfigDir());
+    const configPath = join(configDir, OPENCODE_CONFIG_FILENAME);
+    // Read first and refuse to write anything when the file does not parse:
+    // the merge below must be additive, and a broken file must stay exactly
+    // as the user left it.
+    const existing = readOpenCodeConfig(configPath);
+    const pluginEntries = readPluginEntries(existing.config, configPath);
+    const manifestPath = join(configDir, OPENCODE_MANIFEST_RELATIVE_PATH);
+    const previousManifest = readInstallManifest(manifestPath);
+    const alreadyRegistered = pluginEntries.some((entry) => {
+      const identity = pluginSpecIdentity(entry);
+      return identity !== null && normalizePluginSpec(identity, configDir) === pluginRoot;
+    });
+    // A re-install from a different payload must not leave the previous
+    // registration behind. Only the entry this install recorded is dropped —
+    // by exact path, never by name.
+    const withoutPrevious = previousManifest
+      ? pluginEntries.filter(
+          (entry) =>
+            normalizePluginSpec(pluginSpecIdentity(entry) ?? "", configDir) !== resolve(previousManifest.pluginSpec),
+        )
+      : pluginEntries;
+    const planned = OPENCODE_SKILL_NAMES.map((skill) => planSkill(pluginRoot, configDir, skill, previousManifest));
+    // Record ownership before mutating anything, so an install interrupted
+    // after this point can still be undone by exact record rather than guess.
+    writeInstallManifest(manifestPath, {
+      schemaVersion: 1,
+      provider: "opencode",
+      pluginName: request.pluginName,
+      marketplaceName: request.marketplaceName,
+      pluginSpec: pluginRoot,
+      configPath,
+      // Keep the ORIGINAL pre-install flags across re-installs, so uninstall
+      // still restores the profile to its true starting state.
+      configFileExisted: previousManifest?.configFileExisted ?? existing.exists,
+      pluginKeyExisted: previousManifest?.pluginKeyExisted ?? Object.hasOwn(existing.config, "plugin"),
+      skills: planned.map((entry) => entry.skill),
+    });
 
-    const skillsDir = join(configDir, "skills");
-    for (const skill of OPENCODE_SKILL_NAMES) {
-      const source = join(pluginRoot, "skills", skill, "SKILL.md");
-      const target = join(skillsDir, skill, "SKILL.md");
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, readFileSync(source), "utf8");
+    for (const entry of planned) {
+      mkdirSync(entry.skill.dir, { recursive: true });
+      writeFileSync(entry.skill.file, entry.content, "utf8");
+    }
+    if (!alreadyRegistered) {
+      writeOpenCodeConfig(configPath, { ...existing.config, plugin: [...withoutPrevious, pluginRoot] });
     }
 
     const result = this.probe(request.marketplaceName, request.pluginName);
@@ -116,22 +225,65 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
     if (!probe.binaryAvailable) {
       throw new Error("OpenCode is unavailable, so First Tree cannot verify or remove its user-scope Plugin.");
     }
-    const configDir = this.resolveConfigDir();
-    const configPath = join(configDir, "opencode.json");
-    const config = readOpenCodeConfig(configPath);
-    const remaining = config.plugins.filter((entry) => !entry.includes(request.pluginName));
-    writeOpenCodeConfig(configPath, { ...config, plugins: remaining });
-    for (const skill of OPENCODE_SKILL_NAMES) {
-      rmSync(join(configDir, "skills", skill), { recursive: true, force: true });
+    const configDir = resolve(this.resolveConfigDir());
+    const manifestPath = join(configDir, OPENCODE_MANIFEST_RELATIVE_PATH);
+    const manifest = readInstallManifest(manifestPath);
+    const configPath = manifest?.configPath ?? join(configDir, OPENCODE_CONFIG_FILENAME);
+
+    const existing = readOpenCodeConfig(configPath);
+    const pluginEntries = readPluginEntries(existing.config, configPath);
+    const remaining = pluginEntries.filter((entry) => !isOwnedEntry(entry, manifest, request.pluginName, configDir));
+    if (remaining.length !== pluginEntries.length) {
+      const nextConfig: JsonObject = { ...existing.config };
+      // Restore the exact pre-install shape: drop the key this install added,
+      // keep an emptied key that already existed.
+      if (remaining.length === 0 && manifest !== null && manifest.pluginKeyExisted === false) {
+        delete nextConfig.plugin;
+      } else {
+        nextConfig.plugin = remaining;
+      }
+      if (existing.exists && Object.keys(nextConfig).length === 0 && manifest !== null && !manifest.configFileExisted) {
+        unlinkSync(configPath);
+      } else {
+        writeOpenCodeConfig(configPath, nextConfig);
+      }
+    }
+
+    // Skills: remove only the files this install wrote, and only while they
+    // still hold our content. A directory is removed only when this install
+    // created it and nothing else lives in it — never recursively.
+    const skills = manifest?.skills ?? OPENCODE_SKILL_NAMES.map((skill) => legacySkillRecord(configDir, skill));
+    for (const skill of skills) {
+      if (existsSync(skill.file) && sha256(readFileSync(skill.file)) === skill.installedSha256) {
+        if (skill.previous.existed) {
+          writeFileSync(skill.file, skill.previous.content ?? "", "utf8");
+        } else {
+          unlinkSync(skill.file);
+        }
+      }
+      if (!skill.dirExisted && isDirectoryEmpty(skill.dir)) {
+        rmdirSync(skill.dir);
+      }
+    }
+
+    if (existsSync(manifestPath)) {
+      unlinkSync(manifestPath);
+      const manifestDir = dirname(manifestPath);
+      if (isDirectoryEmpty(manifestDir)) rmdirSync(manifestDir);
     }
   }
 
   private findInstalledPluginPath(pluginName: string): string | null {
-    const configDir = this.resolveConfigDir();
-    const config = readOpenCodeConfig(join(configDir, "opencode.json"));
-    for (const entry of config.plugins) {
-      if (!entry.includes(pluginName)) continue;
-      const absolute = isAbsolute(entry) ? entry : resolve(configDir, entry);
+    const configDir = resolve(this.resolveConfigDir());
+    const configPath = join(configDir, OPENCODE_CONFIG_FILENAME);
+    const config = readOpenCodeConfig(configPath);
+    for (const entry of readPluginEntries(config.config, configPath)) {
+      const identity = pluginSpecIdentity(entry);
+      if (identity === null) continue;
+      const absolute = normalizePluginSpec(identity, configDir);
+      // Exact identity match, never a substring: `first-tree-context-extras`
+      // is a different plugin and must not read as this one.
+      if (basename(absolute) !== pluginName) continue;
       if (existsSync(absolute)) return absolute;
     }
     return null;
@@ -144,31 +296,238 @@ export function defaultOpenCodeConfigDir(): string {
   return join(homedir(), ".config", "opencode");
 }
 
-export function readOpenCodeConfig(configPath: string): { plugins: string[]; [key: string]: unknown } {
-  if (!existsSync(configPath)) return { plugins: [] };
+function readOpenCodeConfig(configPath: string): { exists: boolean; config: JsonObject } {
+  if (!existsSync(configPath)) return { exists: false, config: {} };
+  const source = readFileSync(configPath, "utf8");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripJsonComments(readFileSync(configPath, "utf8")));
-  } catch {
-    return { plugins: [] };
+    parsed = JSON.parse(stripJsonComments(source));
+  } catch (error) {
+    throw new OpenCodeConfigError(
+      `OpenCode config ${configPath} is not valid JSON; First Tree left it unchanged.`,
+      configPath,
+      { cause: error },
+    );
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { plugins: [] };
-  const plugins = Reflect.get(parsed, "plugins");
-  if (!Array.isArray(plugins)) return { plugins: [] };
+  if (!isJsonObject(parsed)) {
+    throw new OpenCodeConfigError(
+      `OpenCode config ${configPath} is not a JSON object; First Tree left it unchanged.`,
+      configPath,
+    );
+  }
+  return { exists: true, config: parsed };
+}
+
+function readPluginEntries(config: JsonObject, configPath: string): unknown[] {
+  const value = config.plugin;
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new OpenCodeConfigError(
+      `OpenCode config ${configPath} has a non-array "plugin" field; First Tree left it unchanged.`,
+      configPath,
+    );
+  }
+  return value;
+}
+
+/** The load identity of a plugin spec: a bare string, or a `[spec, options]` tuple. */
+function pluginSpecIdentity(entry: unknown): string | null {
+  if (typeof entry === "string") return entry;
+  if (Array.isArray(entry) && typeof entry[0] === "string") return entry[0];
+  return null;
+}
+
+function normalizePluginSpec(spec: string, configDir: string): string {
+  const withoutUrl = spec.startsWith("file://") ? fileURLToPathSafe(spec) : spec;
+  return isAbsolute(withoutUrl) ? resolve(withoutUrl) : resolve(configDir, withoutUrl);
+}
+
+function fileURLToPathSafe(spec: string): string {
+  try {
+    return fileURLToPath(spec);
+  } catch {
+    return spec;
+  }
+}
+
+function isOwnedEntry(
+  entry: unknown,
+  manifest: OpenCodeInstallManifest | null,
+  pluginName: string,
+  configDir: string,
+): boolean {
+  const identity = pluginSpecIdentity(entry);
+  if (identity === null) return false;
+  const normalized = normalizePluginSpec(identity, configDir);
+  if (manifest !== null) return normalized === resolve(manifest.pluginSpec);
+  // Legacy install with no manifest: fall back to a whole-path-component match
+  // (`.../plugins/first-tree-context`), still never a substring of the spec.
+  return basename(normalized) === pluginName && basename(dirname(normalized)) === "plugins";
+}
+
+function planSkill(
+  pluginRoot: string,
+  configDir: string,
+  skill: string,
+  previousManifest: OpenCodeInstallManifest | null,
+): { skill: ManifestSkill; content: string } {
+  const dir = join(configDir, "skills", skill);
+  const file = join(dir, "SKILL.md");
+  const content = readFileSync(join(pluginRoot, "skills", skill, "SKILL.md"), "utf8");
+  const prior = previousManifest?.skills.find((entry) => entry.file === file);
+  // A re-install keeps the ORIGINAL pre-install state, so uninstall still
+  // restores what the user had before First Tree ever ran here.
+  const previous: PreviousFile = prior
+    ? prior.previous
+    : existsSync(file)
+      ? { existed: true, content: readFileSync(file, "utf8") }
+      : { existed: false };
   return {
-    ...(parsed as Record<string, unknown>),
-    plugins: plugins.filter((entry): entry is string => typeof entry === "string"),
+    content,
+    skill: {
+      name: skill,
+      dir,
+      dirExisted: prior ? prior.dirExisted : existsSync(dir),
+      file,
+      installedSha256: sha256(content),
+      previous,
+    },
   };
 }
 
-export function writeOpenCodeConfig(configPath: string, config: { plugins: string[]; [key: string]: unknown }): void {
-  mkdirSync(dirname(configPath), { recursive: true });
-  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+function legacySkillRecord(configDir: string, skill: string): ManifestSkill {
+  const dir = join(configDir, "skills", skill);
+  const file = join(dir, "SKILL.md");
+  // No manifest means no recorded hash, so ownership has to be provable some
+  // other way: only a file whose frontmatter names this exact skill counts.
+  let installedSha256 = "";
+  if (existsSync(file)) {
+    const content = readFileSync(file, "utf8");
+    if (new RegExp(`^name:\\s*${escapeRegExp(skill)}\\s*$`, "mu").test(content)) installedSha256 = sha256(content);
+  }
+  return {
+    name: skill,
+    dir,
+    dirExisted: true,
+    file,
+    installedSha256,
+    previous: { existed: false },
+  };
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function writeOpenCodeConfig(configPath: string, config: JsonObject): void {
+  mkdirSync(dirname(configPath), { recursive: true });
+  const temporaryPath = `${configPath}.first-tree-${process.pid}.tmp`;
+  writeFileSync(temporaryPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  renameSync(temporaryPath, configPath);
+}
+
+function readInstallManifest(manifestPath: string): OpenCodeInstallManifest | null {
+  if (!existsSync(manifestPath)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!isJsonObject(parsed) || parsed.schemaVersion !== 1) return null;
+  if (typeof parsed.pluginSpec !== "string" || typeof parsed.configPath !== "string") return null;
+  if (!Array.isArray(parsed.skills)) return null;
+  const skills: ManifestSkill[] = [];
+  for (const raw of parsed.skills) {
+    if (!isJsonObject(raw)) return null;
+    const { name, dir, dirExisted, file, installedSha256, previous } = raw;
+    if (typeof name !== "string" || typeof dir !== "string" || typeof file !== "string") return null;
+    if (typeof installedSha256 !== "string" || typeof dirExisted !== "boolean") return null;
+    if (!isJsonObject(previous) || typeof previous.existed !== "boolean") return null;
+    const content = previous.content;
+    if (content !== undefined && typeof content !== "string") return null;
+    skills.push({
+      name,
+      dir,
+      dirExisted,
+      file,
+      installedSha256,
+      previous: content === undefined ? { existed: previous.existed } : { existed: previous.existed, content },
+    });
+  }
+  return {
+    schemaVersion: 1,
+    provider: "opencode",
+    pluginName: typeof parsed.pluginName === "string" ? parsed.pluginName : "",
+    marketplaceName: typeof parsed.marketplaceName === "string" ? parsed.marketplaceName : "",
+    pluginSpec: parsed.pluginSpec,
+    configPath: parsed.configPath,
+    configFileExisted: parsed.configFileExisted === true,
+    pluginKeyExisted: parsed.pluginKeyExisted === true,
+    skills,
+  };
+}
+
+function writeInstallManifest(manifestPath: string, manifest: OpenCodeInstallManifest): void {
+  mkdirSync(dirname(manifestPath), { recursive: true });
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+}
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isDirectoryEmpty(dir: string): boolean {
+  if (!existsSync(dir)) return false;
+  return readdirSync(dir).length === 0;
+}
+
+function sha256(content: string | Buffer): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Strip JSONC comments and trailing commas so `JSON.parse` can read a config
+ * that a human edited. A character scanner is required rather than regexes: a
+ * regex cannot tell a `//` inside a string (a URL, a base path) from a real
+ * comment, and the previous version missed a `//` that opened its own line
+ * because it only matched when preceded by a non-quote, non-colon character.
+ */
 function stripJsonComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//gu, "")
-    .replace(/(^|[^:"'\\\s])\/\/.*$/gmu, "$1")
-    .replace(/,\s*([}\]])/gu, "$1");
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index] as string;
+    const next = source[index + 1];
+    if (inString) {
+      out += char;
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      out += char;
+      continue;
+    }
+    if (char === "/" && next === "/") {
+      while (index < source.length && source[index] !== "\n") index += 1;
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      index += 2;
+      while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) index += 1;
+      index += 1;
+      continue;
+    }
+    out += char;
+  }
+  // Trailing commas are legal JSONC and common after an edit.
+  return out.replace(/,(\s*[}\]])/gu, "$1");
 }

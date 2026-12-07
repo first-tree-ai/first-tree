@@ -78,7 +78,9 @@ Sites using other vocabularies (managed runtime, auth, daemon start) are out of 
 
 Findings from the opencode slice research (to be re-verified against the shipped PR):
 
-- Local plugin directories are registered in the **global opencode.json `plugins` array**; `opencode plugin add` cannot install local paths, so the BYO driver registers the path itself.
+- Local plugin directories are registered in the **global opencode.json `plugin` array** (singular — OpenCode 1.18.7 reads `config.plugin`, see `packages/opencode/src/config/config.ts` `resolveLoadedPlugins`; a `plugins` array is never loaded); `opencode plugin add` cannot install local paths, so the BYO driver registers the path itself.
+- The config merge is **additive and reversible**: the driver reads the existing `opencode.json`, keeps every key it did not author, writes the singular `plugin` array, and refuses to write at all when the existing file does not parse — an unparseable config is left byte-identical.
+- Uninstall removes **exactly what the install recorded** in `<configDir>/.first-tree/context-plugin-install.json` (the plugin spec entry, the skill files it wrote, and the pre-install content of those files). It never matches by substring and never deletes a skill directory recursively, so unrelated plugins and user files under a skill directory survive.
 - Auto-discovery of `.opencode/plugins` covers only direct files / immediate package dirs.
 - **Skills are discovered only from `.opencode/skills` and `~/.config/opencode/skills` — never from inside plugin directories.** A plugin bundle alone does not surface skills to an OpenCode session; the install path must project the thin-loader skills into a location OpenCode actually discovers, or activation cannot satisfy "the session can read Team Context".
 - No declarative hooks.json surface exists (programmatic `session.*` hooks only) → **opencode takes the manual-activation path**; do not claim a hook surface for it in the payload or enable plan.
