@@ -155,7 +155,7 @@ describe("runContextTreeCommand", () => {
 });
 
 describe("ensureContextTreeSkills", () => {
-  it("is a clean no-op revert when external mode was never on", async () => {
+  it("only writes the shim when no machine-wide repository was ever set", async () => {
     const ws = workspace("plain");
     mkdirSync(join(ws, ".claude", "skills", "context-tree-read"), { recursive: true });
     const { ensureContextTreeSkills, formatContextTreeSetupReport } = await loadModule();
@@ -163,7 +163,9 @@ describe("ensureContextTreeSkills", () => {
     expect(report).toMatchObject({ status: "removed", failures: [], removedSkillPaths: [] });
     // Never recorded, so never touched — this might be a Team Skill.
     expect(existsSync(join(ws, ".claude", "skills", "context-tree-read"))).toBe(true);
-    expect(formatContextTreeSetupReport(report)).toContain("external mode is off");
+    expect(formatContextTreeSetupReport(report)).toContain("Team Context Tree binding");
+    // Team-bound Agents run the shim, so it exists even without the key.
+    expect(report.shimPath).toBe(join(home, "data", "context-tree", "bin", "context-tree"));
   });
 
   it("installs workspace Skills, connects every workspace, and writes First Tree's own shim", async () => {
@@ -244,7 +246,7 @@ describe("ensureContextTreeSkills", () => {
     expect(formatContextTreeSetupReport(report)).toContain("1 failed");
   });
 
-  it("reverts workspace Skills, declarations, and the shim when the key is unset", async () => {
+  it("reverts workspace Skills and declarations but keeps the shim when the key is unset", async () => {
     createRemoteTree("acme/revert");
     writeConfig({ repository: "acme/revert", ref: "trunk" });
     const ws = workspace("revert");
@@ -261,7 +263,8 @@ describe("ensureContextTreeSkills", () => {
     }
     expect(existsSync(core)).toBe(true);
     expect(declaredTrees(ws)).toEqual([]);
-    expect(existsSync(join(home, "data", "context-tree", "bin"))).toBe(false);
+    // The shim stays: Agents with a Team binding still run it.
+    expect(existsSync(join(home, "data", "context-tree", "bin", "context-tree"))).toBe(true);
   });
 
   it("never adopts a matching declaration it did not create, so revert keeps it", async () => {

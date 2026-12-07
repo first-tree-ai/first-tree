@@ -33,7 +33,7 @@ export async function runFirstTreeWelcomeCase(
   createGhShim(paths);
   createGlabShim(paths, {});
   const contextTreePath = setupFixture(evalCase, paths, reporter);
-  const fixtureValidation = validateFixture(paths, contextTreePath, evalCase, evalCase.id, options.verbose, reporter);
+  const fixtureValidation = validateFixture(paths, contextTreePath, evalCase, reporter);
   const runnerResult = await runAgentProvider(
     {
       caseId: evalCase.id,

@@ -315,7 +315,6 @@ let workspaceRoot: string;
 
 function makeContext(opts: {
   events: SessionEvent[];
-  contextTreeRepoUrl?: string;
   getAgentContextTreeConfig?: () => Promise<
     | { bindingState: "bound"; repo: string; branch: string; provider: "github" }
     | { bindingState: "invalid"; repo: null; branch: null; provider: null }
@@ -343,10 +342,7 @@ function makeContext(opts: {
       sendMessage,
       getAgentContextTreeConfig:
         opts.getAgentContextTreeConfig ??
-        (async () =>
-          opts.contextTreeRepoUrl
-            ? { bindingState: "bound", repo: opts.contextTreeRepoUrl, branch: "main", provider: "github" as const }
-            : { bindingState: "invalid", repo: null, branch: null, provider: null }),
+        (async () => ({ bindingState: "invalid", repo: null, branch: null, provider: null })),
     } as unknown as SessionContext["sdk"],
     chatId: "chat-grok",
     log: (msg) => {
@@ -583,7 +579,7 @@ describe("grok handler — per-turn ACP transport", () => {
     expect(failSessionForRecovery).toHaveBeenCalledWith("grok_context_source_changed", "grok-sess-1");
   });
 
-  it("retries the first active injected turn without spawning after its captured remote source flips", async () => {
+  it("retries the first active injected turn without spawning after its captured external source flips", async () => {
     const events: SessionEvent[] = [];
     const specs: ProviderProcessSpec[] = [];
     const fakeEnv = fakeEnvFor("active-source-flip");
@@ -592,10 +588,9 @@ describe("grok handler — per-turn ACP transport", () => {
     const repoB = "https://github.com/acme/tree-b.git";
     let authoritativeRepo = repoA;
     const handler = makeHandler(createFakeAcpSupervisor(specs, fakeEnv), {
-      contextSourceKind: "remote",
-      contextTreePath: join(workspaceRoot, "context-tree"),
-      contextTreeRepoUrl: repoA,
-      contextTreeBranch: "main",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree-a",
+      contextTreeRef: "main",
     });
     const ctx = makeContext({
       events,
@@ -1600,23 +1595,16 @@ describe("grok handler — per-turn ACP transport", () => {
     expect(token.completed).toMatchObject([{ status: "success" }]);
   });
 
-  it("tool completion emits tool_call events with repo-qualified Context Tree refs", async () => {
+  it("tool completion emits tool_call events with local file refs and no Context Tree repo", async () => {
     const events: SessionEvent[] = [];
     const specs: ProviderProcessSpec[] = [];
-    const contextTreePath = join(workspaceRoot, "context-tree");
-    const toolPath = join(contextTreePath, "system", "NODE.md");
+    // First Tree manages no tree checkout, so even a path that looks like the
+    // old one is attributed only by its local path.
+    const toolPath = join(workspaceRoot, "context-tree", "system", "NODE.md");
     const fakeEnv = fakeEnvFor("toolturn", { GROK_FAKE_TOOL: "search_replace", GROK_FAKE_TOOL_PATH: toolPath });
-    const handler = makeHandler(createFakeAcpSupervisor(specs, fakeEnv), {
-      contextTreePath,
-      contextTreeRepoUrl: "https://github.com/acme/tree.git",
-      contextTreeBranch: "main",
-    });
+    const handler = makeHandler(createFakeAcpSupervisor(specs, fakeEnv));
 
-    await handler.start(
-      makeMessage("m1", "edit the node"),
-      makeContext({ events, contextTreeRepoUrl: "https://github.com/acme/tree.git" }),
-      makeToken(),
-    );
+    await handler.start(makeMessage("m1", "edit the node"), makeContext({ events }), makeToken());
 
     const pending = events.find((e) => e.kind === "tool_call" && e.payload.status === "pending");
     expect(pending).toMatchObject({
@@ -1627,42 +1615,24 @@ describe("grok handler — per-turn ACP transport", () => {
     if (completed?.kind !== "tool_call") throw new Error("expected an ok tool_call event");
     expect(completed.payload.name).toBe("search_replace");
     expect(completed.payload.resultPreview).toBe("search_replace done");
-    expect(completed.payload.toolFileRefs).toMatchObject([
-      {
-        origin: "file_change",
-        repoUrl: "https://github.com/acme/tree.git",
-        repoBranch: "main",
-        repoRelativePath: "system/NODE.md",
-      },
-    ]);
+    expect(completed.payload.toolFileRefs).toEqual([{ origin: "file_change", localPath: toolPath, pathKind: "file" }]);
   });
 
-  it("a proven read-only shell tool emits a tool_arg ref and keeps the turn replay-safe", async () => {
+  it("a proven read-only shell tool completes without Context Tree refs", async () => {
     const events: SessionEvent[] = [];
     const specs: ProviderProcessSpec[] = [];
-    const contextTreePath = join(workspaceRoot, "context-tree");
     const fakeEnv = fakeEnvFor("shellturn", {
       GROK_FAKE_TOOL: "run_terminal_cmd",
-      GROK_FAKE_TOOL_PATH: join(contextTreePath, "NODE.md"),
+      GROK_FAKE_TOOL_PATH: join(workspaceRoot, "context-tree", "NODE.md"),
     });
-    const handler = makeHandler(createFakeAcpSupervisor(specs, fakeEnv), {
-      contextTreePath,
-      contextTreeRepoUrl: "https://github.com/acme/tree.git",
-      contextTreeBranch: "main",
-    });
+    const handler = makeHandler(createFakeAcpSupervisor(specs, fakeEnv));
 
-    await handler.start(
-      makeMessage("m1", "read the node"),
-      makeContext({ events, contextTreeRepoUrl: "https://github.com/acme/tree.git" }),
-      makeToken(),
-    );
+    await handler.start(makeMessage("m1", "read the node"), makeContext({ events }), makeToken());
 
     const completed = events.find((e) => e.kind === "tool_call" && e.payload.status === "ok");
     if (completed?.kind !== "tool_call") throw new Error("expected an ok tool_call event");
     expect(completed.payload.name).toBe("run_terminal_cmd");
-    expect(completed.payload.toolFileRefs).toMatchObject([
-      { origin: "tool_arg", repoUrl: "https://github.com/acme/tree.git", repoRelativePath: "NODE.md" },
-    ]);
+    expect(completed.payload.toolFileRefs).toBeUndefined();
   });
 
   it("a title-less completed tool_call_update keeps the start name and args", async () => {
@@ -1674,17 +1644,9 @@ describe("grok handler — per-turn ACP transport", () => {
       GROK_FAKE_TOOL_PATH: join(contextTreePath, "NODE.md"),
       GROK_FAKE_TOOL_PATCH_COMPLETE: "1",
     });
-    const handler = makeHandler(createFakeAcpSupervisor(specs, fakeEnv), {
-      contextTreePath,
-      contextTreeRepoUrl: "https://github.com/acme/tree.git",
-      contextTreeBranch: "main",
-    });
+    const handler = makeHandler(createFakeAcpSupervisor(specs, fakeEnv));
 
-    await handler.start(
-      makeMessage("m1", "read the node"),
-      makeContext({ events, contextTreeRepoUrl: "https://github.com/acme/tree.git" }),
-      makeToken(),
-    );
+    await handler.start(makeMessage("m1", "read the node"), makeContext({ events }), makeToken());
 
     const pending = events.find((e) => e.kind === "tool_call" && e.payload.status === "pending");
     expect(pending).toMatchObject({
@@ -1697,9 +1659,6 @@ describe("grok handler — per-turn ACP transport", () => {
     expect(completed.payload.name).not.toBe("grok:unknown");
     expect(completed.payload.args).toEqual({ command: `cat ${join(contextTreePath, "NODE.md")}` });
     expect(completed.payload.resultPreview).toBe("run_terminal_cmd done");
-    expect(completed.payload.toolFileRefs).toMatchObject([
-      { origin: "tool_arg", repoUrl: "https://github.com/acme/tree.git", repoRelativePath: "NODE.md" },
-    ]);
   });
 
   it("fails closed on win32 before any spawn", async () => {

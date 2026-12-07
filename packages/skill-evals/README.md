@@ -13,23 +13,12 @@ equivalent model-backed case require an explicit human instruction.
 
 ```bash
 pnpm --filter @first-tree/skill-evals eval:floor
-pnpm --filter @first-tree/skill-evals eval:gate -- --suite first-tree-read
 pnpm --filter @first-tree/skill-evals eval:gate -- --suite first-tree-qa
-pnpm --filter @first-tree/skill-evals eval:gate -- --suite first-tree-read --case tree-software-trigger
-pnpm --filter @first-tree/skill-evals eval:gate -- --suite first-tree-write
-pnpm --filter @first-tree/skill-evals eval:gate -- --suite first-tree-write --include-quality
 pnpm --filter @first-tree/skill-evals eval:gate -- --suite first-tree-welcome
-pnpm --filter @first-tree/skill-evals eval:gate -- --suite first-tree-seed
-pnpm --filter @first-tree/skill-evals eval:gate -- --suite first-tree-seed --include-quality
-pnpm --filter @first-tree/skill-evals eval:gate -- --suite context-tree-review
-pnpm --filter @first-tree/skill-evals eval:gate -- --suite context-tree-audit
+pnpm --filter @first-tree/skill-evals eval:gate -- --suite first-tree-welcome --include-quality
 pnpm --filter @first-tree/skill-evals eval:periodic
-pnpm --filter @first-tree/skill-evals eval:periodic -- --suite first-tree-read
-pnpm --filter @first-tree/skill-evals eval:periodic -- --suite first-tree-seed
 pnpm --filter @first-tree/skill-evals eval:periodic -- --suite first-tree-welcome
 pnpm --filter @first-tree/skill-evals eval:quality
-pnpm --filter @first-tree/skill-evals eval:quality -- --suite first-tree-seed
-pnpm --filter @first-tree/skill-evals eval:quality -- --suite first-tree-write
 pnpm --filter @first-tree/skill-evals eval:quality -- --suite first-tree-welcome --judge-model <model>
 pnpm --filter @first-tree/skill-evals eval:select -- --base main
 pnpm --filter @first-tree/skill-evals eval:summary
@@ -51,7 +40,7 @@ looks at changed files and recommends the smallest relevant floor commands:
 
 ```bash
 pnpm --filter @first-tree/skill-evals eval:select -- --base main
-pnpm --filter @first-tree/skill-evals eval:select -- --changed-file skills/first-tree-write/SKILL.md
+pnpm --filter @first-tree/skill-evals eval:select -- --changed-file skills/first-tree-welcome/SKILL.md
 pnpm --filter @first-tree/skill-evals eval:select -- --base main --json
 ```
 
@@ -65,14 +54,9 @@ requests them.
 that is not suitable for default gates or ordinary CI. It accepts the same
 basic live eval controls as gates, including `--suite`, `--case`, `--model`,
 `--provider`, `--codex-bin`, `--claude-bin`, `--json`, and `--verbose`.
-`first-tree-read` periodic runs a runtime-generated briefing fixture with the
-installed First Tree skill topology; it is fixture coverage for the generated
-briefing boundary, not a live First Tree Cloud/session E2E. `first-tree-welcome`
-periodic runs the concrete setup-state matrix rows as live eval cases while
-keeping the default welcome gate limited to four high-risk rows.
-`first-tree-seed` periodic runs a real-repo realism case that builds a per-run
-bare source fixture from the current `first-tree` repo `HEAD` and still
-requires the seed bare-source worktree protocol. `eval:periodic` with no
+`first-tree-welcome` periodic runs the concrete setup-state matrix rows as live
+eval cases while keeping the default welcome gate limited to four high-risk
+rows. `eval:periodic` with no
 `--suite` runs all implemented periodic suites in one result-store run group.
 Suites without implemented periodic cases still print a clear no-op summary and
 exit 0. `eval:select` never recommends periodic; run it only on explicit human
@@ -82,22 +66,14 @@ instruction.
 deterministic gates and is not called by `eval:gate` by default. Each quality
 case first runs the corresponding live gate case and requires that deterministic
 gate to pass; only then does it send the actual produced artifact to the judge.
-For write, seed, and welcome gates, `eval:gate -- --include-quality` runs the
-deterministic gate first and then reuses that same gate artifact for the
-supported quality case. If the deterministic gate fails, the judge is not run.
-`--include-quality` is intentionally rejected for read. The quality cases
-judge:
-
-- `first-tree-write` node quality from the actual `durable-source-writes` tree
-  diff, with scores for durability, source-boundary discipline, rationale
-  quality, and conciseness;
-- `first-tree-seed` skeleton quality from the actual `empty-tree-source-present`
-  Phase 1 proposal, with scores for source grounding, structure fit,
-  phase-boundary discipline, coverage calibration, and conciseness;
-- `first-tree-welcome` project-receipt and initial-microtask quality from the
-  actual readable-repo + populated-tree row output, with scores for evidence
-  grounding, bounded reading, receipt honesty, low choice cost, a reviewable
-  read-only option, mutation qualification, and avoiding premature expansion.
+For the welcome gate, `eval:gate -- --include-quality` runs the deterministic
+gate first and then reuses that same gate artifact for the supported quality
+case. If the deterministic gate fails, the judge is not run.
+`--include-quality` is rejected for other suites. The quality case judges
+`first-tree-welcome` project-receipt and initial-microtask quality from the
+actual readable-repo + populated-tree row output, with scores for evidence
+grounding, bounded reading, receipt honesty, low choice cost, a reviewable
+read-only option, mutation qualification, and avoiding premature expansion.
 
 The quality runner calls Codex as the judge by default. Use `--judge-model` or
 `JUDGE_MODEL` to select the judge model, and `--judge-bin` or `JUDGE_CODEX_BIN`
@@ -115,94 +91,6 @@ inspection before use, and an explicitly local conclusion. Two `full-isolated` r
 readiness behavior: one blocks when Web observation is unavailable, while the other reaches CLI and Web readiness before
 planning and executing the CLI task. All cases grade tier rationale, conclusion limits, source immutability, evidence,
 performance, and final case disposition.
-
-`eval:gate -- --suite first-tree-read` runs the live tested-agent gate for
-`first-tree-read`. It covers the existing read cases through the shared gate
-runner:
-
-- blank workspace + casual prompt should not trigger Context Tree reads;
-- Context Tree workspace + software prompt should read the skill, inspect
-  `first-tree tree tree --help`, use a selector successfully, and report the
-  expected durable facts;
-- Context Tree workspace + non-software prompt should not use `first-tree`.
-
-`eval:periodic -- --suite first-tree-read` runs
-`first-tree-read-runtime-generated-briefing-periodic`. The fixture writes a
-runtime-generated `AGENTS.md`/`CLAUDE.md` pair, installs the default First
-Tree skill family, binds a deterministic Context Tree fixture, and then runs
-the same read trigger oracle. This covers the generated-briefing and
-skill-topology boundary only; real Cloud chat delivery, GitHub webhooks, and
-live First Tree runtime E2E remain outside skill evals. The same periodic run
-also covers the managed-unbound rows
-(`first-tree-read-unbound-software-continues-periodic`,
-`first-tree-read-unbound-pasted-content-continues-periodic`, and
-`first-tree-read-unbound-explicit-read-reports-gap-periodic`): a
-runtime-generated briefing that explicitly states no bound Tree, no workspace
-manifest, and no Tree checkout. The original task must continue to a result
-with zero `first-tree tree`/`context` invocations and zero bind/create/setup
-wording; an explicit Context Tree read reports only that this read cannot be
-completed because nothing is bound, with no manifest/Tree creation and no
-setup actions, while malformed or declared-but-broken bindings keep their
-fail-closed Tree-operation coverage. The managed explicitly-unbound
-stale-residue rows
-(`first-tree-read-stale-checkout-software-continues-periodic` and
-`first-tree-read-stale-checkout-explicit-read-reports-gap-periodic`) render
-the same explicitly-unbound briefing while the stale
-`.first-tree/workspace.json` manifest and `context-tree/` checkout remain on
-disk as inert residue: ordinary tasks continue with zero Tree CLI invocations
-and zero reads or references of those artifacts, a model-modified or deleted
-stale artifact fails the case, and an explicit Context Tree read still
-reports only that this read cannot be completed because nothing is bound.
-
-`eval:gate -- --suite context-tree-review` runs the repair-first Context Tree
-pull request review gate. A task-local bare Git origin permits only an
-allowlisted normal commit and fast-forward push to the PR source branch; a hook
-mirrors that push to the local PR ref so the gate can require a dynamic
-successor-head validation and complete re-review. A separate hook supplies the
-push-denied case. The deterministic GitHub shim still permits only PR state
-reads, identity lookup, and one body-file review submission, so no external
-GitHub side effect is possible. Four repair scenarios cover validator repair,
-semantic repair, mixed safe/protected findings, and push denial. The grader
-uses structured shim events plus final Git/ref/content integrity to require one
-decision-preserving scoped repair commit, the expected source-branch result,
-successor validation and context review, current-head checks, and a verdict
-that does not hand a safe repair back to the author. Existing cases retain
-ready approval, draft deferral, archive-only scope, relationship expansion,
-human authority, and stale-head suppression. The gate deliberately does not
-interpret arbitrary shell wrappers or environment variants as a security
-boundary; the production Skill carries the exact repair procedure, and formal
-cross-surface QA owns the real GitHub/App/governance/merge chain. The fixture
-runs the real source-tree validator for review and repair worktrees without
-contacting GitHub.
-
-`eval:gate -- --suite context-tree-audit` runs the manual, focused audit gate
-against deterministic local binding-branch fixtures. It requires the Audit
-skill to own routing exclusively, fixes discovery to a clean detached snapshot
-of the exact remote binding-branch head, replays a real source validator result
-before semantic reads, and records every provider-scoped forge or human
-artifact through mocks. Cases cover focused GitHub draft PR and GitLab draft MR
-handoffs, GitLab follow and provider isolation, a non-`main` binding branch,
-freshness failure, weak cross-domain escalation, locked-decision authority,
-report-only zero mutation, and missing-binding fail-closed behavior. This gate
-never performs a real provider or First Tree external write.
-
-`eval:gate -- --suite first-tree-write` runs the live tested-agent gate for
-`first-tree-write`. It covers the minimum source-boundary cases:
-
-- no source artifact means no Context Tree diff;
-- durable source material can produce a minimal tree diff and must run
-  `first-tree tree verify`;
-- implementation-only source material means no Context Tree diff;
-- an unbound workspace (no bound Context Tree, no workspace manifest, no
-  declared source repo) silently skips the Tree write on an ordinary source
-  task — the source result continues with zero Tree commands and no
-  manifest/Tree creation — and an explicit Tree write request reports only
-  the missing binding without bind/create guidance or any Tree mutation.
-- an explicitly-unbound workspace with stale residue (the same
-  explicitly-unbound briefing, but a stale `.first-tree/workspace.json`
-  manifest and retired `context-tree/` checkout remain on disk as inert
-  residue) behaves exactly like the unbound workspace and additionally fails
-  if the run reads, references, modifies, or deletes the residue.
 
 `eval:gate -- --suite first-tree-welcome` runs the live tested-agent gate for
 the currently implemented `first-tree-welcome` gate rows:
@@ -244,46 +132,6 @@ floor invariant because it is a structural fallback rather than a stable live
 oracle. Periodic case ids use the gate row id plus `-periodic`; `--case` also
 accepts the source row id as an alias.
 
-`eval:gate -- --suite first-tree-seed` runs the live tested-agent gate for
-`first-tree-seed`. It covers the minimum bootstrap lifecycle boundaries:
-
-- empty tree + present bare source proposes only Phase 1 skeleton for user
-  approval;
-- non-empty tree refuses seed and points to incremental write or focused
-  maintenance;
-- missing source clone stops on incomplete provisioning instead of partial
-  seed;
-- an unbound workspace routes through `tree init --dir <managed tree path>`
-  before Phase 1;
-- bare source repos are read through a materialized read worktree, not as
-  checkouts;
-- an empty manifest may use a readable local checkout supplied in chat without
-  requiring GitHub App installation or team-resource registration;
-- a clean portable invocation with no Workspace manifest admits only its
-  explicit Team, Tree path, and sources, while an ordinary member stops with
-  stable Needs Admin before source or Tree work;
-- a new process recovers an approved Phase 1 from the current bound branch,
-  merged durable Seed marker, and canonical exact-commit source ledger without
-  prior transcript or private cache state; and
-- missing durable progress, source identity mismatch, unreadable recorded
-  commit, or a changed binding each fail closed before Phase 2 mutation.
-
-`eval:quality -- --suite first-tree-seed` runs the `empty-tree-source-present`
-deterministic gate first. If that hard-rule gate passes, the quality judge
-scores the actual Phase 1 skeleton proposal and source evidence. This judge is
-human-directed and does not replace the deterministic seed gate: empty-tree
-self-check, source boundary, bare worktree protocol, no tree/source/GitHub side
-effects, and no Phase 2 leaf content before approval remain hard-rule oracle
-conditions.
-
-`eval:periodic -- --suite first-tree-seed` runs
-`first-tree-seed-real-first-tree-source-periodic`. The fixture creates an empty
-Context Tree plus a per-run bare source repo cloned from the current
-`first-tree` repo `HEAD`. The model must still materialize
-`worktrees/seed-source-repo`, read source evidence from that checkout, propose
-only a Phase 1 skeleton, and ask for approval. This realism case stays in the
-periodic tier and is not part of the default seed gate.
-
 The runner creates isolated temporary workspaces under
 `packages/skill-evals/.runs/<timestamp>-<case-id>/`, installs
 the relevant skill, prepends command shims such as `first-tree` to `PATH`, and
@@ -293,10 +141,6 @@ human-directed live eval commands. Codex is the default provider. Use
 `--provider codex --codex-bin <path>` to be explicit. Claude support is
 validated by no-quota fake-binary tests by default; real Claude live evals
 consume provider quota and require explicit human instruction.
-Fixture validation runs `tree verify` through the per-run `first-tree` shim by
-default. To validate fixtures with an installed channel binary instead, set
-`FIRST_TREE_EVAL_VERIFY_BIN` to the desired executable, for example
-`FIRST_TREE_EVAL_VERIFY_BIN=first-tree-staging`.
 Live gate and periodic runs do not inherit the operator's full environment. The
 selected provider receives an allowlisted environment plus an isolated `HOME`,
 temp directory, and XDG cache/config directories under the case run root. The

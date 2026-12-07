@@ -31,7 +31,7 @@ describe("CLI CI trigger contract", () => {
       ["apps/cli/src/index.ts", true],
       ["packages/client/src/index.ts", true],
       ["packages/shared/src/index.ts", true],
-      ["skills/first-tree-read/SKILL.md", true],
+      ["skills/first-tree-welcome/SKILL.md", true],
       ["scripts/vitest-max-forks.ts", true],
       ["patches/@botiverse__kimi.patch", true],
       ["package.json", true],
@@ -75,14 +75,8 @@ describe("CLI CI trigger contract", () => {
     const smoke = workflow.jobs.test_cli_release_smoke;
     expect(smoke.if).toBe("needs.changes.outputs.code == 'true' || github.event_name == 'push'");
     expect(smoke.steps.some((step) => step.name?.startsWith("Release pack smoke"))).toBe(true);
-    expect(
-      smoke.steps.some(
-        (step) => step.run === "node scripts/release-pack-smoke.mjs selftest-turbo-context-integration-cache",
-      ),
-    ).toBe(true);
-    expect(
-      ciText.match(/node scripts\/release-pack-smoke\.mjs selftest-turbo-context-integration-cache/g),
-    ).toHaveLength(1);
+    expect(smoke.steps.some((step) => step.run === "node scripts/release-pack-smoke.mjs")).toBe(true);
+    expect(ciText.match(/node scripts\/release-pack-smoke\.mjs/g)).toHaveLength(1);
 
     const gate = workflow.jobs.test;
     expect(gate.if).toContain("needs.changes.outputs.cli == 'true'");

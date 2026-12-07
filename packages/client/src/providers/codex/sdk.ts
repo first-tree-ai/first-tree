@@ -371,14 +371,12 @@ export function buildCodexAgentBriefing(
   _chatContext: ChatContext | undefined,
   workspaceCwd: string,
   sourceRepos: ReadonlyArray<PredeclaredSourceRepo>,
-  contextTreePath: string | null = null,
 ): string {
   return buildAgentBriefing({
     identity,
     payload,
     workspacePath: workspaceCwd,
     sourceRepos,
-    contextTreePath,
   });
 }
 
@@ -514,7 +512,7 @@ export const createCodexSdkHandler: HandlerFactory = (config) => {
   const gitAttribution = remoteGitAttributionFromSource(contextSource);
   const contextTreePath = gitAttribution.contextTreePath;
   const contextTreeRepoUrl = gitAttribution.contextTreeRepoUrl;
-  const contextTreeBranch = contextTree.kind === "remote" ? contextTree.branch : null;
+  const contextTreeBranch: string | null = null;
 
   let cwd: string | null = null;
   let codex: Codex | null = null;

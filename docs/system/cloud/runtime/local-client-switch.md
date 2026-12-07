@@ -9,7 +9,6 @@ soft_links:
   - /system/cloud/agents/runtime-binding.md
   - /system/cli/interaction/NODE.md
   - /system/cli/command-surface/NODE.md
-  - /system/context-management/external-byo-context.md
 ---
 
 # Local Client User Switch

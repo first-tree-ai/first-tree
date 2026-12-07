@@ -2,7 +2,6 @@
 title: "Context Tree PR Reviewer"
 description: "Dedicated GitHub App webhook path that routes Context Tree repository pull requests to the Context Reviewer Agent."
 soft_links:
-  - /system/context-management/task-skill-design.md
   - /system/cloud/github/github-app.md
   - /system/cloud/automation/github-webhook-routing.md
   - /system/cloud/automation/gitlab-integration.md

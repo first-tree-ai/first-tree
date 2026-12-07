@@ -6,8 +6,6 @@ soft_links:
   - /system/cloud/onboarding.md
   - /system/cloud/agents/resources.md
   - /system/cloud/release/channels-and-updates.md
-  - /system/context-management/task-skill-design.md
-  - /system/context-management/external-byo-context.md
 ---
 
 # Context Tree Binding

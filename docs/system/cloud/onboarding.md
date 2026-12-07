@@ -13,7 +13,6 @@ soft_links:
   - /system/cloud/runtime/client-runtime.md
   - /system/cloud/runtime/landing-campaign-trial-runtime.md
   - /system/cloud/runtime/runtime-auth.md
-  - /system/context-management/external-byo-context.md
 ---
 
 # Cloud Onboarding

@@ -116,11 +116,13 @@ first-tree
 ├── chat ...                对话与消息
 ├── org ...                 组织级操作
 ├── daemon ...              后台 daemon 生命周期
-├── config ...              查看 / 修改本机 client.yaml
-└── tree ...                Context Tree 接入、校验、自动化
+└── config ...              查看 / 修改本机 client.yaml
 ```
 
 每个命名空间跑 `first-tree <namespace> --help` 看完整子命令。
+Context Tree 相关操作使用
+[`@first-tree-ai/context-tree`](https://github.com/first-tree-ai/context-tree)
+提供的 `context-tree` CLI 和 Skills，First Tree 会为每个 Agent 自动安装。
 
 ## 仓库结构
 
@@ -139,7 +141,7 @@ first-tree
 - [Observability](docs/observability.md) — 日志与 OpenTelemetry traces
 - [docs/development/](docs/development/) — 贡献者参考
 - [docs/troubleshooting/](docs/troubleshooting/) — 环境相关问题排查
-- [docs/migration/](docs/migration/) — 从 `first-tree@0.4.x` 升级
+- [docs/migration/](docs/migration/) — 从 `first-tree@0.4.x` 或 First Tree 内置 Context Tree 升级
 
 ## 开发
 

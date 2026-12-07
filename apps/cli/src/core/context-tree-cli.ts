@@ -17,13 +17,15 @@ import {
 import { defaultDataDir, readContextTreeRefSetting, readContextTreeRepositorySetting } from "@first-tree/shared/config";
 
 /**
- * Login-time setup for external Context Tree mode.
+ * Login-time setup for the Context Tree.
  *
- * The bundled `@first-tree-ai/context-tree` CLI (2.x) and everything it needs
- * per workspace live in `@first-tree/client`, because a session start does the
- * same work for Agents created after login. This module adds what only `login`
- * does: connect every existing workspace up front, retire what earlier First
- * Tree releases installed at account level, and revert when the key is unset.
+ * The bundled `@first-tree-ai/context-tree` CLI (2.x) is First Tree's only
+ * Context Tree implementation. Everything it needs per workspace lives in
+ * `@first-tree/client`, because a session start does the same work for Agents
+ * created after login. This module adds what only `login` does: write the shim,
+ * connect every existing workspace up front when `context_tree.repository` pins
+ * a machine-wide tree, retire what earlier First Tree releases installed at
+ * account level, and drop connections a since-unset key made.
  */
 export {
   type ContextTreeCliInvocation,
@@ -51,7 +53,7 @@ export type ContextTreeConnectFailure = {
 export type ContextTreeSetupReport = {
   /**
    * `skipped` means the CLI is unavailable, so nothing was written and the
-   * caller carries on. `removed` means external mode is off and owned cleanup
+   * caller carries on. `removed` means `context_tree.repository` is unset and owned cleanup
    * completed, including an already-clean inspection.
    */
   status: "skipped" | "installed" | "failed" | "removed";
@@ -99,7 +101,7 @@ function existingWorkspacePaths(): string[] {
 }
 
 /**
- * Undo external mode once the key is unset: workspace Skills and the
+ * Undo what `context_tree.repository` set up once the key is unset: workspace Skills and the
  * declarations First Tree recorded, the shim, and legacy account-level copies.
  * Snapshots, write sessions and the user's own global install are left alone.
  */
@@ -125,7 +127,7 @@ export async function removeContextTreeSkills(): Promise<ContextTreeSetupReport>
   return {
     ...base,
     status: "removed",
-    reason: "context_tree.repository is not set",
+    reason: "context_tree.repository is not set; Agents use their Team Context Tree binding",
     failures,
     removedSkillPaths: legacy.removed,
     preservedSkillPaths: [...preserved, ...legacy.preserved],
@@ -144,25 +146,39 @@ export async function removeContextTreeSkills(): Promise<ContextTreeSetupReport>
  * Best-effort throughout: a failure is reported, never thrown — it runs inside
  * `login`, which must succeed even when the tree cannot be reached.
  */
+/**
+ * Login-time Context Tree setup.
+ *
+ * The packaged `context-tree` CLI is First Tree's only Context Tree
+ * implementation, so the shim Agents call is always written. With
+ * `context_tree.repository` set, every existing workspace is connected to that
+ * tree up front. Without it, each Agent connects to its Team Context Tree
+ * binding when its next session starts; connections an earlier
+ * `context_tree.repository` made are removed here so no workspace keeps
+ * pointing at a tree the operator unset.
+ */
 export async function ensureContextTreeSkills(): Promise<ContextTreeSetupReport> {
   const base: ContextTreeSetupReport = { status: "skipped", connectedWorkspaces: [], failures: [] };
+  if (!resolveContextTreeCli()) {
+    return { ...base, reason: `${CONTEXT_TREE_PACKAGE} is not installed beside this CLI` };
+  }
 
   const setting = readContextTreeRepositorySetting();
   if (!setting.repository) {
     const removal = await removeContextTreeSkills();
+    const shim = writeContextTreeShim();
+    if ("reason" in shim) return { ...removal, status: "failed", reason: shim.reason };
     if (setting.raw !== null) {
       return {
         ...removal,
+        shimPath: shim.path,
         status: "failed",
-        reason: `context_tree.repository value ${JSON.stringify(setting.raw)} is unusable; external mode is off`,
+        reason: `context_tree.repository value ${JSON.stringify(setting.raw)} is unusable`,
       };
     }
-    return removal;
+    return { ...removal, shimPath: shim.path };
   }
   const repository = setting.repository;
-  if (!resolveContextTreeCli()) {
-    return { ...base, reason: `${CONTEXT_TREE_PACKAGE} is not installed beside this CLI` };
-  }
 
   const refSetting = readContextTreeRefSetting();
   if (refSetting.raw !== null && refSetting.ref === null) {
@@ -219,7 +235,7 @@ export function formatContextTreeSetupReport(report: ContextTreeSetupReport): st
     const count = report.removedSkillPaths?.length ?? 0;
     return `Context Tree Skills removed (${count} legacy skill${count === 1 ? "" : "s"})${preservedNote}${formatFailures(
       report.failures,
-    )} — external mode is off`;
+    )} — Agents use their Team Context Tree binding`;
   }
   const version = contextTreeCliVersion();
   const connected = `${report.connectedWorkspaces.length} workspace${report.connectedWorkspaces.length === 1 ? "" : "s"}`;

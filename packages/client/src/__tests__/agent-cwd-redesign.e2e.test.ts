@@ -183,7 +183,7 @@ describe("Phase E · agent cwd redesign — end-to-end invariants", () => {
       );
 
       expect(lstatSync(join(workspaceRoot, ".first-tree-workspace")).isDirectory()).toBe(true);
-      expect(existsSync(join(workspaceRoot, ".claude", "skills", "first-tree-read", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(workspaceRoot, ".claude", "skills", "first-tree-welcome", "SKILL.md"))).toBe(true);
       expect(capturedSdkOptions.at(-1)?.options?.cwd).toBe(workspaceRoot);
     } finally {
       await handler.shutdown();
@@ -511,7 +511,7 @@ describe("Phase E · agent cwd redesign — end-to-end invariants", () => {
       expect(refreshedClaudeMd).toContain("# Working in First Tree");
       expect(refreshedClaudeMd).toContain("## Working Directory");
       expect(readFileSync(join(legacyCwd, "AGENTS.md"), "utf-8")).toBe(refreshedClaudeMd);
-      expect(existsSync(join(legacyCwd, ".claude", "skills", "first-tree-read", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(legacyCwd, ".claude", "skills", "first-tree-welcome", "SKILL.md"))).toBe(true);
       expect(existsSync(join(legacyCwd, ".first-tree-workspace", "managed.json"))).toBe(true);
       expect(lstatSync(join(legacyCwd, ".first-tree-workspace", "managed-skills.lock")).isFile()).toBe(true);
       expect(existsSync(join(legacyCwd, ".first-tree-workspace", "managed-skills-journal.json"))).toBe(false);

@@ -675,15 +675,13 @@ context**, not as process-wide user context.
 
 A single Client process may bind agents from multiple organizations over one WebSocket. Therefore the local runtime resolves the tree after `agent:bind` / `agent:bound`, through the agent-scoped API and the SDK instance carrying that agent's `X-Agent-Id`. The server reads the agent's organization and returns that organization's Context Tree configuration. User primary/default organization may still support legacy member-scoped discovery surfaces, but it is not a fallback for runtime workspace context.
 
-The explicit bound/unbound/invalid response resolves one of three sources. A
-valid binding selects the per-Agent remote clone at
-`<agentHome>/context-tree`; authoritative unbound selects
-`<agentHome>/local-context` only before that Workspace has ever observed a
-remote binding; unavailable, conflicting, or invalid authority fails closed as
-none. Once remote is observed, a monotonic Workspace latch permanently removes
-automatic Local fallback without becoming authority to restart stale remote
-coordinates. The detailed decision lives in
-[Agent-Private Local Context](../../context-management/agent-local-context.md).
+The response resolves one of two Context sources: `external` (the machine's
+`context_tree.repository` setting, otherwise a valid GitHub Team binding,
+connected with `context-tree connect`) or `none` (no setting and no binding, a
+binding the `context-tree` CLI cannot connect, or a provider other than Claude
+Code and Codex). Unavailable authority keeps the last-known-good projection
+instead of publishing a new answer. The detailed decision lives in
+[workspace-layout.md](../../context-management/workspace-layout.md).
 
 Each AgentSlot owns initial resolution and re-authorization before every new
 or resumed provider route. One source is projected through the manifest,
@@ -710,8 +708,7 @@ and described in *Read-Only Telemetry Exception* below.
 | Namespace | Path | Lifecycle |
 | --- | --- | --- |
 | Predeclared source repos (`runtimeConfig.gitRepos`) | `<agentHome>/source-repos/<localPath>/` | Agent clones on first use (`git clone --bare`, no working tree) + `+refs/heads/*:refs/remotes/origin/*` refspec + fetch; **every read AND write goes through a worktree** branched off `origin/<default>`; the bare path itself is never read or written directly |
-| Remote Context Tree clone | `<agentHome>/context-tree/` | Agent clones on first use (regular working tree); the `first-tree tree tree` reader command runs `git pull --ff-only` before every listing (built-in freshness); read in place, tree writes branch a worktree and go through a PR |
-| Agent-private Local Context | `<agentHome>/local-context/` | Guarded live filesystem Tree shared by that Agent's Chats; no Git, pull, snapshot, worktree, PR/MR, Cloud publication, or automatic migration; freezes in place after remote observation |
+| Context Tree connection | `<agentHome>/.context-tree.json` | Written by `context-tree connect`; the `context-tree` CLI owns the tree checkout and its snapshots (see [workspace-layout.md](../../context-management/workspace-layout.md)) |
 | Per-task worktrees | `<agentHome>/worktrees/<task>/` | Agent creates them off freshly-fetched `origin/<default>` — a short-lived **read worktree** for scanning a bare source, or a **task (write) worktree** held for the life of a PR — and removes them when done |
 
 Operator code never places files anywhere under `<dataDir>/workspaces/`.
@@ -737,15 +734,13 @@ state storage.
 
 ### Agent-Managed Repo Model
 
-The runtime's Git responsibility ends at **declaration and observation**: it resolves binding coordinates from the server, renders them — together with the management protocol — into the briefing, and writes the W1 workspace manifest. All Git lifecycle execution (clone, fetch, pull, worktree add/remove) is the agent's, driven by the briefing protocol. Local Context is the separate guarded live-filesystem path described above.
+The runtime's Git responsibility ends at **declaration and observation**: it resolves binding coordinates from the server, renders them — together with the management protocol — into the briefing, and writes the W1 workspace manifest. All Git lifecycle execution (clone, fetch, pull, worktree add/remove) is the agent's, driven by the briefing protocol.
 
 Rationale, as standing constraints:
 
 - **Git worktrees are the concurrency answer; a runtime-updated checkout fights it.** Concurrent chats of one agent share each clone. Any destructive runtime update (a `checkout -B` to the latest default branch) needs in-use / dirty / local-commit guards to avoid yanking files out from under a live chat — and those guards inevitably converge on "never update", leaving every chat on a stale checkout. With no runtime-maintained working tree to protect, the guards (and their failure modes) do not exist.
-- **Source clones are bare; reads and writes both go through worktrees.** A bare clone has no working tree, so it can never go stale-misread or dirty and concurrent chats can't trip over a shared checkout. Shipped skills (`first-tree-seed`, `first-tree-write`) and ordinary reads that used to scan `<workspaceRoot>/source-repos/<sources[i]>` directly now materialize a short-lived **read worktree** off `origin/<default>` and scan that; writes use a **task worktree** on a new branch. The `+refs/heads/*:refs/remotes/origin/*` refspec plus an initial fetch populate `refs/remotes/origin/*` so worktrees can branch off `origin/<default>` (a bare clone has none by default). Refresh is `git fetch` before branching the next worktree.
-- **Source clones live under `source-repos/`, recorded by the manifest's `sourcesRoot`.** Each source clone is an immediate child of `<agentHome>/source-repos/` (`<agentHome>/source-repos/<localPath>`), grouping the agent-managed source clones apart from the remote tree clone (`<agentHome>/context-tree`), Local Context (`<agentHome>/local-context`), `worktrees/`, and workspace state dirs. The W1 `workspace.json` carries an optional `sourcesRoot` field — the runtime writes `"source-repos"` — and that field is the back-compat seam: present means this layout, absent means a legacy flat manifest whose sources sit directly at the workspace root, which the schema and shipped skills still read. `localPath` / `sources` entries stay single bare segments; the `source-repos/` prefix is layout, not part of the name. The runtime applies the prefix consistently across the briefing, the workspace manifest, codex `additionalDirectories`, the CLI workspace-status scan, and single-source doc-preview — the last only for the per-agent-home layout, since a legacy pre-#506 per-chat session keeps its flat per-chat base.
-- **A remote Context Tree is a regular clone, read in place** (root `NODE.md`, domain files, pre-task hygiene, the tree CLI). It keeps a working tree — unlike source — precisely because it is read constantly and in place; forcing a worktree on every tree read would be all cost and no benefit. Freshness is a built-in tool guarantee, not agent discipline: the `first-tree tree tree` reader command runs `git pull --ff-only` before every listing (degrading to the local copy with a warning when the remote is unreachable), so the tree is current at every read-point rather than frozen at a session boundary — an active session can run for hours without a resume, so a session-edge refresh hook would leave busy chats stale. The asymmetry with source (bare vs regular) is deliberate: their access patterns are opposite — source must freeze for a PR's life, the tree must be as fresh as possible at every read.
-- **Agent-private Local Context is a live filesystem Tree, not a repository.** The same Agent's Chats share it directly with last-write-wins semantics. Readers and writers recheck live unbound authority and full-tree validity at their completion boundaries; there is no content lock, stable snapshot, history, rollback, or forge workflow. Remote observation freezes the files in place rather than deleting, uploading, or converting them.
+- **Source clones are bare; reads and writes both go through worktrees.** A bare clone has no working tree, so it can never go stale-misread or dirty and concurrent chats can't trip over a shared checkout. Ordinary reads that used to scan `<workspaceRoot>/source-repos/<sources[i]>` directly now materialize a short-lived **read worktree** off `origin/<default>` and scan that; writes use a **task worktree** on a new branch. The `+refs/heads/*:refs/remotes/origin/*` refspec plus an initial fetch populate `refs/remotes/origin/*` so worktrees can branch off `origin/<default>` (a bare clone has none by default). Refresh is `git fetch` before branching the next worktree.
+- **Source clones live under `source-repos/`, recorded by the manifest's `sourcesRoot`.** Each source clone is an immediate child of `<agentHome>/source-repos/` (`<agentHome>/source-repos/<localPath>`), grouping the agent-managed source clones apart from `worktrees/`, and workspace state dirs. The W1 `workspace.json` carries an optional `sourcesRoot` field — the runtime writes `"source-repos"` — and that field is the back-compat seam: present means this layout, absent means a legacy flat manifest whose sources sit directly at the workspace root, which the schema and shipped skills still read. `localPath` / `sources` entries stay single bare segments; the `source-repos/` prefix is layout, not part of the name. The runtime applies the prefix consistently across the briefing, the workspace manifest, codex `additionalDirectories`, the CLI workspace-status scan, and single-source doc-preview — the last only for the per-agent-home layout, since a legacy pre-#506 per-chat session keeps its flat per-chat base.
 - **Per-task worktrees branch from `origin/<default>` after a just-completed fetch.** A task (write) worktree then stays frozen for the task's life, so a PR is reviewed against the branch point it started from; a read worktree is removed as soon as the scan is done. The agent `git fetch origin` inside the bare clone before `git worktree add … origin/<default>` so the base is current.
 - **Zero-deletion invariant.** The runtime never deletes a repo clone or a worktree — sibling chats may hold worktrees rooted in any clone, so removal is never safe to automate from the runtime. Worktree cleanup belongs to the agent at task close; clones dropped from config simply stop being declared.
 - **A repointed source path fails closed; it never silently serves the old repo.** A source `localPath`'s configured URL can change (config repoints repo A → repo B at the same path). Since the runtime no longer manages clones, this invariant lives in the briefing protocol: before reusing an existing clone the agent verifies its `origin` canonically matches the declared URL, and on a mismatch it stops — no fetch, no worktree, and (honoring the zero-deletion invariant) no delete or re-point of the existing clone — reporting the mismatch to a human until resolved. Without it, an agent told to reuse an existing path as-is would serve worktrees off the stale repo while the manifest and briefing name the new one — a silent wrong-repo class the runtime-managed path used to guard and the agent-managed protocol must keep guarding.
@@ -753,7 +748,7 @@ Rationale, as standing constraints:
 
 ### Read-Only Telemetry Exception
 
-One read-only git invocation survives in the runtime: `git status --porcelain` against the bound remote Context Tree clone, run by `ContextTreeGitWriteTracker` on tool-call boundaries to attach `git_status_delta` refs to successful terminal tool calls. Those refs support agent attribution for the Context tab's git-derived writes; they do not supply its complete write feed. This is **observation, not lifecycle**: it never mutates the clone, never runs against a source repo or Local Context, never touches the network, and never participates in clone/fetch/worktree management. The tracker also self-heals when the remote clone does not yet exist at session start (the agent-managed model legitimately has that gap until the briefing's clone protocol runs): it adopts an empty baseline the moment the clone appears, so the next successful tool call reports any dirty paths as deltas. Local Context has no Cloud IO or Web telemetry. See [`system/cloud/context-tree/context-tab.md`](../context-tree/context-tab.md) for the remote consumer side.
+One read-only git invocation survives in the runtime: `git status --porcelain` against the bound remote Context Tree clone, run by `ContextTreeGitWriteTracker` on tool-call boundaries to attach `git_status_delta` refs to successful terminal tool calls. Those refs support agent attribution for the Context tab's git-derived writes; they do not supply its complete write feed. This is **observation, not lifecycle**: it never mutates the clone, never runs against a source repo, never touches the network, and never participates in clone/fetch/worktree management. The tracker also self-heals when the remote clone does not yet exist at session start (the agent-managed model legitimately has that gap until the briefing's clone protocol runs): it adopts an empty baseline the moment the clone appears, so the next successful tool call reports any dirty paths as deltas. See [`system/cloud/context-tree/context-tab.md`](../context-tree/context-tab.md) for the remote consumer side.
 
 Legacy layouts are tolerated, never destroyed: a `context-tree` symlink into the retired shared `<dataDir>/context-tree-repos/` pool keeps working for reads until the agent replaces it (removing only the link) with a real clone; the pool itself is left for the operator to clean up.
 
@@ -985,12 +980,9 @@ enter the recovery path rather than being treated as completed work.
 
 ## Context Synchronization
 
-Keeping a remote Git-backed Context Tree current is the **agent's**
-responsibility on both sides: reads stay fresh through the pull-before-read
-protocol (see *Agent-Managed Repo Model*), and writes follow the tree-PR-first
-discipline the briefing and skills prescribe. Agent-private Local Context has
-no pull or PR path: reads and writes operate on the shared live filesystem and
-must recheck unbound authority plus full-tree validity at their completion
-boundaries. A none source performs no Tree synchronization and does not impede
-ordinary non-Tree work. A runtime-side hook that automatically writes context
+Keeping a connected Context Tree current belongs to the `context-tree`
+package: its read Skill syncs before reading (see
+[managed-source-freshness.md](../../context-management/managed-source-freshness.md)),
+and its write Skill publishes settled writes. A none source performs no Tree
+synchronization and does not impede ordinary non-Tree work. A runtime-side hook that automatically writes context
 on session eviction remains exploratory and is not wired into any source mode.

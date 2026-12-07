@@ -14,7 +14,6 @@ soft_links:
   - /system/cloud/team/tenancy-and-identity.md
   - /system/cloud/onboarding.md
   - /system/cloud/context-tree/binding.md
-  - /system/context-management/external-byo-context.md
 ---
 
 # Agent Resources

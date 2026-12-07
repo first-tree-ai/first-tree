@@ -6,6 +6,7 @@ import { authIdentities } from "../db/schema/auth-identities.js";
 import { members } from "../db/schema/members.js";
 import { organizationSettings } from "../db/schema/organization-settings.js";
 import { organizations } from "../db/schema/organizations.js";
+import { CONTEXT_TREE_VALIDATE_WORKFLOW_CONTENT as VALIDATE_TREE_WORKFLOW_CONTENT } from "../services/context-tree/bootstrap-files.js";
 import { contextTreeRepoName } from "../services/context-tree/repo-provisioner.js";
 import { getOrgContextTreeBinding } from "../services/context-tree/settings.js";
 import { encryptValue } from "../services/crypto.js";
@@ -34,23 +35,6 @@ const USER_GITHUB_ID = 4242;
 let USER_REPO_CLONE_URL = "";
 const ROOT_NODE_PATH = "NODE.md";
 const VALIDATE_TREE_WORKFLOW_PATH = ".github/workflows/validate-tree.yml";
-const VALIDATE_TREE_WORKFLOW_CONTENT = `name: Validate Context Tree
-
-on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Validate Context Tree
-        run: npx -p first-tree first-tree tree verify
-`;
 
 const { privateKey: githubAppPrivateKeyPem } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -138,13 +122,21 @@ describe("POST /orgs/:orgId/context-tree/initialize", () => {
     });
     const nodeContent = readBase64Content(createRootNodePayload);
     expect(nodeContent).toBe(`---
+schemaVersion: 1
 title: "Acme Labs Context Tree"
 description: "Shared context, decisions, ownership, and operating knowledge for Acme Labs."
-owners: [${ACCOUNT_LOGIN}]
 ---
 
-# Acme Labs's Context Tree
+# Acme Labs Context Tree
+
+Shared context, decisions, ownership, and operating knowledge for Acme Labs.
+
+Ask an Agent connected to this tree to use the \`context-tree-write\` Skill to record decisions here, and \`context-tree-read\` to look them up.
 `);
+    expect(nodeContent).not.toContain("owners:");
+    expect(readBase64Content(createWorkflowPayload)).toContain(
+      "run: npx -y @first-tree-ai/context-tree verify --tree-path .",
+    );
     expect(createWorkflowPayload).toMatchObject({
       branch: "main",
       message: "Initialize Context Tree validation workflow",

@@ -34,8 +34,6 @@ for its durable decisions, contracts, and guides. New readers start with the
   agent member online.
 - **[cli-reference.md](cli-reference.md)** — The full `first-tree` command
   surface.
-- **[context-integration.md](context-integration.md)** — Using authorized
-  Context Trees from an existing Claude Code or Codex session.
 - **[observability.md](observability.md)** — Logs and opt-in tracing.
 - **[oidc-sso-guide.md](oidc-sso-guide.md)** — OIDC single sign-on for private
   deployments.

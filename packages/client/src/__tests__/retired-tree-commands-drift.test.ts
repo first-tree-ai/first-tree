@@ -1,34 +1,29 @@
-// Drift guard for the `first-tree tree` namespace deletion (2026-06).
+// Drift guard for the retired `first-tree tree` and `first-tree context`
+// namespaces.
 //
-// PR #848 retired everything under `first-tree tree` except `verify`; the
-// narrow hierarchy browser later returned as `tree tree`, followed by the
-// explicit-Team BYO task snapshot activator as `tree read`, then the clean
-// source-backed authoring preflight as `tree write`, and the trusted App
-// outcome publisher as `tree review`.
-// Agents pick up CLI instructions from two places at session start:
+// PR #848 retired most of `first-tree tree` (2026-06); the built-in Context
+// Tree was later removed outright in favour of the packaged
+// `@first-tree-ai/context-tree` CLI and its `context-tree-*` Skills, taking the
+// rest of `first-tree tree` and the whole `first-tree context` namespace with
+// it. Agents pick up CLI instructions from two places at session start:
 //
 //   1. The runtime briefing emitted by `buildAgentBriefing()` —
 //      materialised at `<workspace>/AGENTS.md` (and `<workspace>/CLAUDE.md`
-//      as a symlink to it). The `## CLI Overview` section here tells the
-//      agent which subcommands exist; advertising a retired command
-//      causes the agent to burn a turn on `unknown command`.
+//      as a symlink to it). Advertising a retired command causes the agent
+//      to burn a turn on `unknown command`.
 //
 //   2. The shipped First Tree skill payloads under `skills/<name>/` —
 //      copied into `<workspace>/.agents/skills/` by the inline installer
-//      on every session start. Bash code blocks and inline backticks in
-//      these markdown files are commands the agent is told to run.
+//      on every session start. Bash code blocks in these markdown files are
+//      commands the agent is told to run.
 //
-// This test fails fast on either path if anyone adds a `first-tree tree
-// <retired>` reference back. Documentation prose that describes the
-// deletion (e.g. "the tree status CLI was retired in
-// 2026-06") is allowed; only ACTIVE instructions to run the command
-// are caught. The discrimination is structural: we only flag matches
-// inside fenced ```bash code blocks (where they would be copy-pasted
-// or executed) and not in surrounding prose.
+// This test fails fast on either path if any `first-tree tree <x>` or
+// `first-tree context <x>` command comes back. In skill payloads only fenced
+// ```bash blocks are scanned (prose describing the removal stays allowed); the
+// briefing is scanned whole, since every command it names is an instruction.
 //
-// To extend: add to `RETIRED_TREE_SUBCOMMANDS` below. To allow a NEW
-// `tree` subcommand that someday returns, remove it from the list AND
-// register the subcommand in `apps/cli/src/commands/tree/index.ts`.
+// To reintroduce a subcommand, register it in the CLI first and then narrow
+// `RETIRED_NAMESPACE_COMMAND` below.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,40 +44,21 @@ const repoRoot = (() => {
   throw new Error("Could not locate repo root from drift-guard test");
 })();
 
-const SHIPPED_SKILLS = [
-  "first-tree-welcome",
-  "first-tree-write",
-  "first-tree-read",
-  "first-tree-seed",
-  "first-tree-file-bug",
-  "context-tree-review",
-  "context-tree-audit",
-  "first-tree-qa",
-];
+const SHIPPED_SKILLS = ["first-tree-welcome", "first-tree-file-bug", "first-tree-qa"];
 
-const RETIRED_TREE_SUBCOMMANDS = [
-  "status",
-  // `init` is intentionally NOT retired: PR #848 deleted the original, but it
-  // was reintroduced in 2026-07 (#1379) in a different shape as the agent-gh
-  // Context Tree creation command and is registered in
-  // `apps/cli/src/commands/tree/index.ts`. Shipped skills (first-tree-seed
-  // Step 0) legitimately instruct `first-tree tree init`, so per the
-  // un-retirement procedure documented above it must stay OFF this list.
-  "migrate",
-  "migrate-to-w1",
-  "upgrade",
-  "codeowners",
-  "claude-hook",
-  "inject",
-  "automation",
-  "skill",
-  // Pre-W1 / pre-PR-844 names that should also stay gone.
-  "integrate",
-  "bind",
-  "bootstrap",
-  "publish",
-  "inspect",
-] as const;
+/**
+ * Any subcommand of the retired namespaces, under the production binary, a
+ * channel-suffixed binary (`first-tree-staging`, `first-tree-dev`), or `ft`.
+ */
+const RETIRED_NAMESPACE_COMMAND =
+  /(?<![A-Za-z0-9-])(?:first-tree(?:-[a-z]+)?|ft)\s+(tree|context)\s+([a-z][a-z0-9-]*)/gu;
+
+function retiredCommandHits(text: string): Array<{ namespace: string; subcommand: string }> {
+  return [...text.matchAll(RETIRED_NAMESPACE_COMMAND)].map((match) => ({
+    namespace: match[1] ?? "",
+    subcommand: match[2] ?? "",
+  }));
+}
 
 function listMarkdownFiles(root: string): string[] {
   const out: string[] = [];
@@ -135,26 +111,33 @@ function extractBashBlocks(file: string): BashCodeBlock[] {
   return blocks;
 }
 
-function findRetiredHitsInBash(file: string): Array<{ subcommand: string; line: number; snippet: string }> {
-  const hits: Array<{ subcommand: string; line: number; snippet: string }> = [];
+function findRetiredHitsInBash(file: string): Array<{ command: string; line: number; snippet: string }> {
+  const hits: Array<{ command: string; line: number; snippet: string }> = [];
   for (const block of extractBashBlocks(file)) {
     const blockLines = block.content.split("\n");
     for (let i = 0; i < blockLines.length; i += 1) {
       const ln = blockLines[i] ?? "";
       // Strip leading shell prompt + indentation.
       const stripped = ln.replace(/^\s*\$?\s*/u, "");
-      for (const sub of RETIRED_TREE_SUBCOMMANDS) {
-        // Match `first-tree tree <sub>` or `ft tree <sub>` at a word boundary,
-        // followed by whitespace / end-of-line / common flag chars.
-        const re = new RegExp(`\\b(?:first-tree|ft)\\s+tree\\s+${sub}(?:\\b|[\\s$])`, "u");
-        if (re.test(stripped)) {
-          hits.push({ subcommand: sub, line: block.line + i, snippet: stripped });
-        }
+      for (const hit of retiredCommandHits(stripped)) {
+        hits.push({ command: `${hit.namespace} ${hit.subcommand}`, line: block.line + i, snippet: stripped });
       }
     }
   }
   return hits;
 }
+
+/**
+ * The built-in Context Tree Skills, retired for the packaged `context-tree-*`
+ * family from `@first-tree-ai/context-tree`.
+ */
+const RETIRED_CONTEXT_TREE_SKILL_NAMES = [
+  "first-tree-read",
+  "first-tree-write",
+  "first-tree-seed",
+  "context-tree-review",
+  "context-tree-audit",
+] as const;
 
 /**
  * Skill metadata files (composer UI prompts, agent default prompts) live
@@ -176,6 +159,7 @@ const RETIRED_SKILL_NAMES = [
   "first-tree-kickoff",
   "first-tree-github-scan",
   "first-tree-cloud",
+  ...RETIRED_CONTEXT_TREE_SKILL_NAMES,
 ] as const;
 
 function escapeRegExp(value: string): string {
@@ -215,73 +199,85 @@ function listAgentMetadataFiles(skillsRoot: string): string[] {
   return out;
 }
 
-describe("retired tree subcommand drift guard", () => {
-  it("no shipped skill bash block tells an agent to run a retired `tree` subcommand", () => {
+function renderBriefing(source: { contextSourceKind?: "external" | "none"; contextTreeRepository?: string | null }) {
+  return buildAgentBriefing({
+    identity: {
+      agentId: "drift-guard",
+      inboxId: "drift-guard-inbox",
+      displayName: "Drift Guard",
+      type: "agent",
+      visibility: "organization",
+      delegateMention: null,
+      metadata: {},
+    },
+    payload: null,
+    workspacePath: "/tmp/drift-guard",
+    sourceRepos: [],
+    ...source,
+  });
+}
+
+const BRIEFING_VARIANTS = [
+  ["no Context Tree", {}],
+  ["an external Context Tree", { contextSourceKind: "external", contextTreeRepository: "acme/context-tree" }],
+] as const;
+
+describe("retired tree and context namespace drift guard", () => {
+  it("guards against every subcommand of both retired namespaces", () => {
+    // Self-test the matcher so a regex regression cannot silently pass the scans.
+    for (const command of [
+      "first-tree tree verify",
+      "first-tree tree read --team acme",
+      "first-tree-staging tree write",
+      "ft tree tree",
+      "first-tree context status",
+      "first-tree-dev context enable",
+    ]) {
+      expect(retiredCommandHits(command), command).toHaveLength(1);
+    }
+    for (const allowed of [
+      "context-tree read",
+      "first-tree chat send",
+      "the first-tree tree. Done",
+      "First Tree tree",
+    ]) {
+      expect(retiredCommandHits(allowed), allowed).toEqual([]);
+    }
+  });
+
+  it("no shipped skill bash block tells an agent to run a retired `tree` or `context` command", () => {
     const skillsRoot = join(repoRoot, "skills");
-    const failures: Array<{ file: string; subcommand: string; line: number; snippet: string }> = [];
+    const failures: Array<{ file: string; command: string; line: number; snippet: string }> = [];
+    let scanned = 0;
     for (const name of SHIPPED_SKILLS) {
       const skillDir = join(skillsRoot, name);
-      try {
-        if (!statSync(skillDir).isDirectory()) continue;
-      } catch {
-        continue;
-      }
+      expect(statSync(skillDir).isDirectory(), `${name} must ship under skills/`).toBe(true);
       for (const md of listMarkdownFiles(skillDir)) {
+        scanned += 1;
         for (const hit of findRetiredHitsInBash(md)) {
           failures.push({ file: relative(repoRoot, md), ...hit });
         }
       }
     }
+    expect(scanned).toBeGreaterThan(0);
     if (failures.length > 0) {
       const detail = failures
-        .map((f) => `  ${f.file}:${f.line}: \`first-tree tree ${f.subcommand}\` — ${f.snippet}`)
+        .map((f) => `  ${f.file}:${f.line}: \`first-tree ${f.command}\` — ${f.snippet}`)
         .join("\n");
       throw new Error(
-        `Retired tree subcommand resurfaced in shipped skill bash blocks (will 404 with "unknown command"):\n${detail}\n\nReplace with the supported alternative (workspace.json read / human handoff / tree verify / tree tree) or update the test if a subcommand is intentionally being un-retired.`,
+        `Retired \`first-tree tree\` / \`first-tree context\` command resurfaced in shipped skill bash blocks (will fail with "unknown command"):\n${detail}\n\nContext Tree work goes through the \`context-tree-*\` Skills and their \`context-tree\` CLI.`,
       );
     }
   });
 
-  it("buildAgentBriefing command surface lists only registered tree subcommands — no retired commands", () => {
-    // Reuse a tiny stub of `BuildAgentBriefingOptions`. The command surface
-    // section doesn't depend on identity / payload / sourceRepos / tree
-    // path, so a minimal stub renders the same output.
-    const briefing = buildAgentBriefing({
-      identity: {
-        agentId: "drift-guard",
-        inboxId: "drift-guard-inbox",
-        displayName: "Drift Guard",
-        type: "agent",
-        visibility: "organization",
-        delegateMention: null,
-        metadata: {},
-      },
-      payload: null,
-      workspacePath: "/tmp/drift-guard",
-      sourceRepos: [],
-      contextTreePath: null,
-    });
-
-    const overviewStart = briefing.indexOf("## CLI Overview");
-    expect(overviewStart, "CLI Overview section must be present").toBeGreaterThanOrEqual(0);
-    // CLI Overview ends at the next section heading; scope the check to
-    // just that section so unrelated documentation prose in later
-    // sections doesn't false-positive. Renaming that next heading widens the
-    // slice to the rest of the briefing rather than narrowing it — noisy, not
-    // silent, so the drift guard still fails closed.
-    const overviewEnd = briefing.indexOf("\n## Agent Identity & Config", overviewStart);
-    const overview = briefing.slice(overviewStart, overviewEnd === -1 ? undefined : overviewEnd);
-
-    expect(overview).toContain("tree verify");
-    expect(overview).toContain("tree tree");
-    expect(overview).toContain("tree read");
-    expect(overview).toContain("tree write");
-    expect(overview).toContain("tree review");
-    for (const sub of RETIRED_TREE_SUBCOMMANDS) {
-      // Word-boundary regex (not `.toContain`) so prose like
-      // "workspace ↔ tree binding" doesn't false-positive on `tree bind`.
-      const re = new RegExp(`\\b(?:first-tree|ft)\\s+tree\\s+${sub}\\b`, "u");
-      expect(overview, `CLI Overview must not advertise retired \`tree ${sub}\``).not.toMatch(re);
+  it.each(BRIEFING_VARIANTS)("the briefing for %s names no retired command or Skill", (_label, source) => {
+    const briefing = renderBriefing(source);
+    expect(briefing).toContain("## CLI Overview");
+    expect(retiredCommandHits(briefing)).toEqual([]);
+    // `first-tree` itself is the CLI binary, so only the Skill-shaped names apply.
+    for (const skill of RETIRED_CONTEXT_TREE_SKILL_NAMES) {
+      const re = new RegExp(`(^|[^A-Za-z0-9-])${escapeRegExp(skill)}($|[^A-Za-z0-9-])`, "u");
+      expect(briefing, `briefing must not route at retired Skill \`${skill}\``).not.toMatch(re);
     }
   });
 
@@ -314,7 +310,7 @@ describe("retired tree subcommand drift guard", () => {
     if (failures.length > 0) {
       const detail = failures.map((f) => `  ${f.file}:${f.line}: \`${f.skill}\` — ${f.snippet}`).join("\n");
       throw new Error(
-        `Retired skill name resurfaced in shipped agent-metadata YAML (composer will route at a skill that is not on disk):\n${detail}\n\nRewrite to use a surviving skill (\`first-tree-write\`, \`first-tree-read\`, \`first-tree-seed\`) or to the operator-handoff phrasing, or extend RETIRED_SKILL_NAMES if a skill is intentionally being un-retired.`,
+        `Retired skill name resurfaced in shipped agent-metadata YAML (composer will route at a skill that is not on disk):\n${detail}\n\nRewrite to use a surviving skill (\`first-tree-welcome\`, \`first-tree-file-bug\`, \`first-tree-qa\`, or a packaged \`context-tree-*\` Skill) or to the operator-handoff phrasing, or extend RETIRED_SKILL_NAMES if a skill is intentionally being un-retired.`,
       );
     }
   });

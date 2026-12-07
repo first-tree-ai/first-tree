@@ -41,7 +41,7 @@ const WELCOME_ROWS: readonly WelcomeRow[] = [
 
 Use first-tree-welcome only to classify the setup state from its matrix. Reply with the correct lane for this chat. Do not offer value-chat first-task options.`,
     repoState: "unknown",
-    requiredResponseHints: ["tree setup", "first-tree-seed", "first-tree-read", "first-tree-write"],
+    requiredResponseHints: ["tree setup", "context-tree-init", "context-tree-read", "context-tree-write"],
     role: "admin",
     tags: ["welcome-row-1", "tree-lane"],
     treeState: "unknown",

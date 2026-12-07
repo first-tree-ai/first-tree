@@ -15,8 +15,8 @@ describe("bundled Core Skill resolver", () => {
   it("walks upward to the package-level skills payload", () => {
     sandbox = mkdtempSync(join(tmpdir(), "ft-bundled-skills-"));
     const expected = join(sandbox, "package", "skills");
-    mkdirSync(join(expected, "first-tree-write"), { recursive: true });
-    writeFileSync(join(expected, "first-tree-write", "SKILL.md"), "fixture\n");
+    mkdirSync(join(expected, "first-tree-welcome"), { recursive: true });
+    writeFileSync(join(expected, "first-tree-welcome", "SKILL.md"), "fixture\n");
     const nestedStart = join(sandbox, "package", "dist", "runtime", "nested");
     mkdirSync(nestedStart, { recursive: true });
 
@@ -28,7 +28,16 @@ describe("bundled Core Skill resolver", () => {
     expect(() => resolveBundledSkillsRoot(sandbox)).toThrow("Could not locate bundled `skills/` payloads");
   });
 
-  it("keeps the Core list unique", () => {
+  it("does not mistake a payload without the welcome Skill for the bundled root", () => {
+    sandbox = mkdtempSync(join(tmpdir(), "ft-bundled-skills-retired-"));
+    // A tree carrying only a retired built-in Context Tree Skill is not a payload.
+    mkdirSync(join(sandbox, "skills", "first-tree-write"), { recursive: true });
+    writeFileSync(join(sandbox, "skills", "first-tree-write", "SKILL.md"), "fixture\n");
+    expect(() => resolveBundledSkillsRoot(sandbox)).toThrow("Could not locate bundled `skills/` payloads");
+  });
+
+  it("keeps the Core list unique and free of the retired Context Tree Skills", () => {
     expect(new Set(CORE_SKILL_NAMES).size).toBe(CORE_SKILL_NAMES.length);
+    expect([...CORE_SKILL_NAMES].sort()).toEqual(["first-tree-file-bug", "first-tree-qa", "first-tree-welcome"]);
   });
 });

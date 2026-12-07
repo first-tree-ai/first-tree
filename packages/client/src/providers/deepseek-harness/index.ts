@@ -133,7 +133,7 @@ export const createDeepseekHandler: HandlerFactory = (config) => {
   const gitAttribution = remoteGitAttributionFromSource(contextSource);
   const contextTreePath = gitAttribution.contextTreePath;
   const contextTreeRepoUrl = gitAttribution.contextTreeRepoUrl;
-  const contextTreeBranch = contextTree.kind === "remote" ? contextTree.branch : null;
+  const contextTreeBranch: string | null = null;
   const resolveRuntime =
     (config.deepseekRuntimeResolver as typeof resolveDeepseekRuntimeBinary | undefined) ?? resolveDeepseekRuntimeBinary;
   const createHarness =

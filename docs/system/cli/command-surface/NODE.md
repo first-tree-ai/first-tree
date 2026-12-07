@@ -31,8 +31,7 @@ not exhaustive flag documentation.
 | `org ...` | Organization-level operations. | [system/cloud/team/](../../cloud/team/NODE.md), [context-tree/binding.md](../../cloud/context-tree/binding.md), and the provider adapters in [context-tree-pr-reviewer.md](../../cloud/github/context-tree-pr-reviewer.md) and [gitlab-integration.md](../../cloud/automation/gitlab-integration.md) for `context-tree review-config` |
 | `daemon ...` | Background daemon lifecycle and diagnostics. | [system/cloud/runtime/](../../cloud/runtime/NODE.md) |
 | `config ...` | Read and write this machine's `client.yaml`. | [system/cloud/runtime/](../../cloud/runtime/NODE.md) |
-| `context ...` | Plan, enable, route, inspect, repair, or disable scoped multi-Team Claude Code/Codex Context integration. | [external-byo-context.md](../../context-management/external-byo-context.md) |
-| `tree ...` | Context Tree task-read activation, source-backed write preflight, guarded Agent-private Local resolution, create-and-bind during dedicated setup, validation, hierarchy browsing, GitHub App-backed review publication, and runtime-agent durable IO readback. | [system/context-management/](../../context-management/NODE.md), [context-tree-pr-reviewer.md](../../cloud/github/context-tree-pr-reviewer.md), and [context-tab.md](../../cloud/context-tree/context-tab.md) for `tree io` |
+| `context ...` / `tree ...` | Removed. Hidden stubs exit 1 with a pointer to the `context-tree` CLI and the `context-tree-migrate` Skill. | [system/context-management/](../../context-management/NODE.md) |
 
 There is no current shipped top-level `hub`, `breeze`, or `gardener` namespace
 in the CLI entrypoint.
@@ -125,36 +124,10 @@ channel/home tests.
 
 `config` currently registers `show`, `set`, and `get`.
 
-The public `context` lifecycle surface registers `enable`, `status`, `repair`,
-and `disable`. It owns the
-local lifecycle of Claude Code or Codex Context capability and the global,
-directory, or session-only Team authorization established by each Team-scoped
-Setup handoff. Enable has a read-only plan followed by exact-plan apply.
-Persistent global/directory scopes share one Plugin and store grants;
-session-only installs no Plugin or Hook and stores no grant. Human- and
-machine-readable status separate provider, Plugin, Hook, immutable project,
-the complete persistent grant set, current effective candidates, and each
-candidate's live activation. Provider compatibility, payload integrity, Hook
-consent, grant presence, and Team authority remain independent facts.
-Client/Computer connectivity is a separate daemon/Web signal rather than one
-collapsed Connected claim.
-
-Codex Hook consent stays on the native provider surface for persistent scopes:
-the user reviews and trusts SessionStart through `/hooks`, then continues the
-same apply in the original conversation. Session-only never requests Hook
-consent. Claude Code reports its provider-managed Hook lifecycle without
-Codex-specific recovery guidance. Provider project identity comes from the
-host rather than mutable shell cwd; a real Codex scratch directory is preserved
-and shown with a stability warning instead of being hidden as pathless.
-
-Hidden `context route`, `context snapshot`, and `context write-preflight` are
-guarded adapter boundaries, not public arbitrary-Team selectors. Route applies
-session, deepest-directory, then global precedence, validates only the full
-highest-priority candidate set, and returns exact root SCOPE content. Snapshot
-materializes the selected exact Tree commit; write-preflight preserves that
-selection and current authority. Any unavailable candidate blocks automatic
-selection. `disable` removes one exact global or directory Team grant and
-preserves the shared Plugin and every unrelated grant.
+`context` and `tree` were First Tree's built-in Context Tree and BYO Context
+commands. Both are removed: each name is a hidden stub that exits 1 with
+`COMMAND_REMOVED` and a pointer to the `context-tree` CLI and the
+`context-tree-migrate` Skill from `@first-tree-ai/context-tree`.
 
 `computer` currently registers `reset`, the explicit destructive local reset
 for active root local Client state, parked local Clients, and switch guards.
@@ -168,96 +141,6 @@ root, exposes public `set` to write or replace the current Agent's organization
 binding, and exposes `review-config` to read the live binding and Reviewer
 assignment through either the Agent or member path.
 
-The `tree` contract registers nine subcommands: `read`, `write`, `seed`,
-`init`, `verify`, `tree`, `local`, `review`, and `io`.
-`read` is the explicit-Team task activation command that returns one exact read snapshot;
-its authority, freshness, isolation, and managed-compatibility semantics belong
-to [system/context-management/](../../context-management/NODE.md), while the
-source CLI reference owns exhaustive flags and examples. It is an underlying
-managed/administrative primitive, not a direct External Skill route.
-`write` is the
-stateless explicit-Team source-backed write preflight: it validates the fixed
-read snapshot against current Server membership, binding, provider-specific
-forge authority (linked GitHub identity or local `glab` authentication against
-the exact current GitLab connection origin), and Context Reviewer readiness,
-then rechecks the live remote branch tip without creating authoring, PR/MR,
-Chat, review, or merge state. Its human and JSON output report the validated
-tuple; the Reviewer field is diagnostic rather than routing authority, and
-stable failure codes distinguish input, authority, binding, identity,
-review-readiness, fetch, and stale-base failures. External BYO uses hidden
-`context route`, `context snapshot`, and `context write-preflight` so grants,
-SCOPE selection, and fresh confirmation cannot be bypassed by an arbitrary
-Team argument. `init` is the public
-create-and-bind command used by the dedicated setup-chat lifecycle; its product
-semantics and authorization boundary belong to
-[system/context-management/](../../context-management/NODE.md), not this
-shell inventory. `verify` validates a Context Tree's internal structure in
-either a repository or an explicit live-filesystem root.
-`tree local resolve` is the narrow managed-Agent entry to the fixed
-`<agentHome>/local-context` root. It accepts no Team or filesystem override,
-requires `--ensure` plus explicit read or write intent, and rechecks live
-Agent-scoped authority, the remote-observed latch, path containment, and Tree
-validity. Read may scaffold only a root it atomically creates and never repairs
-an existing invalid Tree; write may perform the guarded mechanical repair
-described by
-[agent-local-context.md](../../context-management/agent-local-context.md).
-`tree tree [path]` is the Context Tree hierarchy browser:
-`path` is resolved relative to the current working directory, output is
-anchored at the current git repo root, and the human tree keeps the ancestor
-branch from repo root to target while expanding only the target subtree. Human
-mode writes the current Context Tree checkout branch before the rendered tree.
-When that checkout is not exactly `main`, `master`, or `origin/main`, the
-branch line is followed by a stale-tree warning. Detached HEAD checkouts whose
-commit matches `refs/remotes/origin/main` are reported as `origin/main`.
-Rendered Unicode tree labels use `relative/path/ [Title] -> Description`;
-missing descriptions omit the arrow suffix and `owners` is not shown.
-
-`tree io` is the runtime-agent readback of durable Context Tree IO. It returns
-the calling agent's own recorded reads and writes, newest first, with optional
-chat, action, and time filters and opaque cursor pagination; `--all` follows
-pagination under a fixed page bound rather than walking an unbounded feed. It is
-self-scoped by construction: an agent reads its own IO and never another
-agent's, so team-wide aggregation stays on the member-authenticated Context Tree
-snapshot surface owned by [context-tab.md](../../cloud/context-tree/context-tab.md).
-
-The feed exists because durable IO facts outlive session timelines: session
-event rows are cleared when a session is terminated or its agent switches
-runtime, while the recorded IO rows remain the longer-lived usage source. That
-separation is what lets a value audit ask which nodes an agent actually opened
-without mining local runtime transcripts, and it is why the durable feed — not
-transcript recovery — is the supported answer to that question.
-
-Each event carries the observed tree head commit when the runtime reported one,
-so a consumer can recover the node content that was read. That commit identifies
-the candidate snapshot only; it is not a claim that a dirty working file matched
-it. The read/write recording model itself, including its best-effort coverage
-and skip diagnostics, belongs to
-[context-tab.md](../../cloud/context-tree/context-tab.md); a recorded read is
-evidence that a tool opened a target, never proof that the agent relied on it.
-
-`tree review` is the GitHub-only, agent-session Context Reviewer App-publication
-surface.
-It accepts a Server-authored run, an App review event, and a body file. It does
-not accept a caller-selected repository, pull request, head, or alternate
-Reviewer, and it never merges the pull request.
-
-For global `--json` or `FIRST_TREE_JSON=1`, `tree tree` writes a single
-`{ ok: true, data }` envelope on stdout. `data.root` is the git repo root,
-`data.target` is the target directory relative to that root, `data.options`
-records parsed `level`, `pattern`, and effective `path`. `data.branch` reports
-the current checkout as `{ name, isMainline, warning }`; `warning` is `null`
-for `main`, `master`, and `origin/main`, including detached HEAD checkouts that
-match `refs/remotes/origin/main`, and otherwise carries the same stale-tree
-warning string used in human mode. `data.tree.metadata` includes `title`,
-optional `description`, and `owners`. That JSON payload is a command-surface
-scripting contract; hierarchy semantics and frontmatter validity belong to
-[system/context-management/](../../context-management/NODE.md).
-
-`tree io` returns `{ items, nextCursor }`, adding a truncation marker when
-`--all` stops at its page bound. Each item carries the event identity, chat,
-action, source, runtime provider, bound tree repository and branch, target kind
-and path, observed tree head commit when present, and creation time. That
-payload is a command-surface scripting contract.
 
 ## Compatibility Contract
 
