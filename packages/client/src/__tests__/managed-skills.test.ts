@@ -296,7 +296,7 @@ describe("managed Skill reconciler", () => {
       teamSnapshot: authoritativeTeamSkillSnapshot(1, []),
       bundledSkillsRoot,
     });
-    const drifted = target(workspace, "codex", "first-tree-read");
+    const drifted = target(workspace, "codex", "first-tree-qa");
     writeFileSync(join(drifted, "references", "guide.md"), "user drift\n");
 
     const result = await reconcileManagedSkills({
@@ -307,11 +307,11 @@ describe("managed Skill reconciler", () => {
       bundledSkillsRoot,
     });
 
-    expect(result.installed).toContain("core:first-tree-read");
+    expect(result.installed).toContain("core:first-tree-qa");
     expect(readFileSync(join(drifted, "references", "guide.md"), "utf-8")).toContain(
-      "supporting 1.0.0 for first-tree-read",
+      "supporting 1.0.0 for first-tree-qa",
     );
-    expect(result.skipped).toContain("core:first-tree-write");
+    expect(result.skipped).toContain("core:first-tree-welcome");
   });
 
   it("installs, updates, preserves, and revokes Team Skills only from authoritative snapshots", async () => {
@@ -1032,7 +1032,7 @@ describe("managed Skill reconciler", () => {
       teamSnapshot: authoritativeTeamSkillSnapshot(1, []),
       bundledSkillsRoot,
     });
-    const installed = target(workspace, "codex", "first-tree-read");
+    const installed = target(workspace, "codex", "first-tree-qa");
 
     const result = await reconcileManagedSkills({
       workspace,
@@ -1046,10 +1046,10 @@ describe("managed Skill reconciler", () => {
     });
 
     expect(result.failures).toContainEqual({
-      key: "core:first-tree-read",
+      key: "core:first-tree-qa",
       reason: "managed Skill changed during final provider publication verification and was quarantined",
     });
-    expect(result.skipped).not.toContain("core:first-tree-read");
+    expect(result.skipped).not.toContain("core:first-tree-qa");
     expect(existsSync(installed)).toBe(false);
   });
 
@@ -1061,7 +1061,7 @@ describe("managed Skill reconciler", () => {
       teamSnapshot: authoritativeTeamSkillSnapshot(1, []),
       bundledSkillsRoot,
     });
-    const installed = target(workspace, "codex", "first-tree-read");
+    const installed = target(workspace, "codex", "first-tree-qa");
 
     await expect(
       reconcileManagedSkills({
@@ -1724,10 +1724,10 @@ describe("managed Skill reconciler", () => {
   });
 
   it("refuses unowned Core targets and case-insensitive Core collisions", async () => {
-    const exact = target(workspace, "codex", "first-tree-read");
+    const exact = target(workspace, "codex", "first-tree-qa");
     mkdirSync(exact, { recursive: true });
     writeFileSync(join(exact, "SKILL.md"), "user exact target\n");
-    const caseVariant = target(workspace, "codex", "FIRST-TREE-WRITE");
+    const caseVariant = target(workspace, "codex", "FIRST-TREE-WELCOME");
     mkdirSync(caseVariant, { recursive: true });
     writeFileSync(join(caseVariant, "SKILL.md"), "user case variant\n");
 
@@ -1740,7 +1740,7 @@ describe("managed Skill reconciler", () => {
     });
 
     expect(result.failures.map((failure) => failure.key)).toEqual(
-      expect.arrayContaining(["core:first-tree-read", "core:first-tree-write"]),
+      expect.arrayContaining(["core:first-tree-qa", "core:first-tree-welcome"]),
     );
     expect(readFileSync(join(exact, "SKILL.md"), "utf-8")).toBe("user exact target\n");
     expect(readFileSync(join(caseVariant, "SKILL.md"), "utf-8")).toBe("user case variant\n");
@@ -1826,7 +1826,7 @@ describe("managed Skill reconciler", () => {
       provider: "codex",
       providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
       teamSnapshot: authoritativeTeamSkillSnapshot(2, [
-        teamSkill({ name: "first-tree-read" }),
+        teamSkill({ name: "first-tree-qa" }),
         teamSkill({ resourceId: "resource-path", name: "../escape" }),
         teamSkill({ resourceId: "resource-device", name: "CON" }),
       ]),
@@ -1872,13 +1872,13 @@ describe("managed Skill reconciler", () => {
   });
 
   it("migrates only v1 targets with conservative ownership proof", async () => {
-    const agentsRead = target(workspace, "codex", "first-tree-read");
+    const agentsRead = target(workspace, "codex", "first-tree-qa");
     mkdirSync(join(workspace, ".agents", "skills"), { recursive: true });
-    cpSync(join(bundledSkillsRoot, "first-tree-read"), agentsRead, { recursive: true });
+    cpSync(join(bundledSkillsRoot, "first-tree-qa"), agentsRead, { recursive: true });
     mkdirSync(join(workspace, ".claude", "skills"), { recursive: true });
-    symlinkSync("../../.agents/skills/first-tree-read", join(workspace, ".claude", "skills", "first-tree-read"));
+    symlinkSync("../../.agents/skills/first-tree-qa", join(workspace, ".claude", "skills", "first-tree-qa"));
 
-    const userWrite = target(workspace, "codex", "first-tree-write");
+    const userWrite = target(workspace, "codex", "first-tree-welcome");
     mkdirSync(userWrite, { recursive: true });
     writeFileSync(join(userWrite, "SKILL.md"), "unowned same-name user Skill\n");
     writeLegacyState(workspace, []);
@@ -1891,20 +1891,76 @@ describe("managed Skill reconciler", () => {
       bundledSkillsRoot,
     });
 
-    expect(result.installed).toContain("core:first-tree-read");
-    expect(result.failures.map((failure) => failure.key)).toContain("core:first-tree-write");
+    expect(result.installed).toContain("core:first-tree-qa");
+    expect(result.failures.map((failure) => failure.key)).toContain("core:first-tree-welcome");
     expect(JSON.parse(readFileSync(join(agentsRead, ".first-tree-managed.json"), "utf-8"))).toMatchObject({
-      key: "core:first-tree-read",
+      key: "core:first-tree-qa",
     });
     expect(readFileSync(join(userWrite, "SKILL.md"), "utf-8")).toBe("unowned same-name user Skill\n");
-    expect(existsSync(join(workspace, ".claude", "skills", "first-tree-read"))).toBe(false);
+    expect(existsSync(join(workspace, ".claude", "skills", "first-tree-qa"))).toBe(false);
     expect(readManagedStateResult(workspace)).toMatchObject({ kind: "current" });
+  });
+
+  it.each([
+    "first-tree-read",
+    "first-tree-write",
+    "first-tree-seed",
+    "context-tree-review",
+    "context-tree-audit",
+  ])("prunes the retired %s Core Skill an earlier release projected", async (name) => {
+    expect(CORE_SKILL_NAMES).not.toContain(name);
+    const retired = target(workspace, "codex", name);
+    mkdirSync(join(retired, "references"), { recursive: true });
+    writeFileSync(join(retired, "SKILL.md"), `---\nname: ${name}\ndescription: Old ${name}.\n---\n`);
+    writeFileSync(join(retired, "references", "guide.md"), "old guidance\n");
+    // The earlier release also exposed it to Claude through the legacy pair link.
+    mkdirSync(join(workspace, ".claude", "skills"), { recursive: true });
+    symlinkSync(`../../.agents/skills/${name}`, join(workspace, ".claude", "skills", name));
+    writeLegacyState(workspace, [name]);
+
+    const result = await reconcileManagedSkills({
+      workspace,
+      provider: "codex",
+      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
+      teamSnapshot: authoritativeTeamSkillSnapshot(1, []),
+      bundledSkillsRoot,
+    });
+
+    expect(result.ok, JSON.stringify(result.failures)).toBe(true);
+    expect(result.removed).toEqual(
+      expect.arrayContaining([`core:${name}@.agents/skills/${name}`, `core:${name}@.claude/skills/${name}`]),
+    );
+    expect(existsSync(retired)).toBe(false);
+    expect(existsSync(join(workspace, ".claude", "skills", name))).toBe(false);
+    for (const current of CORE_SKILL_NAMES) {
+      expect(existsSync(join(target(workspace, "codex", current), "SKILL.md"))).toBe(true);
+    }
+    const state = readManagedStateResult(workspace);
+    if (state.kind !== "current") throw new Error(`Expected current managed state, got ${state.kind}`);
+    expect(state.state.skills.map((entry) => entry.key)).not.toContain(`core:${name}`);
+  });
+
+  it("keeps an unowned user Skill that happens to use a retired Core name", async () => {
+    const userSkill = target(workspace, "codex", "first-tree-read");
+    mkdirSync(userSkill, { recursive: true });
+    writeFileSync(join(userSkill, "SKILL.md"), "unowned same-name user Skill\n");
+
+    const result = await reconcileManagedSkills({
+      workspace,
+      provider: "codex",
+      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
+      teamSnapshot: authoritativeTeamSkillSnapshot(1, []),
+      bundledSkillsRoot,
+    });
+
+    expect(result.removed.filter((entry) => entry.startsWith("core:first-tree-read"))).toEqual([]);
+    expect(readFileSync(join(userSkill, "SKILL.md"), "utf-8")).toBe("unowned same-name user Skill\n");
   });
 
   it.skipIf(process.platform === "win32")(
     "reprojects a v1-owned Core target with legacy npm write modes before publication",
     async () => {
-      const skillName = "first-tree-read";
+      const skillName = "first-tree-qa";
       const bundledRoot = join(bundledSkillsRoot, skillName);
       const bundledExecutable = join(bundledRoot, "run.sh");
       writeFileSync(bundledExecutable, "#!/bin/sh\necho legacy\n");
@@ -1955,7 +2011,7 @@ describe("managed Skill reconciler", () => {
   it.skipIf(process.platform === "win32")(
     "preserves an unowned unsafe Core-name target and reports its full managed path",
     async () => {
-      const skillName = "first-tree-write";
+      const skillName = "first-tree-welcome";
       const userTarget = target(workspace, "codex", skillName);
       mkdirSync(userTarget, { recursive: true });
       writeFileSync(join(userTarget, "SKILL.md"), "unowned same-name user Skill\n");
@@ -1992,7 +2048,7 @@ describe("managed Skill reconciler", () => {
   it.skipIf(process.platform === "win32")(
     "reprojects an unsafe exact-bundle Core target without marker, ledger entry, or pair",
     async () => {
-      const skillName = "first-tree-seed";
+      const skillName = "first-tree-file-bug";
       const bundledRoot = join(bundledSkillsRoot, skillName);
       const legacyTarget = target(workspace, "codex", skillName);
       mkdirSync(dirname(legacyTarget), { recursive: true });
@@ -2026,7 +2082,7 @@ describe("managed Skill reconciler", () => {
   );
 
   it("rejects a symlink inside a v1-owned Core target without mutating it", async () => {
-    const skillName = "first-tree-read";
+    const skillName = "first-tree-qa";
     const legacyTarget = target(workspace, "codex", skillName);
     mkdirSync(dirname(legacyTarget), { recursive: true });
     cpSync(join(bundledSkillsRoot, skillName), legacyTarget, { recursive: true });
@@ -2061,7 +2117,7 @@ describe("managed Skill reconciler", () => {
   it.skipIf(process.platform === "win32")(
     "rejects a special file inside a v1-owned Core target without mutating it",
     async () => {
-      const skillName = "first-tree-read";
+      const skillName = "first-tree-qa";
       const legacyTarget = target(workspace, "codex", skillName);
       mkdirSync(dirname(legacyTarget), { recursive: true });
       cpSync(join(bundledSkillsRoot, skillName), legacyTarget, { recursive: true });
@@ -2097,10 +2153,10 @@ describe("managed Skill reconciler", () => {
     const outside = join(sandbox, "outside-user-skill");
     mkdirSync(outside, { recursive: true });
     writeFileSync(join(outside, "SKILL.md"), "outside user content\n");
-    const linkedTarget = target(workspace, "codex", "first-tree-seed");
+    const linkedTarget = target(workspace, "codex", "first-tree-file-bug");
     mkdirSync(join(workspace, ".agents", "skills"), { recursive: true });
     symlinkSync(outside, linkedTarget);
-    writeLegacyState(workspace, ["first-tree-seed"]);
+    writeLegacyState(workspace, ["first-tree-file-bug"]);
 
     const result = await reconcileManagedSkills({
       workspace,
@@ -2110,7 +2166,7 @@ describe("managed Skill reconciler", () => {
       bundledSkillsRoot,
     });
 
-    expect(result.failures.map((failure) => failure.key)).toContain("core:first-tree-seed");
+    expect(result.failures.map((failure) => failure.key)).toContain("core:first-tree-file-bug");
     expect(readFileSync(join(outside, "SKILL.md"), "utf-8")).toBe("outside user content\n");
     expect(existsSync(linkedTarget)).toBe(true);
   });
@@ -2412,10 +2468,10 @@ describe("managed Skill reconciler", () => {
     });
 
     expect(switched.ok, JSON.stringify(switched.failures)).toBe(true);
-    expect(switched.installed).toEqual(expect.arrayContaining(["core:first-tree-read", "resource:resource-review"]));
+    expect(switched.installed).toEqual(expect.arrayContaining(["core:first-tree-qa", "resource:resource-review"]));
     expect(switched.removed).toEqual(
       expect.arrayContaining([
-        "core:first-tree-read@.agents/skills/first-tree-read",
+        "core:first-tree-qa@.agents/skills/first-tree-qa",
         "resource:resource-review@.agents/skills/review",
       ]),
     );
@@ -2424,7 +2480,7 @@ describe("managed Skill reconciler", () => {
   });
 
   it("rejects bundled symlinks and leaves the affected Core target absent", async () => {
-    const readRoot = join(bundledSkillsRoot, "first-tree-read");
+    const readRoot = join(bundledSkillsRoot, "first-tree-qa");
     rmSync(join(readRoot, "references", "guide.md"));
     symlinkSync("../SKILL.md", join(readRoot, "references", "guide.md"));
 
@@ -2436,13 +2492,13 @@ describe("managed Skill reconciler", () => {
       bundledSkillsRoot,
     });
 
-    expect(result.failures.map((failure) => failure.key)).toContain("core:first-tree-read");
-    expect(existsSync(target(workspace, "codex", "first-tree-read"))).toBe(false);
+    expect(result.failures.map((failure) => failure.key)).toContain("core:first-tree-qa");
+    expect(existsSync(target(workspace, "codex", "first-tree-qa"))).toBe(false);
   });
 
   it("requires Core VERSION and rejects non-portable bundle paths", async () => {
-    rmSync(join(bundledSkillsRoot, "first-tree-read", "VERSION"));
-    writeFileSync(join(bundledSkillsRoot, "first-tree-write", "references", "CON.txt"), "not portable to Windows\n");
+    rmSync(join(bundledSkillsRoot, "first-tree-qa", "VERSION"));
+    writeFileSync(join(bundledSkillsRoot, "first-tree-welcome", "references", "CON.txt"), "not portable to Windows\n");
 
     const result = await reconcileManagedSkills({
       workspace,
@@ -2455,17 +2511,17 @@ describe("managed Skill reconciler", () => {
     expect(result.failures).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          key: "core:first-tree-read",
+          key: "core:first-tree-qa",
           reason: expect.stringContaining("missing VERSION"),
         }),
         expect.objectContaining({
-          key: "core:first-tree-write",
+          key: "core:first-tree-welcome",
           reason: expect.stringContaining("unsafe path segment"),
         }),
       ]),
     );
-    expect(existsSync(target(workspace, "codex", "first-tree-read"))).toBe(false);
-    expect(existsSync(target(workspace, "codex", "first-tree-write"))).toBe(false);
+    expect(existsSync(target(workspace, "codex", "first-tree-qa"))).toBe(false);
+    expect(existsSync(target(workspace, "codex", "first-tree-welcome"))).toBe(false);
   });
 
   it("keeps one persistent regular lock inode across reconciliations", async () => {
@@ -2556,7 +2612,7 @@ describe("managed Skill reconciler", () => {
         }),
       ).rejects.toBeInstanceOf(ManagedSkillsUnsafeDiscoveryError);
       expect(existsSync(target(workspace, "codex", "review"))).toBe(true);
-      expect(existsSync(target(workspace, "codex", "first-tree-read"))).toBe(true);
+      expect(existsSync(target(workspace, "codex", "first-tree-qa"))).toBe(true);
     } finally {
       holder.child.stdin.end("release\n");
       const holderExit = await holder.waitForExit();

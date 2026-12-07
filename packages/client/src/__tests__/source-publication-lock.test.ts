@@ -18,10 +18,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.unmock("../runtime/managed-skills.js");
 
+// The context-tree CLI connection is exercised in external-context-tree.test.ts;
+// here it must neither spawn the CLI nor reach GitHub.
+const externalMocks = vi.hoisted(() => ({ prepareExternalContextTreeForSession: vi.fn(async () => {}) }));
+vi.mock("../runtime/external-context-tree.js", () => externalMocks);
+// Never let a machine-wide `context_tree.repository` short-circuit re-resolution.
+vi.mock("@first-tree/shared/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@first-tree/shared/config")>()),
+  readContextTreeRepository: () => null,
+}));
+
 import { IDENTITY_JSON_REL } from "../runtime/bootstrap.js";
 import {
   CONTEXT_SOURCE_LOCK_REL,
-  recordRemoteBindingObservation,
+  type ContextSourceNoneReason,
   setSourcePublicationTestHook,
   withSourcePublicationLock,
 } from "../runtime/context-source.js";
@@ -67,16 +77,21 @@ function writeCoreBundle(parent: string): string {
     );
     writeFileSync(join(skillRoot, "VERSION"), "1.0.0\n");
   }
-  for (const name of ["first-tree-read", "first-tree-write"] as const) {
-    const skillRoot = join(root, ".variants", "local-context", name);
-    mkdirSync(skillRoot, { recursive: true });
-    writeFileSync(
-      join(skillRoot, "SKILL.md"),
-      ["---", `name: ${name}`, `description: Public ${name}.`, "---", "", `# ${name} local`, ""].join("\n"),
-    );
-    writeFileSync(join(skillRoot, "VERSION"), "1.0.0\n");
-  }
   return root;
+}
+
+/** Projection coordinates for a tree served by the packaged context-tree CLI. */
+function externalTree(repository: string, ref = "main") {
+  return { kind: "external" as const, path: null, repoUrl: null, branch: null, repository, ref };
+}
+
+function noneTree(noneReason?: ContextSourceNoneReason) {
+  return { kind: "none" as const, path: null, repoUrl: null, branch: null, ...(noneReason ? { noneReason } : {}) };
+}
+
+/** The server's view of a GitHub Team binding for `repository`@`ref`. */
+function boundConfig(repository: string, ref: string) {
+  return { bindingState: "bound", repo: `git@github.com:${repository}.git`, branch: ref, provider: "github" };
 }
 
 describe("source-publication lock", () => {
@@ -90,6 +105,7 @@ describe("source-publication lock", () => {
     mkdirSync(workspace, { recursive: true });
     bundledSkillsRoot = writeCoreBundle(sandbox);
     setSourcePublicationTestHook(null);
+    externalMocks.prepareExternalContextTreeForSession.mockClear();
   });
 
   afterEach(() => {
@@ -133,8 +149,8 @@ describe("source-publication lock", () => {
 
   function projectionBytes(root = workspace): Record<string, string | null> {
     const paths = [
-      join(root, ".agents", "skills", "first-tree-read", "SKILL.md"),
-      join(root, ".agents", "skills", "first-tree-write", "SKILL.md"),
+      join(root, ".agents", "skills", "first-tree-welcome", "SKILL.md"),
+      join(root, ".agents", "skills", "first-tree-qa", "SKILL.md"),
       join(root, ".first-tree", "workspace.json"),
       join(root, IDENTITY_JSON_REL),
       join(root, "AGENTS.md"),
@@ -178,103 +194,12 @@ describe("source-publication lock", () => {
     );
   }
 
-  it("does not let stale Local publication downgrade remote Skill, manifest, identity, briefing, or sentinel", async () => {
-    let releaseLocal = (): void => {};
-    let localReached = (): void => {};
-    const localGate = new Promise<void>((resolve) => {
-      releaseLocal = resolve;
-    });
-    const localWaiting = new Promise<void>((resolve) => {
-      localReached = resolve;
-    });
-    let pauseLocal = false;
-    setSourcePublicationTestHook(async () => {
-      if (!pauseLocal) return;
-      localReached();
-      await localGate;
-    });
-
-    pauseLocal = true;
-    const localPublication = projectManagedWorkspace({
-      sessionCtx: sessionCtx(),
-      workspace,
-      agentName: "slot-agent",
-      runtimeProvider: "codex",
-      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-      runtimeConfig: null,
-      payload,
-      payloadResolved: true,
-      bundledSkillsRoot,
-      contextTree: {
-        kind: "local",
-        path: join(workspace, "local-context"),
-        repoUrl: null,
-        branch: null,
-      },
-      markInitComplete: true,
-    });
-    await localWaiting;
-    pauseLocal = false;
-
-    await projectManagedWorkspace({
-      sessionCtx: sessionCtx(),
-      workspace,
-      agentName: "slot-agent",
-      runtimeProvider: "codex",
-      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-      runtimeConfig: null,
-      payload,
-      payloadResolved: true,
-      bundledSkillsRoot,
-      contextTree: {
-        kind: "remote",
-        path: join(workspace, "context-tree"),
-        repoUrl: "git@github.com:acme/tree.git",
-        branch: "main",
-      },
-      markInitComplete: true,
-    });
-
-    const readRoot = join(workspace, providerSkillRoot("codex", TEST_PROVIDER_SKILL_ROOTS), "first-tree-read");
-    const remoteSkill = readFileSync(join(readRoot, "SKILL.md"), "utf8");
-    const remoteManifest = readFileSync(join(workspace, ".first-tree", "workspace.json"), "utf8");
-    const remoteIdentity = readFileSync(join(workspace, IDENTITY_JSON_REL), "utf8");
-    const remoteBriefing = readFileSync(join(workspace, "AGENTS.md"), "utf8");
-    const remoteSentinel = readFileSync(join(workspace, INIT_COMPLETE_SENTINEL_REL), "utf8");
-
-    releaseLocal();
-    await expect(localPublication).rejects.toBeInstanceOf(ManagedSkillsUnsafeDiscoveryError);
-
-    expect(readFileSync(join(readRoot, "SKILL.md"), "utf8")).toBe(remoteSkill);
-    expect(remoteSkill).toContain("# first-tree-read\n");
-    expect(remoteSkill).not.toContain("# first-tree-read local");
-    expect(JSON.parse(readFileSync(join(readRoot, ".first-tree-managed.json"), "utf8"))).toMatchObject({
-      revision: "1.0.0",
-    });
-    expect(readFileSync(join(workspace, ".first-tree", "workspace.json"), "utf8")).toBe(remoteManifest);
-    expect(JSON.parse(remoteManifest)).toMatchObject({ tree: "context-tree" });
-    expect(readFileSync(join(workspace, IDENTITY_JSON_REL), "utf8")).toBe(remoteIdentity);
-    expect(JSON.parse(remoteIdentity)).toMatchObject({
-      agentName: "slot-agent",
-      contextSourceKind: "remote",
-    });
-    expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toBe(remoteBriefing);
-    expect(readFileSync(join(workspace, INIT_COMPLETE_SENTINEL_REL), "utf8")).toBe(remoteSentinel);
-    expect(
-      JSON.parse(readFileSync(join(workspace, ".first-tree-workspace", "source-state.json"), "utf8")),
-    ).toMatchObject({
-      schemaVersion: 1,
-      remoteObserved: true,
-      repoUrl: "git@github.com:acme/tree.git",
-      branch: "main",
-    });
-    expect(existsSync(join(workspace, CONTEXT_SOURCE_LOCK_REL))).toBe(true);
-    expect(CONTEXT_SOURCE_LOCK_REL).not.toBe(MANAGED_SKILLS_LOCK_REL);
-  });
-
-  it("legacy resume publication cannot downgrade remote Skills or AGENTS.md after a latch", async () => {
-    const legacyWorkspace = join(sandbox, "legacy-chat");
+  it("publishes trusted authority metadata in Agent home while keeping legacy identity out of the target", async () => {
+    const legacyWorkspace = join(sandbox, "legacy-external-chat");
     mkdirSync(legacyWorkspace);
+    // An earlier release left its built-in Context Tree manifest behind.
+    mkdirSync(join(workspace, ".first-tree"), { recursive: true });
+    writeFileSync(join(workspace, ".first-tree", "workspace.json"), '{"tree":"context-tree"}\n');
     await projectManagedWorkspace({
       sessionCtx: sessionCtx(),
       workspace: legacyWorkspace,
@@ -286,88 +211,32 @@ describe("source-publication lock", () => {
       payload,
       payloadResolved: true,
       bundledSkillsRoot,
-      contextTree: {
-        kind: "remote",
-        path: join(workspace, "context-tree"),
-        repoUrl: "git@github.com:acme/tree.git",
-        branch: "main",
-      },
-      markInitComplete: false,
-      writeIdentityAndManifest: false,
-    });
-
-    const readRoot = join(legacyWorkspace, providerSkillRoot("codex", TEST_PROVIDER_SKILL_ROOTS), "first-tree-read");
-    const remoteSkill = readFileSync(join(readRoot, "SKILL.md"), "utf8");
-    const remoteBriefing = readFileSync(join(legacyWorkspace, "AGENTS.md"), "utf8");
-
-    await expect(
-      projectManagedWorkspace({
-        sessionCtx: sessionCtx(),
-        workspace: legacyWorkspace,
-        sourceAuthorityRoot: workspace,
-        agentName: "slot-agent",
-        runtimeProvider: "codex",
-        providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-        runtimeConfig: null,
-        payload,
-        payloadResolved: true,
-        bundledSkillsRoot,
-        contextTree: {
-          kind: "local",
-          path: join(workspace, "local-context"),
-          repoUrl: null,
-          branch: null,
-        },
-        markInitComplete: false,
-        writeIdentityAndManifest: false,
-      }),
-    ).rejects.toBeInstanceOf(ManagedSkillsUnsafeDiscoveryError);
-
-    expect(readFileSync(join(readRoot, "SKILL.md"), "utf8")).toBe(remoteSkill);
-    expect(remoteSkill).not.toContain("# first-tree-read local");
-    expect(readFileSync(join(legacyWorkspace, "AGENTS.md"), "utf8")).toBe(remoteBriefing);
-    expect(existsSync(join(workspace, CONTEXT_SOURCE_LOCK_REL))).toBe(true);
-    expect(existsSync(join(legacyWorkspace, CONTEXT_SOURCE_LOCK_REL))).toBe(false);
-  });
-
-  it("publishes trusted Local authority metadata in Agent home while keeping legacy identity out of the target", async () => {
-    const legacyWorkspace = join(sandbox, "legacy-local-chat");
-    mkdirSync(legacyWorkspace);
-    await projectManagedWorkspace({
-      sessionCtx: sessionCtx(),
-      workspace: legacyWorkspace,
-      sourceAuthorityRoot: workspace,
-      agentName: "slot-agent",
-      runtimeProvider: "codex",
-      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-      runtimeConfig: null,
-      payload,
-      payloadResolved: true,
-      bundledSkillsRoot,
-      contextTree: {
-        kind: "local",
-        path: join(workspace, "local-context"),
-        repoUrl: null,
-        branch: null,
-      },
+      contextTree: externalTree("acme/tree"),
       markInitComplete: false,
       writeIdentityAndManifest: false,
     });
 
     expect(JSON.parse(readFileSync(join(workspace, IDENTITY_JSON_REL), "utf8"))).toMatchObject({
       agentName: "slot-agent",
-      contextSourceKind: "local",
-      contextTreePath: join(workspace, "local-context"),
+      contextSourceKind: "external",
+      contextTreePath: null,
     });
-    expect(JSON.parse(readFileSync(join(workspace, ".first-tree", "workspace.json"), "utf8"))).toMatchObject({
-      tree: "local-context",
-    });
+    // The context-tree CLI owns the checkout: no workspace manifest survives.
+    expect(existsSync(join(workspace, ".first-tree", "workspace.json"))).toBe(false);
     expect(existsSync(join(workspace, INIT_COMPLETE_SENTINEL_REL))).toBe(true);
     expect(existsSync(join(legacyWorkspace, IDENTITY_JSON_REL))).toBe(false);
     expect(existsSync(join(legacyWorkspace, INIT_COMPLETE_SENTINEL_REL))).toBe(false);
-    expect(readFileSync(join(legacyWorkspace, ".agents", "skills", "first-tree-read", "SKILL.md"), "utf8")).toContain(
-      "# first-tree-read local",
+    expect(existsSync(join(legacyWorkspace, ".agents", "skills", "first-tree-welcome", "SKILL.md"))).toBe(true);
+    expect(readFileSync(join(legacyWorkspace, "AGENTS.md"), "utf8")).toContain("`acme/tree`");
+    expect(externalMocks.prepareExternalContextTreeForSession).toHaveBeenCalledWith(
+      legacyWorkspace,
+      "acme/tree",
+      expect.any(Function),
+      "main",
     );
+    expect(existsSync(join(workspace, CONTEXT_SOURCE_LOCK_REL))).toBe(true);
+    expect(existsSync(join(legacyWorkspace, CONTEXT_SOURCE_LOCK_REL))).toBe(false);
+    expect(CONTEXT_SOURCE_LOCK_REL).not.toBe(MANAGED_SKILLS_LOCK_REL);
   });
 
   it("recognizes a complete split-root none projection on a later legacy admission", async () => {
@@ -399,7 +268,11 @@ describe("source-publication lock", () => {
     expect(existsSync(join(legacyWorkspace, IDENTITY_JSON_REL))).toBe(false);
   });
 
-  it("treats a latch as a Local freeze, not a lease that can restart an old Remote", async () => {
+  it.each([
+    ["unresolved", undefined],
+    ["unknown", "unknown"],
+    ["invalid", "invalid"],
+  ] as const)("preserves every external projection byte when a later none is %s", async (_label, noneReason) => {
     await projectManagedWorkspace({
       sessionCtx: sessionCtx(),
       workspace,
@@ -410,15 +283,10 @@ describe("source-publication lock", () => {
       payload,
       payloadResolved: true,
       bundledSkillsRoot,
-      contextTree: {
-        kind: "remote",
-        path: join(workspace, "context-tree"),
-        repoUrl: "git@github.com:acme/old-tree.git",
-        branch: "main",
-      },
+      contextTree: externalTree("acme/old-tree"),
       markInitComplete: true,
     });
-    const before = projectionBytes();
+    const before = workspaceEntrySnapshot();
 
     await expect(
       projectManagedWorkspace({
@@ -431,14 +299,101 @@ describe("source-publication lock", () => {
         payload,
         payloadResolved: true,
         bundledSkillsRoot,
-        contextTree: { kind: "none", path: null, repoUrl: null, branch: null },
+        contextTree: noneTree(noneReason),
         markInitComplete: true,
       }),
     ).rejects.toBeInstanceOf(ManagedSkillsUnsafeDiscoveryError);
-    expect(projectionBytes()).toEqual(before);
+    const after = workspaceEntrySnapshot();
+    delete after[".first-tree-workspace/context-source.lock"];
+    delete before[".first-tree-workspace/context-source.lock"];
+    expect(after).toEqual(before);
   });
 
-  it("requires handler replacement instead of mixing current Remote B into a handler captured on A", async () => {
+  it.each([
+    "unbound",
+    "unsupported",
+  ] as const)("republishes over an external projection when a later none is authoritatively %s", async (noneReason) => {
+    const common = {
+      workspace,
+      agentName: "slot-agent",
+      runtimeProvider: "codex" as const,
+      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
+      runtimeConfig: { version: 0, payload } as unknown as AgentRuntimeConfig,
+      payload,
+      payloadResolved: true,
+      bundledSkillsRoot,
+      markInitComplete: true,
+    };
+    await projectManagedWorkspace({ ...common, sessionCtx: sessionCtx(), contextTree: externalTree("acme/old-tree") });
+    expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toContain("`acme/old-tree`");
+    // An earlier release's built-in tree manifest must go too.
+    mkdirSync(join(workspace, ".first-tree"), { recursive: true });
+    writeFileSync(join(workspace, ".first-tree", "workspace.json"), '{"tree":"context-tree"}\n');
+    externalMocks.prepareExternalContextTreeForSession.mockClear();
+
+    const projected = await projectManagedWorkspace({
+      ...common,
+      sessionCtx: sessionCtx(),
+      contextTree: noneTree(noneReason),
+    });
+
+    expect(projected.briefing).not.toContain("acme/old-tree");
+    expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toBe(projected.briefing);
+    expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toContain("this agent had no Context Tree");
+    expect(JSON.parse(readFileSync(join(workspace, IDENTITY_JSON_REL), "utf8"))).toMatchObject({
+      contextSourceKind: "none",
+      contextTreePath: null,
+    });
+    expect(existsSync(join(workspace, ".first-tree", "workspace.json"))).toBe(false);
+    expect(externalMocks.prepareExternalContextTreeForSession).not.toHaveBeenCalled();
+    // The republished none projection is itself a complete last-known-good.
+    await expect(
+      projectManagedWorkspace({
+        ...common,
+        sessionCtx: sessionCtx(),
+        contextTree: noneTree(),
+        existingPayload: payload,
+      }),
+    ).resolves.toMatchObject({ briefing: projected.briefing });
+  });
+
+  it("republishes over an external projection for a provider without context-tree Skills", async () => {
+    const common = {
+      workspace,
+      agentName: "slot-agent",
+      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
+      runtimeConfig: { version: 0, payload } as unknown as AgentRuntimeConfig,
+      payload,
+      payloadResolved: true,
+      bundledSkillsRoot,
+      markInitComplete: true,
+    };
+    await projectManagedWorkspace({
+      ...common,
+      sessionCtx: sessionCtx(),
+      runtimeProvider: "codex",
+      contextTree: externalTree("acme/tree"),
+    });
+    externalMocks.prepareExternalContextTreeForSession.mockClear();
+
+    // `pi` shares the `.agents/skills` root but is narrowed to `none`.
+    const projected = await projectManagedWorkspace({
+      ...common,
+      sessionCtx: sessionCtx(),
+      runtimeProvider: "pi",
+      contextTree: externalTree("acme/tree"),
+    });
+    expect(projected.briefing).not.toContain("acme/tree");
+    expect(JSON.parse(readFileSync(join(workspace, IDENTITY_JSON_REL), "utf8"))).toMatchObject({
+      contextSourceKind: "none",
+    });
+    expect(externalMocks.prepareExternalContextTreeForSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["repository", "acme/tree-b", "release"],
+    ["ref", "acme/tree-a", "release"],
+  ] as const)("requires handler replacement when the current binding changes the %s captured on A", async (_changed, repositoryB, refB) => {
     await projectManagedWorkspace({
       sessionCtx: sessionCtx(),
       workspace,
@@ -449,22 +404,12 @@ describe("source-publication lock", () => {
       payload,
       payloadResolved: true,
       bundledSkillsRoot,
-      contextTree: {
-        kind: "remote",
-        path: join(workspace, "context-tree"),
-        repoUrl: "git@github.com:acme/tree-a.git",
-        branch: "main",
-      },
+      contextTree: externalTree("acme/tree-a", "main"),
       markInitComplete: true,
     });
     const restartCtx = sessionCtx();
     (restartCtx.sdk as unknown as { getAgentContextTreeConfig: ReturnType<typeof vi.fn> }).getAgentContextTreeConfig =
-      vi.fn(async () => ({
-        bindingState: "bound",
-        repo: "git@github.com:acme/tree-b.git",
-        branch: "release",
-        provider: "github",
-      }));
+      vi.fn(async () => boundConfig(repositoryB, refB));
 
     const before = projectionBytes();
     await expect(
@@ -478,12 +423,7 @@ describe("source-publication lock", () => {
         payload,
         payloadResolved: true,
         bundledSkillsRoot,
-        contextTree: {
-          kind: "remote",
-          path: join(workspace, "context-tree"),
-          repoUrl: "git@github.com:acme/tree-a.git",
-          branch: "main",
-        },
+        contextTree: externalTree("acme/tree-a", "main"),
         markInitComplete: false,
         reresolveSource: true,
       }),
@@ -491,7 +431,9 @@ describe("source-publication lock", () => {
     expect(projectionBytes()).toEqual(before);
   });
 
-  it("does not let a stale Remote A config refresh overwrite a completed Remote B projection", async () => {
+  it("does not let a stale external A config refresh overwrite a completed external B projection", async () => {
+    const repositoryB = "acme/tree-b";
+    const refB = "release";
     const common = {
       sessionCtx: sessionCtx(),
       workspace,
@@ -504,29 +446,21 @@ describe("source-publication lock", () => {
       bundledSkillsRoot,
       markInitComplete: true,
     };
-    const remoteA = {
-      kind: "remote" as const,
-      path: join(workspace, "context-tree"),
-      repoUrl: "git@github.com:acme/tree-a.git",
-      branch: "main",
-    };
-    await projectManagedWorkspace({ ...common, contextTree: remoteA });
-    await projectManagedWorkspace({
-      ...common,
-      contextTree: { ...remoteA, repoUrl: "git@github.com:acme/tree-b.git", branch: "release" },
-    });
+    const externalA = externalTree("acme/tree-a", "main");
+    await projectManagedWorkspace({ ...common, contextTree: externalA });
+    await projectManagedWorkspace({ ...common, contextTree: externalTree(repositoryB, refB) });
     const before = projectionBytes();
 
     await expect(
       projectManagedWorkspace({
         ...common,
-        contextTree: remoteA,
+        contextTree: externalA,
         existingPayload: payload,
         markInitComplete: false,
       }),
     ).rejects.toBeInstanceOf(ContextSourceTransitionError);
     expect(projectionBytes()).toEqual(before);
-    expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toContain("git@github.com:acme/tree-b.git");
+    expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toContain(`\`${repositoryB}\``);
   });
 
   it("rechecks authority inside the publication lock after a stale A publisher was paused", async () => {
@@ -542,14 +476,9 @@ describe("source-publication lock", () => {
       bundledSkillsRoot,
       markInitComplete: true,
     };
-    const remoteA = {
-      kind: "remote" as const,
-      path: join(workspace, "context-tree"),
-      repoUrl: "git@github.com:acme/tree-a.git",
-      branch: "main",
-    };
-    const remoteB = { ...remoteA, repoUrl: "git@github.com:acme/tree-b.git", branch: "release" };
-    await projectManagedWorkspace({ ...common, sessionCtx: sessionCtx(), contextTree: remoteA });
+    const externalA = externalTree("acme/tree-a", "main");
+    const externalB = externalTree("acme/tree-b", "release");
+    await projectManagedWorkspace({ ...common, sessionCtx: sessionCtx(), contextTree: externalA });
 
     let release = (): void => {};
     let reached = (): void => {};
@@ -566,38 +495,36 @@ describe("source-publication lock", () => {
       reached();
       await gate;
     });
-    let authoritative = remoteA;
+    let authoritative = externalA;
     const staleCtx = sessionCtx();
     (staleCtx.sdk as unknown as { getAgentContextTreeConfig: ReturnType<typeof vi.fn> }).getAgentContextTreeConfig =
-      vi.fn(async () => ({
-        bindingState: "bound",
-        repo: authoritative.repoUrl,
-        branch: authoritative.branch,
-        provider: "github",
-      }));
+      vi.fn(async () => boundConfig(authoritative.repository, authoritative.ref));
     const stale = projectManagedWorkspace({
       ...common,
       sessionCtx: staleCtx,
-      contextTree: remoteA,
+      contextTree: externalA,
       existingPayload: payload,
       reresolveSource: true,
       markInitComplete: false,
     });
     await waiting;
-    authoritative = remoteB;
-    await projectManagedWorkspace({ ...common, sessionCtx: sessionCtx(), contextTree: remoteB });
+    authoritative = externalB;
+    await projectManagedWorkspace({ ...common, sessionCtx: sessionCtx(), contextTree: externalB });
     const before = workspaceEntrySnapshot();
     release();
 
     await expect(stale).rejects.toBeInstanceOf(ContextSourceTransitionError);
     expect(workspaceEntrySnapshot()).toEqual(before);
-    expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toContain(remoteB.repoUrl);
+    expect(readFileSync(join(workspace, "AGENTS.md"), "utf8")).toContain(`\`${externalB.repository}\``);
   });
 
   it.each([
     "unbound",
+    "unsupported",
     "unknown",
   ] as const)("preserves every non-none projection byte when provider restart authority becomes %s", async (reason) => {
+    // A changed source never mutates the running handler's projection: the
+    // runtime must replace the handler, which republishes from fresh authority.
     await projectManagedWorkspace({
       sessionCtx: sessionCtx(),
       workspace,
@@ -608,12 +535,7 @@ describe("source-publication lock", () => {
       payload,
       payloadResolved: true,
       bundledSkillsRoot,
-      contextTree: {
-        kind: "remote",
-        path: join(workspace, "context-tree"),
-        repoUrl: "git@github.com:acme/tree-a.git",
-        branch: "main",
-      },
+      contextTree: externalTree("acme/tree-a"),
       markInitComplete: true,
     });
     const before = projectionBytes();
@@ -621,9 +543,16 @@ describe("source-publication lock", () => {
     (restartCtx.sdk as unknown as { getAgentContextTreeConfig: ReturnType<typeof vi.fn> }).getAgentContextTreeConfig =
       reason === "unbound"
         ? vi.fn(async () => ({ bindingState: "unbound", repo: null, branch: "main", provider: null }))
-        : vi.fn(async () => {
-            throw new Error("offline");
-          });
+        : reason === "unsupported"
+          ? vi.fn(async () => ({
+              bindingState: "bound",
+              repo: "https://gitlab.com/acme/tree.git",
+              branch: "main",
+              provider: "gitlab",
+            }))
+          : vi.fn(async () => {
+              throw new Error("offline");
+            });
 
     await expect(
       projectManagedWorkspace({
@@ -636,12 +565,7 @@ describe("source-publication lock", () => {
         payload,
         payloadResolved: true,
         bundledSkillsRoot,
-        contextTree: {
-          kind: "remote",
-          path: join(workspace, "context-tree"),
-          repoUrl: "git@github.com:acme/tree-a.git",
-          branch: "main",
-        },
+        contextTree: externalTree("acme/tree-a"),
         markInitComplete: false,
         reresolveSource: true,
       }),
@@ -649,7 +573,7 @@ describe("source-publication lock", () => {
     expect(projectionBytes()).toEqual(before);
   });
 
-  it("publishes public Skills and none briefing only for an initial absent-latch none admission", async () => {
+  it("publishes the public Core Skills and none briefing for an initial none admission", async () => {
     await projectManagedWorkspace({
       sessionCtx: sessionCtx(),
       workspace,
@@ -663,12 +587,13 @@ describe("source-publication lock", () => {
       contextTree: { kind: "none", path: null, repoUrl: null, branch: null },
       markInitComplete: true,
     });
-    const readSkill = readFileSync(
-      join(workspace, providerSkillRoot("codex", TEST_PROVIDER_SKILL_ROOTS), "first-tree-read", "SKILL.md"),
-      "utf8",
-    );
-    expect(readSkill).toContain("# first-tree-read\n");
-    expect(readSkill).not.toContain("# first-tree-read local");
+    const skillRoot = join(workspace, providerSkillRoot("codex", TEST_PROVIDER_SKILL_ROOTS));
+    for (const name of CORE_SKILL_NAMES) {
+      expect(readFileSync(join(skillRoot, name, "SKILL.md"), "utf8")).toContain(`# ${name}\n`);
+    }
+    for (const retired of ["first-tree-read", "first-tree-write", "first-tree-seed"]) {
+      expect(existsSync(join(skillRoot, retired))).toBe(false);
+    }
     expect(JSON.parse(readFileSync(join(workspace, IDENTITY_JSON_REL), "utf8"))).toMatchObject({
       agentName: "slot-agent",
       contextSourceKind: "none",
@@ -679,9 +604,9 @@ describe("source-publication lock", () => {
 
   it.each([
     {
-      name: "corrupt read Skill bytes",
+      name: "corrupt qa Skill bytes",
       mutate: (root: string) =>
-        writeFileSync(join(root, ".agents", "skills", "first-tree-read", "SKILL.md"), "corrupt\n"),
+        writeFileSync(join(root, ".agents", "skills", "first-tree-qa", "SKILL.md"), "corrupt\n"),
     },
     {
       name: "drifted additional managed target",
@@ -708,8 +633,8 @@ describe("source-publication lock", () => {
         const ledger = JSON.parse(readFileSync(ledgerPath, "utf8")) as {
           skills: Array<Record<string, unknown>>;
         };
-        const template = ledger.skills.find((entry) => entry.key === "core:first-tree-read");
-        if (!template) throw new Error("missing read ledger fixture");
+        const template = ledger.skills.find((entry) => entry.key === "core:first-tree-qa");
+        if (!template) throw new Error("missing qa ledger fixture");
         ledger.skills.push({
           ...template,
           key: "core:first-tree-guide",
@@ -725,6 +650,10 @@ describe("source-publication lock", () => {
       mutate: (root: string) => mkdirSync(join(root, ".agents", "skills", "first-tree-guide"), { recursive: true }),
     },
     {
+      name: "unledgered retired Context Tree core directory",
+      mutate: (root: string) => mkdirSync(join(root, ".agents", "skills", "first-tree-read"), { recursive: true }),
+    },
+    {
       name: "missing v2 ledger",
       mutate: (root: string) => rmSync(join(root, MANAGED_STATE_REL)),
     },
@@ -734,7 +663,7 @@ describe("source-publication lock", () => {
     },
     {
       name: "orphaned managed staging directory",
-      mutate: (root: string) => mkdirSync(join(root, ".agents", "skills", ".first-tree-read.ft-deadbeef.staging")),
+      mutate: (root: string) => mkdirSync(join(root, ".agents", "skills", ".first-tree-qa.ft-deadbeef.staging")),
     },
     {
       name: "mixed-provider ledger target",
@@ -751,7 +680,7 @@ describe("source-publication lock", () => {
     },
     {
       name: "inactive-provider Core orphan",
-      mutate: (root: string) => mkdirSync(join(root, ".claude", "skills", "first-tree-read"), { recursive: true }),
+      mutate: (root: string) => mkdirSync(join(root, ".claude", "skills", "first-tree-qa"), { recursive: true }),
     },
     {
       name: "mis-targeted Claude briefing",
@@ -806,7 +735,7 @@ describe("source-publication lock", () => {
       markInitComplete: true,
     };
     await projectManagedWorkspace(noneParams);
-    const markerPath = join(workspace, ".agents", "skills", "first-tree-read", ".first-tree-managed.json");
+    const markerPath = join(workspace, ".agents", "skills", "first-tree-qa", ".first-tree-managed.json");
     writeFileSync(markerPath, `${JSON.stringify({ revision: "1.0.0" })}\n`);
     const before = workspaceEntrySnapshot();
 
@@ -836,72 +765,7 @@ describe("source-publication lock", () => {
     expect(workspaceEntrySnapshot()).toEqual(before);
   });
 
-  it("admits but does not re-publish a complete none projection after a later remote observation", async () => {
-    const noneParams = {
-      sessionCtx: sessionCtx(),
-      workspace,
-      agentName: "slot-agent",
-      runtimeProvider: "codex" as const,
-      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-      runtimeConfig: null,
-      payload,
-      payloadResolved: true,
-      bundledSkillsRoot,
-      contextTree: { kind: "none" as const, path: null, repoUrl: null, branch: null },
-      markInitComplete: true,
-    };
-    await projectManagedWorkspace(noneParams);
-    await recordRemoteBindingObservation(workspace, {
-      repoUrl: "git@github.com:acme/observed.git",
-      branch: "main",
-    });
-    const before = workspaceEntrySnapshot();
-    await expect(projectManagedWorkspace({ ...noneParams, existingPayload: payload })).resolves.toMatchObject({
-      briefing: expect.any(String),
-    });
-    expect(workspaceEntrySnapshot()).toEqual(before);
-    expect(
-      JSON.parse(readFileSync(join(workspace, ".first-tree-workspace", "source-state.json"), "utf8")),
-    ).toMatchObject({
-      remoteObserved: true,
-      repoUrl: "git@github.com:acme/observed.git",
-    });
-  });
-
-  it("admits a complete none projection without rewriting an unreadable future latch", async () => {
-    const noneParams = {
-      sessionCtx: sessionCtx(),
-      workspace,
-      agentName: "slot-agent",
-      runtimeProvider: "codex" as const,
-      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-      runtimeConfig: null,
-      payload,
-      payloadResolved: true,
-      bundledSkillsRoot,
-      contextTree: { kind: "none" as const, path: null, repoUrl: null, branch: null },
-      markInitComplete: true,
-    };
-    await projectManagedWorkspace(noneParams);
-    const statePath = join(workspace, ".first-tree-workspace", "source-state.json");
-    const futureBytes = `${JSON.stringify({
-      schemaVersion: 2,
-      remoteObserved: true,
-      observedAt: "2026-08-13T00:00:00.000Z",
-      repoUrl: "git@github.com:future/tree.git",
-      branch: "main",
-    })}\n`;
-    writeFileSync(statePath, futureBytes);
-    const before = workspaceEntrySnapshot();
-
-    await expect(projectManagedWorkspace({ ...noneParams, existingPayload: payload })).resolves.toMatchObject({
-      briefing: expect.any(String),
-    });
-    expect(workspaceEntrySnapshot()).toEqual(before);
-    expect(readFileSync(statePath, "utf8")).toBe(futureBytes);
-  });
-
-  it("restores verified Team Skill metadata when admitting a complete none projection behind a latch", async () => {
+  it("restores verified Team Skill metadata when admitting a complete none projection", async () => {
     const teamPayload = {
       ...payload,
       resourceSkills: [
@@ -930,13 +794,11 @@ describe("source-publication lock", () => {
     };
     const initial = await projectManagedWorkspace(noneParams);
     expect(initial.briefing).toContain("Review correctness before style.");
-    await recordRemoteBindingObservation(workspace, {
-      repoUrl: "git@github.com:acme/observed.git",
-      branch: "main",
-    });
     const before = workspaceEntrySnapshot();
 
-    await expect(projectManagedWorkspace({ ...noneParams, existingPayload: teamPayload })).resolves.toMatchObject({
+    await expect(
+      projectManagedWorkspace({ ...noneParams, existingPayload: teamPayload, markInitComplete: false }),
+    ).resolves.toMatchObject({
       briefing: expect.stringContaining("Review correctness before style."),
     });
     expect(workspaceEntrySnapshot()).toEqual(before);
@@ -971,12 +833,7 @@ describe("source-publication lock", () => {
   it("uses the highest managed config fence across a legacy target and its Agent authority root", async () => {
     const legacyWorkspace = join(sandbox, "legacy-config-fence-chat");
     mkdirSync(legacyWorkspace);
-    const contextTree = {
-      kind: "remote" as const,
-      path: join(workspace, "context-tree"),
-      repoUrl: "git@github.com:acme/tree.git",
-      branch: "main",
-    };
+    const contextTree = externalTree("acme/tree");
     const common = {
       sessionCtx: sessionCtx(),
       agentName: "slot-agent",
@@ -1046,16 +903,19 @@ describe("source-publication lock", () => {
     "ledger",
     "legacy-symlink",
   ] as const)("migrates v1 with %s ownership through the real reconcile while protecting unowned Skills", async (proof) => {
-    const provenSkill = join(workspace, ".agents", "skills", "first-tree-read");
+    const provenSkill = join(workspace, ".agents", "skills", "first-tree-welcome");
     mkdirSync(provenSkill, { recursive: true });
-    writeFileSync(join(provenSkill, "SKILL.md"), "# legacy first-tree-read bytes\n");
+    writeFileSync(join(provenSkill, "SKILL.md"), "# legacy first-tree-welcome bytes\n");
     const unownedSkill = join(workspace, ".agents", "skills", "acme-notes");
     mkdirSync(unownedSkill, { recursive: true });
     writeFileSync(join(unownedSkill, "SKILL.md"), "# acme-notes\n");
-    writeLegacyManagedState(workspace, proof === "ledger" ? ["first-tree-read"] : []);
+    writeLegacyManagedState(workspace, proof === "ledger" ? ["first-tree-welcome"] : []);
     if (proof === "legacy-symlink") {
       mkdirSync(join(workspace, ".claude", "skills"), { recursive: true });
-      symlinkSync("../../.agents/skills/first-tree-read", join(workspace, ".claude", "skills", "first-tree-read"));
+      symlinkSync(
+        "../../.agents/skills/first-tree-welcome",
+        join(workspace, ".claude", "skills", "first-tree-welcome"),
+      );
     }
 
     const projected = await projectManagedWorkspace({
@@ -1074,12 +934,7 @@ describe("source-publication lock", () => {
       payload,
       payloadResolved: true,
       bundledSkillsRoot,
-      contextTree: {
-        kind: "remote",
-        path: join(workspace, "context-tree"),
-        repoUrl: "git@github.com:acme/tree.git",
-        branch: "main",
-      },
+      contextTree: externalTree("acme/tree"),
       markInitComplete: true,
     });
 
@@ -1089,12 +944,12 @@ describe("source-publication lock", () => {
     const migrated = parsed.state;
     expect(migrated.schemaVersion).toBe(2);
     const targets = migrated.skills.map((entry) => entry.target);
-    expect(targets).toContain(".agents/skills/first-tree-read");
+    expect(targets).toContain(".agents/skills/first-tree-welcome");
     expect(targets).not.toContain(".agents/skills/acme-notes");
     // The proven legacy Skill was refreshed to the bundled current revision…
     const provenReadme = readFileSync(join(provenSkill, "SKILL.md"), "utf8");
-    expect(provenReadme).toContain("# first-tree-read\n");
-    expect(provenReadme).not.toContain("legacy first-tree-read bytes");
+    expect(provenReadme).toContain("# first-tree-welcome\n");
+    expect(provenReadme).not.toContain("legacy first-tree-welcome bytes");
     expect(JSON.parse(readFileSync(join(provenSkill, ".first-tree-managed.json"), "utf8"))).toMatchObject({
       revision: "1.0.0",
     });
@@ -1106,12 +961,7 @@ describe("source-publication lock", () => {
   it("keeps the current-v2 config fence when the other root only holds a legacy v1 state", async () => {
     const legacyWorkspace = join(sandbox, "legacy-fence-chat");
     mkdirSync(legacyWorkspace);
-    const contextTree = {
-      kind: "remote" as const,
-      path: join(workspace, "context-tree"),
-      repoUrl: "git@github.com:acme/tree.git",
-      branch: "main",
-    };
+    const contextTree = externalTree("acme/tree");
     const common = {
       sessionCtx: sessionCtx(),
       agentName: "slot-agent",
@@ -1226,12 +1076,7 @@ describe("source-publication lock", () => {
       payload,
       payloadResolved: true,
       bundledSkillsRoot,
-      contextTree: {
-        kind: "remote",
-        path: join(workspace, "context-tree"),
-        repoUrl: "git@github.com:acme/tree.git",
-        branch: "main",
-      },
+      contextTree: externalTree("acme/tree"),
       markInitComplete: true,
     }).then(
       () => {
@@ -1259,212 +1104,7 @@ describe("source-publication lock", () => {
     expect(existsSync(join(workspace, INIT_COMPLETE_SENTINEL_REL))).toBe(false);
   });
 
-  it("keeps Local LKG bytes unchanged when later admission is network unknown", async () => {
-    await projectManagedWorkspace({
-      sessionCtx: sessionCtx(),
-      workspace,
-      agentName: "slot-agent",
-      runtimeProvider: "codex",
-      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-      runtimeConfig: null,
-      payload,
-      payloadResolved: true,
-      bundledSkillsRoot,
-      contextTree: {
-        kind: "local",
-        path: join(workspace, "local-context"),
-        repoUrl: null,
-        branch: null,
-      },
-      markInitComplete: true,
-    });
-    const before = workspaceEntrySnapshot();
-    expect(
-      readFileSync(
-        join(workspace, providerSkillRoot("codex", TEST_PROVIDER_SKILL_ROOTS), "first-tree-read", "SKILL.md"),
-        "utf8",
-      ),
-    ).toContain("# first-tree-read local");
-
-    await expect(
-      projectManagedWorkspace({
-        sessionCtx: sessionCtx(),
-        workspace,
-        agentName: "slot-agent",
-        runtimeProvider: "codex",
-        providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-        runtimeConfig: null,
-        payload,
-        payloadResolved: true,
-        bundledSkillsRoot,
-        contextTree: { kind: "none", path: null, repoUrl: null, branch: null },
-        markInitComplete: true,
-      }),
-    ).rejects.toBeInstanceOf(ManagedSkillsUnsafeDiscoveryError);
-    expect(workspaceEntrySnapshot()).toEqual(before);
-  });
-
-  it("does not rewrite Remote LKG, Skills, or source-state when none follows an observed latch", async () => {
-    await projectManagedWorkspace({
-      sessionCtx: sessionCtx(),
-      workspace,
-      agentName: "slot-agent",
-      runtimeProvider: "codex",
-      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-      runtimeConfig: null,
-      payload,
-      payloadResolved: true,
-      bundledSkillsRoot,
-      contextTree: {
-        kind: "remote",
-        path: join(workspace, "context-tree"),
-        repoUrl: "git@github.com:acme/observed.git",
-        branch: "main",
-      },
-      markInitComplete: true,
-    });
-    const before = workspaceEntrySnapshot();
-    const latchBefore = readFileSync(join(workspace, ".first-tree-workspace", "source-state.json"), "utf8");
-
-    await expect(
-      projectManagedWorkspace({
-        sessionCtx: sessionCtx(),
-        workspace,
-        agentName: "slot-agent",
-        runtimeProvider: "codex",
-        providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-        runtimeConfig: null,
-        payload,
-        payloadResolved: true,
-        bundledSkillsRoot,
-        contextTree: { kind: "none", path: null, repoUrl: null, branch: null },
-        markInitComplete: true,
-      }),
-    ).rejects.toBeInstanceOf(ManagedSkillsUnsafeDiscoveryError);
-    expect(workspaceEntrySnapshot()).toEqual(before);
-    expect(readFileSync(join(workspace, ".first-tree-workspace", "source-state.json"), "utf8")).toBe(latchBefore);
-  });
-
-  it("stops before any Skill or metadata mutation when source-state is future or corrupt", async () => {
-    await projectManagedWorkspace({
-      sessionCtx: sessionCtx(),
-      workspace,
-      agentName: "slot-agent",
-      runtimeProvider: "codex",
-      providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-      runtimeConfig: null,
-      payload,
-      payloadResolved: true,
-      bundledSkillsRoot,
-      contextTree: {
-        kind: "local",
-        path: join(workspace, "local-context"),
-        repoUrl: null,
-        branch: null,
-      },
-      markInitComplete: true,
-    });
-    const statePath = join(workspace, ".first-tree-workspace", "source-state.json");
-    const futureBytes = `${JSON.stringify({
-      schemaVersion: 2,
-      remoteObserved: true,
-      observedAt: "2026-08-13T00:00:00.000Z",
-      repoUrl: "git@github.com:future/tree.git",
-      branch: "main",
-    })}\n`;
-    writeFileSync(statePath, futureBytes);
-    const before = workspaceEntrySnapshot();
-
-    await expect(
-      projectManagedWorkspace({
-        sessionCtx: sessionCtx(),
-        workspace,
-        agentName: "slot-agent",
-        runtimeProvider: "codex",
-        providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-        runtimeConfig: null,
-        payload,
-        payloadResolved: true,
-        bundledSkillsRoot,
-        contextTree: { kind: "none", path: null, repoUrl: null, branch: null },
-        markInitComplete: true,
-      }),
-    ).rejects.toBeInstanceOf(ManagedSkillsUnsafeDiscoveryError);
-    await expect(
-      projectManagedWorkspace({
-        sessionCtx: sessionCtx(),
-        workspace,
-        agentName: "slot-agent",
-        runtimeProvider: "codex",
-        providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-        runtimeConfig: null,
-        payload,
-        payloadResolved: true,
-        bundledSkillsRoot,
-        contextTree: {
-          kind: "local",
-          path: join(workspace, "local-context"),
-          repoUrl: null,
-          branch: null,
-        },
-        markInitComplete: true,
-      }),
-    ).rejects.toBeInstanceOf(ManagedSkillsUnsafeDiscoveryError);
-    await expect(
-      projectManagedWorkspace({
-        sessionCtx: sessionCtx(),
-        workspace,
-        agentName: "slot-agent",
-        runtimeProvider: "codex",
-        providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-        runtimeConfig: null,
-        payload,
-        payloadResolved: true,
-        bundledSkillsRoot,
-        contextTree: {
-          kind: "remote",
-          path: join(workspace, "context-tree"),
-          repoUrl: "git@github.com:acme/tree.git",
-          branch: "main",
-        },
-        markInitComplete: true,
-      }),
-    ).rejects.toBeInstanceOf(ManagedSkillsUnsafeDiscoveryError);
-    expect(workspaceEntrySnapshot()).toEqual(before);
-    expect(readFileSync(statePath, "utf8")).toBe(futureBytes);
-  });
-
-  it("fail-closes incomplete explicit remote coordinates before any Skill write", async () => {
-    await expect(
-      projectManagedWorkspace({
-        sessionCtx: sessionCtx(),
-        workspace,
-        agentName: "slot-agent",
-        runtimeProvider: "codex",
-        providerSkillRoots: TEST_PROVIDER_SKILL_ROOTS,
-        runtimeConfig: null,
-        payload,
-        payloadResolved: true,
-        bundledSkillsRoot,
-        contextTree: {
-          kind: "remote",
-          path: join(workspace, "context-tree"),
-          repoUrl: "git@github.com:acme/tree.git",
-          branch: null,
-        },
-        markInitComplete: true,
-      }),
-    ).rejects.toBeInstanceOf(ManagedSkillsUnsafeDiscoveryError);
-    expect(existsSync(join(workspace, providerSkillRoot("codex", TEST_PROVIDER_SKILL_ROOTS), "first-tree-read"))).toBe(
-      false,
-    );
-    expect(existsSync(join(workspace, IDENTITY_JSON_REL))).toBe(false);
-    expect(existsSync(join(workspace, "AGENTS.md"))).toBe(false);
-    expect(existsSync(join(workspace, ".first-tree", "workspace.json"))).toBe(false);
-    expect(existsSync(join(workspace, INIT_COMPLETE_SENTINEL_REL))).toBe(false);
-  });
-
-  it("does not create a source lock or latch through a .first-tree-workspace symlink", async () => {
+  it("does not create a source lock through a .first-tree-workspace symlink", async () => {
     const external = join(sandbox, "external-runtime");
     mkdirSync(external);
     writeFileSync(join(external, "keep.txt"), "untouched\n");
@@ -1472,9 +1112,6 @@ describe("source-publication lock", () => {
 
     await expect(withSourcePublicationLock(workspace, async () => "ok")).rejects.toThrow(/must not be a symlink/);
     await expect(
-      recordRemoteBindingObservation(workspace, { repoUrl: "git@github.com:acme/tree.git", branch: "main" }),
-    ).rejects.toThrow(/must not be a symlink/);
-    await expect(
       projectManagedWorkspace({
         sessionCtx: sessionCtx(),
         workspace,
@@ -1485,12 +1122,7 @@ describe("source-publication lock", () => {
         payload,
         payloadResolved: true,
         bundledSkillsRoot,
-        contextTree: {
-          kind: "remote",
-          path: join(workspace, "context-tree"),
-          repoUrl: "git@github.com:acme/tree.git",
-          branch: "main",
-        },
+        contextTree: externalTree("acme/tree"),
         markInitComplete: true,
       }),
     ).rejects.toThrow(/must not be a symlink/);
@@ -1544,10 +1176,11 @@ describe("source-publication lock", () => {
     expect(existsSync(join(workspace, ".first-tree"))).toBe(false);
   });
 
-  it("records Remote first, then fails closed without writing through a manifest-parent symlink", async () => {
+  it("fails closed without removing or writing a manifest through a manifest-parent symlink", async () => {
     const external = join(sandbox, "external-manifest-parent");
     mkdirSync(external);
     writeFileSync(join(external, "keep.txt"), "untouched\n");
+    writeFileSync(join(external, "workspace.json"), '{"tree":"context-tree"}\n');
     symlinkSync(external, join(workspace, ".first-tree"));
 
     await expect(
@@ -1561,26 +1194,14 @@ describe("source-publication lock", () => {
         payload,
         payloadResolved: true,
         bundledSkillsRoot,
-        contextTree: {
-          kind: "remote",
-          path: join(workspace, "context-tree"),
-          repoUrl: "git@github.com:acme/tree.git",
-          branch: "main",
-        },
+        contextTree: externalTree("acme/tree"),
         markInitComplete: true,
       }),
     ).rejects.toThrow(/must not be a symlink/);
 
-    expect(
-      JSON.parse(readFileSync(join(workspace, ".first-tree-workspace", "source-state.json"), "utf8")),
-    ).toMatchObject({
-      remoteObserved: true,
-      repoUrl: "git@github.com:acme/tree.git",
-    });
+    expect(lstatSync(join(workspace, ".first-tree")).isSymbolicLink()).toBe(true);
     expect(readFileSync(join(external, "keep.txt"), "utf8")).toBe("untouched\n");
-    expect(existsSync(join(external, "workspace.json"))).toBe(false);
-    expect(existsSync(join(workspace, IDENTITY_JSON_REL))).toBe(false);
-    expect(existsSync(join(workspace, "AGENTS.md"))).toBe(false);
+    expect(readFileSync(join(external, "workspace.json"), "utf8")).toBe('{"tree":"context-tree"}\n');
   });
 
   it("atomically replaces a matching identity symlink instead of trusting or following it", async () => {
@@ -1598,8 +1219,8 @@ describe("source-publication lock", () => {
         delegateMention: null,
         metadata: {},
         serverUrl: "https://first-tree.example.test",
-        contextTreePath: join(workspace, "context-tree"),
-        contextSourceKind: "remote",
+        contextTreePath: null,
+        contextSourceKind: "external",
       },
       null,
       2,
@@ -1621,12 +1242,7 @@ describe("source-publication lock", () => {
       payload,
       payloadResolved: true,
       bundledSkillsRoot,
-      contextTree: {
-        kind: "remote",
-        path: join(workspace, "context-tree"),
-        repoUrl: "git@github.com:acme/tree.git",
-        branch: "main",
-      },
+      contextTree: externalTree("acme/tree"),
       markInitComplete: true,
     });
 
@@ -1635,7 +1251,7 @@ describe("source-publication lock", () => {
     expect(lstatSync(join(workspace, INIT_COMPLETE_SENTINEL_REL)).isSymbolicLink()).toBe(false);
     expect(JSON.parse(readFileSync(join(workspace, IDENTITY_JSON_REL), "utf8"))).toMatchObject({
       agentName: "slot-agent",
-      contextSourceKind: "remote",
+      contextSourceKind: "external",
     });
     expect(readFileSync(externalIdentity, "utf8")).toBe(externalBytes);
     expect(readFileSync(externalBriefing, "utf8")).toBe("external briefing must remain\n");

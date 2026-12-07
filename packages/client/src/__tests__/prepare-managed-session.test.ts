@@ -73,8 +73,7 @@ vi.mock("../runtime/managed-skills.js", async (importOriginal) => ({
     log: unknown,
     resolver: unknown,
     // Forwarded so a test can assert the mode the projection was asked for.
-    // `external` must arrive as itself: it selects the reduced Core Skill set,
-    // and the admission proof is keyed to the same value.
+    // `external` must arrive as itself: the admission proof is keyed to it.
     contextSourceKind?: unknown,
   ) => {
     const result = await reconcileManagedSkillsForConfig(
@@ -90,9 +89,8 @@ vi.mock("../runtime/managed-skills.js", async (importOriginal) => ({
       workspace as string,
       (providerSkillRoots as Record<string, string>)[provider as string] as string,
     );
-    // Mirror the real reconciler: external mode projects neither of these.
-    const projected = contextSourceKind === "external" ? [] : ["first-tree-read", "first-tree-write"];
-    for (const name of projected) {
+    // Mirror the real reconciler: the Core set is the same for every source kind.
+    for (const name of ["first-tree-welcome", "first-tree-qa"]) {
       const skillDir = join(root, name);
       mkdirSync(skillDir, { recursive: true });
       writeFileSync(join(skillDir, "SKILL.md"), `# ${name}\n`);
@@ -125,7 +123,7 @@ vi.mock("../runtime/agent-bootstrap.js", () => ({
     sessionCtx: SessionContext;
     agentName: string;
     contextTreePath: string | null;
-    contextSourceKind: "remote" | "local" | "none" | "external";
+    contextSourceKind: "none" | "external";
     briefing: string;
     currentSourceRepoNames: ReadonlySet<string> | null;
   }) => {
@@ -152,17 +150,8 @@ vi.mock("../runtime/agent-bootstrap.js", () => ({
     rmSync(claudePath, { force: true });
     if (process.platform === "win32") writeFileSync(claudePath, params.briefing);
     else symlinkSync("AGENTS.md", claudePath);
-    // External mode owns no workspace tree directory, so like `none` it gets no
-    // workspace manifest — `workspaceTreeName("external")` is null.
-    const ownsTree = params.contextSourceKind !== "none" && params.contextSourceKind !== "external";
-    if (ownsTree && params.currentSourceRepoNames !== null) {
-      const stateDir = join(params.workspace, ".first-tree");
-      mkdirSync(stateDir, { recursive: true });
-      writeFileSync(
-        join(stateDir, "workspace.json"),
-        JSON.stringify({ tree: params.contextSourceKind === "local" ? "local-context" : "context-tree" }),
-      );
-    }
+    // The context-tree CLI owns its checkout outside the workspace, so no
+    // source kind gets a workspace manifest.
   },
 }));
 
@@ -266,7 +255,7 @@ describe("prepareManagedSession", () => {
     return mod.prepareManagedSession;
   }
 
-  it("forwards external mode to the projection instead of collapsing it to remote", async () => {
+  it("forwards external mode to the projection instead of collapsing it to none", async () => {
     // External mode is driven by `context_tree.repository` in client.yaml, and
     // `resolveAgentContextSource` reads it through FIRST_TREE_HOME. Point that at
     // a scratch home so the real resolution path runs.
@@ -290,11 +279,9 @@ describe("prepareManagedSession", () => {
     }
   });
 
-  it("keeps First Tree's own Skills for a provider the external installer cannot reach", async () => {
-    // `context-tree install` supports only `claude` and `codex`; for any other
-    // host it installs nothing and reports a skip. Standing down
-    // `first-tree-{read,write}` here would leave the machine with no Context
-    // Tree Skills at all, so external mode must not apply to this provider.
+  it("runs without a Context Tree on a provider whose Skill roots get no context-tree Skills", async () => {
+    // The packaged `context-tree-*` Skills land only in the Claude Code and
+    // Codex Skill roots, so this provider's briefing must not name a tree.
     const configHome = mkdtempSync(join(tmpdir(), "prepare-external-unsupported-"));
     mkdirSync(join(configHome, "config"), { recursive: true });
     writeFileSync(
@@ -340,14 +327,12 @@ describe("prepareManagedSession", () => {
 
     const kinds = reconcileManagedSkillsForConfig.mock.calls.map((call) => call[6]);
     if (supported) {
-      // Regression guard: the projection used to receive `remote` for anything
-      // that was not `local`. That would project `first-tree-read` /
-      // `first-tree-write` and then fail the admission proof, which expects them
-      // gone in this mode.
+      // The admission proof is keyed to the same kind, so the projection must
+      // receive `external` unchanged.
       expect(kinds).toContain("external");
-      expect(kinds).not.toContain("remote");
+      expect(kinds).not.toContain("none");
       // The workspace receives the `context-tree-*` Skills and its connection
-      // after the reconcile has stood the superseded Core Skills down.
+      // after the reconcile has pruned the retired built-in Tree Skills.
       expect(prepareExternalContextTreeForSession).toHaveBeenCalledTimes(1);
       expect(prepareExternalContextTreeForSession.mock.calls[0]?.slice(0, 2)).toEqual([
         realpathSync(workspaceRoot),
@@ -357,12 +342,8 @@ describe("prepareManagedSession", () => {
         reconcileManagedSkillsForConfig.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
       );
     } else {
-      // `none` collapses to the ordinary full-Skill mode on the way into the
-      // reconciler, which is the point: this provider keeps
-      // `first-tree-{read,write,seed}` instead of having them stood down for
-      // `context-tree-*` Skills that were never installed for it.
       expect(kinds).not.toContain("external");
-      expect(kinds).toContain("remote");
+      expect(kinds).toContain("none");
       expect(prepareExternalContextTreeForSession).not.toHaveBeenCalled();
     }
 
@@ -393,9 +374,9 @@ describe("prepareManagedSession", () => {
     (ctx.sdk as unknown as { getAgentContextTreeConfig: ReturnType<typeof vi.fn> }).getAgentContextTreeConfig = vi.fn(
       async () => ({
         bindingState: "bound",
-        repo: "https://example.test/tree",
+        repo: "https://github.com/acme/tree.git",
         branch: "main",
-        provider: null,
+        provider: "github",
       }),
     );
     const result = await prepareManagedSession({
@@ -408,9 +389,12 @@ describe("prepareManagedSession", () => {
       payload,
       payloadResolved: true,
       contextTree: {
-        path: join(workspaceRoot, "context-tree"),
-        repoUrl: "https://example.test/tree",
-        branch: "main",
+        kind: "external",
+        path: null,
+        repoUrl: null,
+        branch: null,
+        repository: "acme/tree",
+        ref: "main",
       },
     });
 
@@ -452,22 +436,25 @@ describe("prepareManagedSession", () => {
     expect(markWorkspaceInitComplete).toHaveBeenCalledTimes(1);
     expect(markWorkspaceInitComplete).toHaveBeenCalledWith(workspaceRoot);
     expect(teamSkillBundleResolverFromSdk).toHaveBeenCalledTimes(1);
+    // Cursor's Skill roots get no `context-tree-*` Skills, so the GitHub
+    // binding narrows to `none` for this provider.
     expect(buildAgentBriefing).toHaveBeenCalledWith(
       expect.objectContaining({
-        contextTreePath: join(workspaceRoot, "context-tree"),
-        contextTreeRepoUrl: "https://example.test/tree",
-        contextTreeBranch: "main",
+        contextSourceKind: "none",
         teamSkills: result.teamSkills,
       }),
     );
+    expect(buildAgentBriefing.mock.calls[0]?.[0]).not.toHaveProperty("contextTreePath");
     expect(ensureAgentBootstrap).toHaveBeenCalledWith(
       expect.objectContaining({
         workspace: workspaceRoot,
         briefing: "BRIEFING_BODY",
-        contextTreePath: join(workspaceRoot, "context-tree"),
+        contextTreePath: null,
+        contextSourceKind: "none",
         currentSourceRepoNames: expect.any(Set),
       }),
     );
+    expect(prepareExternalContextTreeForSession).not.toHaveBeenCalled();
     expect(INIT_COMPLETE_SENTINEL_REL).toMatch(/init-complete/);
   });
 
@@ -520,9 +507,9 @@ describe("prepareManagedSession", () => {
     (ctx.sdk as unknown as { getAgentContextTreeConfig: ReturnType<typeof vi.fn> }).getAgentContextTreeConfig = vi.fn(
       async () => ({
         bindingState: "bound",
-        repo: "https://example.test/tree",
+        repo: "https://github.com/acme/tree.git",
         branch: "main",
-        provider: null,
+        provider: "github",
       }),
     );
     // The shared beforeEach briefing stub asserts the default skill name;
@@ -543,9 +530,12 @@ describe("prepareManagedSession", () => {
       payload,
       payloadResolved: true,
       contextTree: {
-        path: join(workspaceRoot, "context-tree"),
-        repoUrl: "https://example.test/tree",
-        branch: "main",
+        kind: "external",
+        path: null,
+        repoUrl: null,
+        branch: null,
+        repository: "acme/tree",
+        ref: "main",
       },
     });
 
@@ -1017,9 +1007,9 @@ describe("prepareManagedSession", () => {
     (ctx.sdk as unknown as { getAgentContextTreeConfig: ReturnType<typeof vi.fn> }).getAgentContextTreeConfig = vi.fn(
       async () => ({
         bindingState: "bound",
-        repo: "https://example.test/tree",
+        repo: "https://github.com/acme/tree.git",
         branch: "main",
-        provider: null,
+        provider: "github",
       }),
     );
     return ctx;
@@ -1060,9 +1050,12 @@ describe("prepareManagedSession", () => {
       payload: boundPayload,
       payloadResolved: true,
       contextTree: {
-        path: join(workspaceRoot, "context-tree"),
-        repoUrl: "https://example.test/tree",
-        branch: "main",
+        kind: "external",
+        path: null,
+        repoUrl: null,
+        branch: null,
+        repository: "acme/tree",
+        ref: "main",
       },
     });
 
@@ -1092,9 +1085,12 @@ describe("prepareManagedSession", () => {
         payload: boundPayload,
         payloadResolved: true,
         contextTree: {
-          path: join(workspaceRoot, "context-tree"),
-          repoUrl: "https://example.test/tree",
-          branch: "main",
+          kind: "external",
+          path: null,
+          repoUrl: null,
+          branch: null,
+          repository: "acme/tree",
+          ref: "main",
         },
       }),
     ).rejects.toThrow(/runtime config is unavailable/);
@@ -1130,9 +1126,12 @@ describe("prepareManagedSession", () => {
         payload: boundPayload,
         payloadResolved: true,
         contextTree: {
-          path: join(workspaceRoot, "context-tree"),
-          repoUrl: "https://example.test/tree",
-          branch: "main",
+          kind: "external",
+          path: null,
+          repoUrl: null,
+          branch: null,
+          repository: "acme/tree",
+          ref: "main",
         },
       }),
     ).rejects.toThrow(/unsupported schema v3/);

@@ -1674,6 +1674,7 @@ export {
   type AgentSkills,
   agentSkillsSchema,
   FIRST_TREE_CORE_SKILL_NAMES,
+  FIRST_TREE_RETIRED_CONTEXT_TREE_SKILL_NAMES,
   foldPortableTeamSkillPath,
   getPortableTeamSkillRelativePathError,
   getPortableTeamSkillSegmentError,

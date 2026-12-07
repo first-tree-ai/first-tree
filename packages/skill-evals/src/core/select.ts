@@ -23,32 +23,8 @@ const SKILL_BY_PATH: readonly {
   paths: readonly string[];
 }[] = [
   {
-    paths: ["skills/context-tree-audit/", "packages/skill-evals/src/suites/context-tree-audit/"],
-    skill: "context-tree-audit",
-  },
-  {
-    paths: [
-      "skills/context-tree-review/",
-      "packages/skill-evals/src/suites/context-tree-review/",
-      "packages/server/src/prompts/context-reviewer-pr.ejs",
-    ],
-    skill: "context-tree-review",
-  },
-  {
     paths: ["skills/first-tree-qa/", "packages/qa/", "packages/skill-evals/src/suites/first-tree-qa/"],
     skill: "first-tree-qa",
-  },
-  {
-    paths: ["skills/first-tree-read/", "packages/skill-evals/src/suites/first-tree-read/"],
-    skill: "first-tree-read",
-  },
-  {
-    paths: ["skills/first-tree-write/", "packages/skill-evals/src/suites/first-tree-write/"],
-    skill: "first-tree-write",
-  },
-  {
-    paths: ["skills/first-tree-seed/", "packages/skill-evals/src/suites/first-tree-seed/"],
-    skill: "first-tree-seed",
   },
   {
     paths: ["skills/first-tree-welcome/", "packages/skill-evals/src/suites/first-tree-welcome/"],
@@ -116,7 +92,7 @@ function periodicFrameworkSkill(path: string): ShippedSkillName | "all" | null {
   ) {
     return "all";
   }
-  for (const skill of ["first-tree-read", "first-tree-write", "first-tree-seed", "first-tree-welcome"] as const) {
+  for (const skill of ["first-tree-welcome"] as const) {
     if (path === `packages/skill-evals/src/suites/${skill}/periodic.ts`) return skill;
     if (path.startsWith(`packages/skill-evals/src/suites/${skill}/periodic/`)) return skill;
   }

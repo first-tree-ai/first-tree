@@ -176,27 +176,14 @@ describe("trusted-publishing npm toolchain contract", () => {
   it("runs a real release-pack smoke under the pinned client on CLI-affecting PRs", () => {
     const ci = readText(CI_WORKFLOW);
     expect(ci).toContain("npm install -g npm@11.5.1");
-    // Heavy turbo cache + real pack smoke stays a shell step outside Vitest
-    // (same class of failure as building dist inside beforeAll).
-    expect(ci).toContain("node scripts/release-pack-smoke.mjs selftest-turbo-context-integration-cache");
-    expect(ci).toContain("Release pack smoke (bundled Kimi SDK + turbo context-integration cache)");
-    // Do not also run the default smoke in the same job — the selftest already
-    // ends in runSmoke() (pack → consumer → bundled SDK).
-    expect(ci).not.toMatch(/^\s*run:\s*node scripts\/release-pack-smoke\.mjs\s*$/m);
+    // The real pack smoke stays a shell step outside Vitest (same class of
+    // failure as building dist inside beforeAll).
+    expect(ci).toContain("Release pack smoke (bundled Kimi SDK)");
+    expect(ci).toMatch(/^\s*run:\s*node scripts\/release-pack-smoke\.mjs\s*$/m);
     expect(existsSync(join(REPO_ROOT, "scripts", "release-pack-smoke.mjs"))).toBe(true);
-
+    // The retired context-integration payload is gone from the smoke.
     const smoke = readText(join(REPO_ROOT, "scripts", "release-pack-smoke.mjs"));
-    // Prove the CI-selected selftest does not bypass the real release smoke.
-    const cacheFnStart = smoke.indexOf("function selftestTurboContextIntegrationCache()");
-    const mainFnStart = smoke.indexOf("\nfunction main()");
-    expect(cacheFnStart).toBeGreaterThanOrEqual(0);
-    expect(mainFnStart).toBeGreaterThan(cacheFnStart);
-    const cacheSelftest = smoke.slice(cacheFnStart, mainFnStart);
-    expect(cacheSelftest).toContain("runSmoke()");
-    expect(cacheSelftest).toContain('turbo.json build.outputs must include "context-integration/**"');
-    // This file must not spawn the heavy selftest inside Vitest workers.
-    const thisFile = readText(join(HERE, "package-metadata.test.ts"));
-    expect(thisFile).not.toMatch(/spawnSync\([\s\S]{0,400}selftest-turbo-context-integration-cache/);
+    expect(smoke).not.toContain("context-integration");
   });
 
   it("materializes bundled deps around pack so pnpm symlink targets cannot escape the tarball", () => {
@@ -216,16 +203,10 @@ describe("trusted-publishing npm toolchain contract", () => {
     expect(postpack.indexOf("materialize-bundled-deps.mjs restore")).toBeLessThan(postpack.indexOf("rm -rf skills"));
     const smoke = readText(join(REPO_ROOT, "scripts", "release-pack-smoke.mjs"));
     expect(smoke).toContain("assertNpmTarballRegistrySafe");
-    expect(smoke).toContain("assertTarballContainsLocalSkillVariants");
-    expect(smoke).toContain("package/skills/.variants/local-context/first-tree-read/SKILL.md");
-    expect(smoke).toContain("package/skills/.variants/local-context/first-tree-write/SKILL.md");
+    expect(smoke).toContain("assertTarballContainsPublicSkills");
     // Pack into a run-owned destination so the deterministic name/version
     // filename cannot overwrite a pre-existing apps/cli artifact.
     expect(smoke).toContain("--pack-destination");
-    // Incomplete Turbo cache restores (dist-only) must not PASS smoke.
-    expect(smoke).toContain("assertSourceContextIntegrationPresent");
-    expect(smoke).toContain("assertConsumerContextIntegration");
-    expect(smoke).toContain("package/context-integration/release-manifest.json");
     // Helpers must throw so finally/cleanup always runs; only the outermost
     // main() may set process.exitCode.
     const failFn = smoke.match(/function fail\([^)]*\) \{[^}]*\}/)?.[0] ?? "";
@@ -233,13 +214,11 @@ describe("trusted-publishing npm toolchain contract", () => {
     expect(failFn).not.toContain("process.exit");
   });
 
-  it("declares context-integration as a turbo build output so cache hits restore the release payload", () => {
+  it("declares only dist as the turbo build output", () => {
     const turbo = readJson(join(CLI_ROOT, "turbo.json")) as {
       tasks?: { build?: { outputs?: string[] } };
     };
-    const outputs = turbo.tasks?.build?.outputs ?? [];
-    expect(outputs).toContain("dist/**");
-    expect(outputs).toContain("context-integration/**");
+    expect(turbo.tasks?.build?.outputs ?? []).toEqual(["dist/**"]);
   });
 
   it("restores every original symlink after a mid-prepare failure", () => {

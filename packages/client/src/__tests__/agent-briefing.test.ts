@@ -6,11 +6,7 @@ import {
   type BuildAgentBriefingOptions,
   buildAgentBriefing,
   FIRST_TREE_FAMILY_SKILL_NAMES,
-  readCanonicalContextTreePolicy,
-  readCanonicalContextTreeWriteRouting,
   resolveAgentBriefingTemplatePath,
-  resolveCanonicalContextTreePolicyPath,
-  resolveCanonicalContextTreeWriteRoutingPath,
 } from "../runtime/agent-briefing.js";
 import type { PredeclaredSourceRepo } from "../runtime/bootstrap.js";
 import { setCliBinding } from "../runtime/cli-binding.js";
@@ -41,10 +37,18 @@ function makeOpts(overrides?: Partial<BuildAgentBriefingOptions>): BuildAgentBri
     payload: null,
     workspacePath: AGENT_HOME,
     sourceRepos: [],
-    contextTreePath: null,
     ...overrides,
   };
 }
+
+/** A workspace whose Context Tree is served by the packaged context-tree CLI. */
+const EXTERNAL = { contextSourceKind: "external", contextTreeRepository: "acme/context" } as const;
+
+/** Both Context Tree states a briefing can render. */
+const TREE_STATES = [
+  ["no Context Tree", {}],
+  ["an external Context Tree", EXTERNAL],
+] as const;
 
 function topLevelSection(briefing: string, heading: string): string {
   const marker = `\n${heading}\n`;
@@ -87,25 +91,27 @@ describe("buildAgentBriefing — generated skeleton", () => {
     expect(briefing.endsWith("\n\n")).toBe(false);
   });
 
-  it("keeps managed prose in EJS and the core Context Tree policy in its canonical source", () => {
+  it("keeps managed prose in EJS, not in the runtime renderer", () => {
     const templatePath = resolveAgentBriefingTemplatePath();
     const templateSource = readFileSync(templatePath, "utf8");
     const runtimeSource = readFileSync(resolve(dirname(templatePath), "..", "agent-briefing.ts"), "utf8");
-    const policySource = readFileSync(resolveCanonicalContextTreePolicyPath(), "utf8");
 
     for (const marker of [
       "You are running inside **First Tree**",
       "A question never rides inside plain `chat send`",
       "## GitLab Working Posture",
       "# Skills (First Tree Managed)",
+      "# Context Tree (First Tree Managed)",
     ]) {
       expect(templateSource).toContain(marker);
       expect(runtimeSource).not.toContain(marker);
     }
-    expect(policySource).toContain("The Context Tree is durable context");
-    expect(templateSource).not.toContain("The Context Tree is durable context");
-    expect(templateSource).toContain("<%- contextTreePolicy %>");
-    expect(runtimeSource).not.toContain("The Context Tree is durable context");
+    // The canonical policy and write-routing assets are gone with the built-in
+    // Context Tree; the packaged `context-tree-*` Skills own that guidance.
+    expect(templateSource).not.toContain("contextTreePolicy");
+    expect(templateSource).not.toContain("contextTreeWriteRouting");
+    expect(runtimeSource).not.toContain("context-tree-policy.md");
+    expect(runtimeSource).not.toContain("context-tree-write-routing.md");
 
     expect(runtimeSource).not.toContain("requiredReadingBlock");
     expect(runtimeSource).not.toContain("function generatedBannerSection(");
@@ -114,26 +120,8 @@ describe("buildAgentBriefing — generated skeleton", () => {
     expect(runtimeSource.match(/getCliBinding\(\)/gu)).toHaveLength(1);
   });
 
-  it("embeds the canonical Context Tree policy byte-for-byte in the managed briefing", () => {
-    const canonical = readCanonicalContextTreePolicy();
-    const briefing = buildAgentBriefing(makeOpts());
-
-    expect(briefing).toContain(canonical);
-    expect(briefing.split(canonical)).toHaveLength(2);
-  });
-
-  it("keeps managed Skills dependent on the generated briefing instead of an external Plugin reference", () => {
-    const repoRoot = resolve(import.meta.dirname, "../../../..");
-    for (const skillName of ["first-tree-read", "first-tree-write"]) {
-      const skill = readFileSync(join(repoRoot, "skills", skillName, "SKILL.md"), "utf8");
-      expect(skill).toContain("generated Context Tree Policy");
-      expect(skill).not.toContain("references/context-tree-policy.md");
-      expect(skill).not.toContain("../_shared/context-tree-policy.md");
-    }
-  });
-
   it("keeps top-level section order stable and excludes per-chat Current Chat Context", () => {
-    const briefing = buildAgentBriefing(makeOpts({ contextTreePath: "/tree" }));
+    const briefing = buildAgentBriefing(makeOpts(EXTERNAL));
     const expectedOrder = [
       "# Identity",
       "# Working in First Tree (First Tree Managed)",
@@ -182,9 +170,7 @@ describe("buildAgentBriefing — generated skeleton", () => {
       makeOpts({
         payload,
         sourceRepos,
-        contextTreePath: "/var/lib/context-trees/example",
-        contextTreeRepoUrl: "https://github.com/example/context",
-        contextTreeBranch: "main",
+        ...EXTERNAL,
       }),
     );
 
@@ -204,17 +190,20 @@ describe("buildAgentBriefing — generated skeleton", () => {
       302,
     );
     expect(briefing).not.toContain("# Required Reading (First Tree Managed)");
-    // Raised from 210 when the declared-identity guard bullet joined the bound
-    // Tree Location block.
-    expect(lineCount(topLevelSection(briefing, "# Context Tree (First Tree Managed)"))).toBeLessThanOrEqual(214);
-    expect(lineCount(topLevelSection(briefing, "# Skills (First Tree Managed)"))).toBeLessThanOrEqual(20);
+    // Context Tree policy, read/write routing, and clone protocol moved into the
+    // packaged `context-tree-*` Skills, so the section only locates the tree
+    // (down from 214).
+    expect(lineCount(topLevelSection(briefing, "# Context Tree (First Tree Managed)"))).toBeLessThanOrEqual(40);
+    // +6 for the external `context-tree-*` table above the First Tree rows.
+    expect(lineCount(topLevelSection(briefing, "# Skills (First Tree Managed)"))).toBeLessThanOrEqual(26);
     // Tracks the same +16 and +10 the Summary authoring contract and the
     // Capability Degradation baseline add above, +4 for the identity guard, and
     // +28 for the regrouped CLI sections and the `chat create` wake rule, +7
     // for the review follow-ups (what "woken" means, the manager-mix trap), and
     // +12 for the send/ask rule: a send never carries a question, and a call
-    // the agent can settle is settled and reported rather than asked.
-    expect(lineCount(briefing)).toBeLessThanOrEqual(665);
+    // the agent can settle is settled and reported rather than asked. Dropped
+    // from 665 when the built-in Context Tree prose left the briefing.
+    expect(lineCount(briefing)).toBeLessThanOrEqual(490);
   });
 
   it("renders identity from visibility", () => {
@@ -306,7 +295,6 @@ describe("buildAgentBriefing — prompt provenance sections", () => {
   it("renders identity, prompt, and path values without HTML escaping", () => {
     const workspacePath = "/tmp/<team>&/it's-`safe`";
     const sourcePath = `${workspacePath}/source-repos/<repo>&'`;
-    const contextTreePath = `${workspacePath}/context-tree/<tree>&'`;
     const payload = {
       ...basePayload,
       prompt: {
@@ -338,9 +326,8 @@ describe("buildAgentBriefing — prompt provenance sections", () => {
             url: "ssh://git@example.com/group/<repo>&'`tick`.git",
           },
         ],
-        contextTreePath,
-        contextTreeRepoUrl: "ssh://git@example.com/context/<tree>&'`tick`.git",
-        contextTreeBranch: "feature/<raw>&'`tick`",
+        contextSourceKind: "external",
+        contextTreeRepository: "acme/<tree>&'",
       }),
     );
 
@@ -350,93 +337,60 @@ describe("buildAgentBriefing — prompt provenance sections", () => {
     expect(briefing).toContain("Agent body <raw> & 'quoted' `ticks`.");
     expect(briefing).toContain(`Your fixed working directory is \`${workspacePath}\`.`);
     expect(briefing).toContain(`- \`${sourcePath}\``);
-    expect(briefing).toContain(contextTreePath);
-    expect(briefing).toContain("it'\\''s-`safe`");
-    expect(briefing).toContain("feature/<raw>&'\\''`tick`");
+    expect(briefing).toContain("`acme/<tree>&'`");
     expect(briefing).not.toMatch(/&(?:amp|lt|gt|#39|#96);/u);
   });
 });
 
-describe("buildAgentBriefing — Context Tree policy and skill routing", () => {
-  it("emits the structured Context Tree policy baseline in generated briefing", () => {
-    const briefing = buildAgentBriefing(makeOpts({ contextTreePath: "/tree" }));
-    const tree = topLevelSection(briefing, "# Context Tree (First Tree Managed)");
-
-    expect(tree).toContain("## Context Tree Policy");
-    expect(tree).toContain("### Source-System Boundary");
-    expect(tree).toContain("### Content Classes And Authority");
-    expect(tree).toContain("**Normal content**");
-    expect(tree).toContain("**Archive/supporting content**");
-    expect(tree).toContain("**Member content**");
-    expect(tree).toContain("### Code vs Tree Drift Authority");
-    expect(tree).toContain("code is the ground truth");
-    expect(tree).toContain("`decisionLocksCode: true` reverses that default");
-    expect(tree).toContain("### The Double Test");
-    expect(tree).toContain("### Content Model: What / Why / Who");
-    expect(tree).toContain("### Add vs Edit");
-    expect(tree).toContain("### Node Shape");
-    expect(tree).toContain("`lastReviewed` records an actual\nowner review");
-    expect(tree).toContain("update it only through that review/audit workflow");
-    expect(tree).toContain("never during\na source-backed write");
-    expect(tree).toContain('Use `owners: ["*"]` only when a human explicitly opens');
-    expect(tree).toContain("ownership to everyone");
-    expect(tree).toContain("Metadata supports scanning, routing, and responsibility");
-    expect(tree).toContain("### Write / Verify / PR/MR Discipline");
-    expect(briefing).not.toMatch(/you MUST\s+load \*\*`first-tree-write`\*\*/);
-    expect(briefing).toContain("`first-tree-read`");
-    expect(briefing).toContain("`first-tree-seed`");
-    expect(briefing).not.toContain(`${AGENT_HOME}/.agents/skills/first-tree/SKILL.md`);
-    expect(briefing).not.toContain(`${AGENT_HOME}/.agents/skills/first-tree-context/SKILL.md`);
+describe("buildAgentBriefing — Context Tree and skill routing", () => {
+  it("states the tree's role in both states without any built-in Context Tree policy", () => {
+    for (const [label, opts] of TREE_STATES) {
+      const briefing = buildAgentBriefing(makeOpts(opts));
+      const tree = topLevelSection(briefing, "# Context Tree (First Tree Managed)");
+      expect(tree, label).toContain("decisions,\nconstraints, ownership, and cross-domain relationships");
+      expect(tree, label).toContain("`@first-tree-ai/context-tree` package");
+      expect(tree, label).toContain("## Tree Location");
+      // The policy the built-in tree embedded now lives in the packaged Skills.
+      expect(briefing, label).not.toContain("## Context Tree Policy");
+      expect(briefing, label).not.toContain("### The Double Test");
+      expect(briefing, label).not.toContain("# Required Reading");
+      for (const retired of ["first-tree-read", "first-tree-write", "first-tree-seed"]) {
+        expect(briefing, label).not.toContain(`\`${retired}\``);
+      }
+    }
   });
 
-  it("emits the policy baseline and tree-less degradation guidance", () => {
-    const briefing = buildAgentBriefing(makeOpts({ contextTreePath: null }));
-    expect(briefing).not.toContain("# Required Reading");
-    const tree = topLevelSection(briefing, "# Context Tree (First Tree Managed)");
-    expect(tree).toContain("## Context Tree Policy");
-    expect(tree).toContain("This briefing was generated without a bound tree — a supported state, not a gap to fix");
-    expect(tree).toContain("no prompt to bind or create a tree");
-    expect(tree).toContain(
-      "Re-check the workspace binding only if the user says a tree was created or bound this session",
-    );
-    expect(tree).toMatch(/ordinary tasks\s+do not route into `first-tree-read`/);
-    expect(tree).toMatch(/ordinary work\s+never routes into a Tree write/);
+  it("renders tree-less guidance as a supported state", () => {
+    const tree = topLevelSection(buildAgentBriefing(makeOpts()), "# Context Tree (First Tree Managed)");
+    expect(tree).toContain("At briefing generation time this agent had no Context Tree");
+    expect(tree).toContain("a supported\nstate, not a gap to fix");
+    expect(tree).toMatch(/Ordinary tasks continue without any prompt to bind or\s+create one/);
+    expect(tree).toMatch(/Only when the current request explicitly needs a Tree read or\s+write result/);
+    expect(tree).toMatch(/this specific Tree\s+operation cannot be completed because no Tree is connected/);
+    expect(tree).toContain("`context_tree.repository`");
+    expect(tree).not.toContain("context-tree-read");
     expect(tree).not.toContain("surface that gap");
     expect(tree).not.toContain("surface the missing binding/setup gap");
-    expect(tree).not.toContain("before any tree read/write, re-check the workspace binding");
   });
 
-  it("lists every installed First Tree skill in the family map", () => {
-    const familyMap = topLevelSection(
-      buildAgentBriefing(makeOpts({ contextTreePath: "/tree" })),
-      "# Skills (First Tree Managed)",
-    );
-    expect(familyMap).toContain("The generated Context Tree Policy is always present");
-    expect(familyMap).toMatch(/\|\s*`first-tree-read`\s*\| read relevant Context Tree files before acting/);
-    expect(familyMap).toMatch(/\|\s*`first-tree-write`\s*\| reflect a concrete source artifact/);
-    expect(familyMap).toMatch(/\|\s*`context-tree-review`\s*\| a trusted provider-scoped Context Reviewer run/);
-    expect(familyMap).toMatch(/\|\s*`context-tree-audit`\s*\| a human explicitly asks to audit/);
+  it("lists the context-tree Skills in the family map only when a tree is connected", () => {
+    const externalFamily = topLevelSection(buildAgentBriefing(makeOpts(EXTERNAL)), "# Skills (First Tree Managed)");
+    expect(externalFamily).toMatch(/\|\s*`context-tree-read`\s*\| read the durable decisions and constraints/);
+    expect(externalFamily).toMatch(/\|\s*`context-tree-write`\s*\| a decision, constraint, or rationale is settled/);
+    expect(externalFamily).toMatch(/\|\s*`context-tree-init` \/ `context-tree-connect`\s*\| only on an explicit build/);
 
-    const treelessFamily = topLevelSection(
-      buildAgentBriefing(makeOpts({ contextTreePath: null })),
-      "# Skills (First Tree Managed)",
-    );
-    expect(treelessFamily).toContain("first-tree-welcome");
-    expect(treelessFamily).toContain("never an external-channel or `type=integration` message such as Feishu");
-    expect(treelessFamily).toContain("first-tree-seed");
-    expect(treelessFamily).toContain("first-tree-file-bug");
-    expect(treelessFamily).not.toContain("first-tree-gitlab");
-    expect(treelessFamily).toContain("first-tree-qa");
-    expect(treelessFamily).toMatch(
-      /\|\s*`first-tree-read`\s*\| read relevant Context Tree files only for an explicit Tree read request/,
-    );
-    expect(treelessFamily).toMatch(/\|\s*`first-tree-write`\s*\| reflect a concrete source artifact/);
-    expect(treelessFamily).toMatch(/ordinary code, repo,\s+and error signals never route into them/);
-    expect(treelessFamily).toMatch(/\|\s*`context-tree-review`\s*\| a trusted provider-scoped Context Reviewer run/);
-    expect(treelessFamily).toMatch(/\|\s*`context-tree-audit`\s*\| a human explicitly asks to audit/);
-    expect(treelessFamily).toMatch(/without a binding, the audit fails closed/);
-    expect(treelessFamily).toContain("These skills install in every workspace");
-    expect(treelessFamily).not.toContain("# Required Reading");
+    const treelessFamily = topLevelSection(buildAgentBriefing(makeOpts()), "# Skills (First Tree Managed)");
+    expect(treelessFamily).not.toContain("context-tree-");
+    for (const family of [externalFamily, treelessFamily]) {
+      expect(family).toContain("first-tree-welcome");
+      expect(family).toContain("never an external-channel or `type=integration` message such as Feishu");
+      expect(family).toContain("first-tree-file-bug");
+      expect(family).toContain("first-tree-qa");
+      expect(family).not.toContain("first-tree-gitlab");
+      expect(family).not.toContain("context-tree-review");
+      expect(family).not.toContain("context-tree-audit");
+      expect(family).not.toContain("# Required Reading");
+    }
   });
 });
 
@@ -539,7 +493,7 @@ describe("buildAgentBriefing — Working in First Tree hard rules", () => {
   });
 
   it("stays coherent with no source repos, no Context Tree, and no prompt content", () => {
-    const briefing = buildAgentBriefing(makeOpts({ payload: null, sourceRepos: [], contextTreePath: null }));
+    const briefing = buildAgentBriefing(makeOpts({ payload: null, sourceRepos: [] }));
 
     // Capability-dependent scaffolding is omitted entirely, not degraded to a
     // setup prompt.
@@ -564,19 +518,18 @@ describe("buildAgentBriefing — Working in First Tree hard rules", () => {
     expect(briefing).not.toContain("surface the missing binding/setup gap");
     expect(briefing).not.toMatch(/ask (?:the user|a human) to (?:bind|create|install)/i);
     const tree = topLevelSection(briefing, "# Context Tree (First Tree Managed)");
-    expect(tree).toContain("a supported state, not a gap to fix");
-    expect(tree).toMatch(/[Oo]nly when the user explicitly asks/);
+    expect(tree).toContain("a supported\nstate, not a gap to fix");
+    expect(tree).toMatch(/Only when the current request explicitly needs a Tree read or\s+write result/);
 
     // Still a coherent briefing.
     expect(briefing).toContain("# Identity\n\nYou are Test Agent, an autonomous agent.");
     expect(briefing).toContain("# Working in First Tree (First Tree Managed)");
     expect(briefing).toContain("# Context Tree (First Tree Managed)");
-    expect(briefing).toContain("## Context Tree Policy");
     expect(briefing).toContain("# Skills (First Tree Managed)");
     expect(briefing.endsWith("\n")).toBe(true);
   });
 
-  it("pins the generic capability-degradation baseline with or without a bound tree", () => {
+  it("pins the generic capability-degradation baseline with or without a connected tree", () => {
     const emptyPayload = {
       kind: "claude-code" as const,
       model: "",
@@ -588,10 +541,10 @@ describe("buildAgentBriefing — Working in First Tree hard rules", () => {
       reasoningEffort: "" as const,
     };
 
-    // (a) fully capability-less session and (b) tree bound but no source repos:
-    // the same generic baseline renders in both, independent of Tree state.
-    for (const contextTreePath of [null, "/tree"]) {
-      const briefing = buildAgentBriefing(makeOpts({ payload: emptyPayload, sourceRepos: [], contextTreePath }));
+    // (a) fully capability-less session and (b) tree connected but no source
+    // repos: the same generic baseline renders in both, independent of Tree state.
+    for (const [, treeState] of TREE_STATES) {
+      const briefing = buildAgentBriefing(makeOpts({ payload: emptyPayload, sourceRepos: [], ...treeState }));
       const baseline = briefing.slice(
         briefing.indexOf("## Capability Degradation"),
         briefing.indexOf("## Working Directory"),
@@ -661,12 +614,12 @@ describe("buildAgentBriefing — Working in First Tree hard rules", () => {
     expect(task).toMatch(/cannot\s+attach files/);
   });
 
-  it("uses one channel-resolved binary name across prompt, chat, GitHub, and tree commands", () => {
+  it("uses one channel-resolved binary name across prompt, chat, and GitHub commands", () => {
     setCliBinding({ binName: "first-tree-staging", packageName: "first-tree-staging" });
     try {
       const briefing = buildAgentBriefing(
         makeOpts({
-          contextTreePath: "/tree",
+          ...EXTERNAL,
           payload: {
             kind: "claude-code",
             model: "",
@@ -686,9 +639,7 @@ describe("buildAgentBriefing — Working in First Tree hard rules", () => {
       expect(briefing).toContain("first-tree-staging agent config prompt show test-agent --raw");
       expect(briefing).toContain("first-tree-staging chat send");
       expect(briefing).toContain("first-tree-staging github follow <url>");
-      expect(briefing).toContain("first-tree-staging tree verify");
-      expect(briefing).toContain("first-tree-staging tree tree --help");
-      expect(briefing).not.toMatch(/\bfirst-tree (?:agent|chat|github|tree)\b/u);
+      expect(briefing).not.toMatch(/\bfirst-tree (?:agent|chat|github|tree|context)\b/u);
     } finally {
       setCliBinding({ binName: "first-tree", packageName: "first-tree" });
     }
@@ -980,184 +931,83 @@ describe("buildAgentBriefing — asking humans, GitHub, and CLI overview", () =>
     expect(chatTopic).toMatch(/wording\s+polish,\s+and turns with no substantive change earn no update/);
   });
 
-  it("lists only registered CLI namespaces and tree subcommands", () => {
-    const briefing = buildAgentBriefing(makeOpts());
-    const overview = briefing.slice(
-      briefing.indexOf("## CLI Overview"),
-      briefing.indexOf("## Agent Identity & Config"),
-    );
+  it("lists only registered CLI namespaces and routes Context Tree work to the context-tree Skills", () => {
+    for (const [label, opts] of TREE_STATES) {
+      const briefing = buildAgentBriefing(makeOpts(opts));
+      const overview = briefing.slice(
+        briefing.indexOf("## CLI Overview"),
+        briefing.indexOf("## Agent Identity & Config"),
+      );
 
-    expect(overview).toContain("first-tree chat …");
-    expect(overview).toContain("first-tree agent …");
-    expect(overview).toContain("first-tree daemon …");
-    expect(overview).toContain("first-tree github …");
-    expect(overview).toContain("first-tree gitlab …");
-    expect(overview).toContain("first-tree tree verify");
-    expect(overview).toContain("first-tree tree tree");
-    expect(overview).toContain("first-tree tree read");
-    expect(overview).toContain("first-tree tree write");
-    expect(overview).toContain("first-tree tree review");
-    // "woken" is defined once, here, because the rest of the file leans on it.
-    expect(overview).toContain("**woken** means an agent session is started");
-    expect(overview).toContain("never starts work");
-    expect(overview).not.toContain("github scan");
-    expect(overview).not.toContain("first-tree tree …");
-
-    for (const retired of [
-      "status",
-      "init",
-      "migrate",
-      "upgrade",
-      "codeowners",
-      "claude-hook",
-      "inject",
-      "automation",
-      "skill",
-      "publish",
-    ]) {
-      const re = new RegExp(`\\b(?:first-tree|ft)\\s+tree\\s+${retired}\\b`, "u");
-      expect(overview, `CLI Overview must not advertise retired tree ${retired}`).not.toMatch(re);
+      expect(overview, label).toContain("first-tree chat …");
+      expect(overview, label).toContain("first-tree agent …");
+      expect(overview, label).toContain("first-tree daemon …");
+      expect(overview, label).toContain("first-tree github …");
+      expect(overview, label).toContain("first-tree gitlab …");
+      expect(overview, label).toContain(
+        "Context Tree work goes through the `context-tree-*` Skills and their `context-tree` CLI, not `first-tree`.",
+      );
+      // "woken" is defined once, here, because the rest of the file leans on it.
+      expect(overview, label).toContain("**woken** means an agent session is started");
+      expect(overview, label).toContain("never starts work");
+      expect(overview, label).not.toContain("github scan");
+      // The `first-tree tree` and `first-tree context` namespaces are gone entirely.
+      expect(briefing, label).not.toMatch(/\b(?:first-tree|ft)\s+(?:tree|context)\s+[a-z]/u);
+      expect(briefing, label).not.toContain("first-tree tree …");
     }
   });
 });
 
 describe("buildAgentBriefing — Context Tree", () => {
-  it("keeps read/write triggers, root files, verify, and PR ordering", () => {
-    const treePath = "/var/lib/context-trees/example";
-    const briefing = buildAgentBriefing(makeOpts({ contextTreePath: treePath }));
+  it("routes an external tree through the context-tree CLI with no workspace checkout", () => {
+    const briefing = buildAgentBriefing(makeOpts(EXTERNAL));
     const tree = topLevelSection(briefing, "# Context Tree (First Tree Managed)");
 
-    expect(tree).toContain("## Core Model");
-    expect(tree).toContain("decisions,\nconstraints, ownership, and cross-domain relationships");
-    expect(tree).toContain("## Context Tree Policy");
-    const writeRouting = readCanonicalContextTreeWriteRouting();
-    expect(tree).toContain(writeRouting);
-    expect(tree.split(writeRouting)).toHaveLength(2);
-    expect(writeRouting).toContain("for example, a\nPR/MR, forge Issue");
-    expect(writeRouting).toContain("meeting or decision note");
-    expect(writeRouting).toContain("commit discussion or\nreview thread");
-    expect(writeRouting).not.toContain("source repo change you just completed");
-    expect(writeRouting).not.toContain("Audit finding");
-    expect(writeRouting).not.toContain("context-tree-audit");
-    expect(resolveCanonicalContextTreeWriteRoutingPath()).toBe(
-      resolve(dirname(fileURLToPath(import.meta.url)), "..", "runtime", "assets", "context-tree-write-routing.md"),
-    );
-    expect(tree).toContain("load `first-tree-write`");
-    expect(tree).toContain("load `first-tree-read`");
-    expect(tree).toContain("Load `context-tree-review` for trusted Context");
-    expect(tree).toContain("Reviewer runs and explicit GitHub Context Tree PR or GitLab MR reviews");
-    expect(tree).toContain("Load `context-tree-audit` exclusively for");
-    expect(tree).toContain("audits");
-    expect(tree).toContain("**Normal content**");
-    expect(tree).toContain("**Archive/supporting content**");
-    expect(tree).toContain("**Member content**");
-    expect(tree).toContain("Default to normal content as current truth");
-
-    expect(tree).toContain("repo/path/feature/domain/owner/source signal");
-    expect(tree).toContain("code, CLI, review, repo,\npath, bug, and error tasks");
-    expect(tree).toContain("GitHub publishes the App verdict");
-    expect(tree).toContain("GitLab uses the Reviewer's local");
-    expect(tree).toContain("exact-SHA merge and never");
-    expect(tree).toContain("uses the GitHub App publisher");
-    expect(tree).not.toContain("ordinary GitLab review");
-    expect(tree).toContain("first-tree tree tree --help");
-    expect(tree).toContain("tree tree` selectors");
-    expect(tree).toContain("root `NODE.md`");
-    expect(tree).toMatch(/If the root also contains an\s+`AGENTS\.md`, read it too/);
-    expect(tree).toContain("the tree wins");
-
-    expect(tree).toContain("concrete source artifact (for example, a");
-    expect(tree).toMatch(/standing route makes the required\s+Tree\s+node files part\s+of the task/);
-    expect(tree).toMatch(/Implementation-only changes skip the Tree\s+write/);
-    expect(tree).toContain("Without a concrete source artifact");
-    expect(tree).toContain("first-tree tree verify");
-    expect(tree).toContain("create and cross-link both");
-    expect(tree).toContain("keep the\nTree change draft");
-    expect(tree).toContain("merge source first");
-    expect(tree).toContain("merged source truth");
-    expect(tree).not.toContain("need not merge first");
-    expect(tree).not.toContain("`first-tree-context`");
-    expect(tree).not.toContain("`first-tree-sync`");
-
-    expect(tree).toContain(treePath);
-  });
-
-  it("treats a missing tree binding as a supported state with a scoped Seed exception", () => {
-    const briefing = buildAgentBriefing(makeOpts({ contextTreePath: null }));
-    const cli = briefing.slice(briefing.indexOf("## CLI Overview"), briefing.indexOf("## Agent Identity & Config"));
-    const tree = topLevelSection(briefing, "# Context Tree (First Tree Managed)");
-    expect(cli).toContain("run its `tree init` path directly");
-    expect(cli).toContain("do not pre-confirm admin or ask who will bind");
-    expect(cli).toContain("only if the command actually fails");
-    expect(cli).not.toContain("confirmed org admin");
-    expect(tree).toContain("At briefing generation time this agent had no Context Tree bound");
-    expect(tree).toContain("a supported\nstate, not a gap to fix");
-    expect(tree).toMatch(/Ordinary tasks continue without any prompt to bind or\s+create one/);
-    expect(tree).toContain(
-      "Re-check the binding only if the user says a tree was created or\nbound during this session",
-    );
-    expect(tree).toMatch(/[Oo]nly when the current request explicitly needs a\s+Tree read\/write\/audit result/);
-    expect(tree).toMatch(/state only that\s+this specific Tree operation cannot be completed because no Tree is bound/);
-    expect(tree).toMatch(/without bind\/create guidance and without pointing the user at setup\s+surfaces/);
-    expect(tree).not.toContain("operator action");
-    expect(tree).not.toContain("web console");
-    expect(tree).toContain("build / set up the Context Tree");
-    expect(tree).toMatch(/without\s+pre-confirming admin/);
-    expect(tree).toContain('asking "who runs the bind?"');
-    expect(tree).toMatch(/validates\s+admin\/auth and fails closed/);
-    expect(tree).toMatch(/only after an actual\s+command failure/);
-    expect(tree).not.toContain("surface that gap");
-    expect(tree).not.toContain("surface the missing binding/setup gap");
-    expect(tree).not.toContain("confirmed org admin");
-    expect(tree).not.toContain("first-tree-onboarding");
-  });
-
-  it("projects lockless Local Context playbooks without Git clone or Seed/Reviewer/Audit routes", () => {
-    const briefing = buildAgentBriefing(
-      makeOpts({
-        contextTreePath: `${AGENT_HOME}/local-context`,
-        contextSourceKind: "local",
-      }),
-    );
-    const tree = topLevelSection(briefing, "# Context Tree (First Tree Managed)");
-    const skills = topLevelSection(briefing, "# Skills (First Tree Managed)");
-    expect(tree).toContain("tree local resolve --ensure --intent read");
-    expect(tree).toContain("tree local resolve --ensure --intent write");
-    expect(tree).toContain("edit the live Tree directly");
+    expect(tree).toContain("The tree for this workspace lives in the GitHub repository\n`acme/context`");
+    expect(tree).toContain(".context-tree.json");
+    expect(tree).toContain("There is no tree directory here, and no clone, pull,\nor worktree for you to manage.");
+    expect(tree).toContain("load `context-tree-read`");
+    expect(tree).toContain("load `context-tree-write`");
+    expect(tree).toMatch(/context-tree write finish\s+<id> --publish/);
+    expect(tree).toContain("`NO_CONNECTION`");
+    expect(tree).toContain("`context-tree-migrate`");
+    expect(tree).toMatch(/Ordinary code, repo, path, and error signals do not route into a Tree read/);
+    // No clone protocol: the CLI owns the checkout outside the workspace.
     expect(tree).not.toContain("git clone");
     expect(tree).not.toContain("git -C");
-    expect(skills).toContain("`first-tree-read`");
-    expect(skills).toContain("`first-tree-write`");
-    expect(skills).not.toContain("`first-tree-seed`");
-    expect(skills).not.toContain("`context-tree-review`");
-    expect(skills).not.toContain("`context-tree-audit`");
+    expect(tree).not.toContain("pull --ff-only");
+    expect(tree).not.toContain("NODE.md` first");
+    expect(tree).not.toContain("this agent had no Context Tree");
   });
 
-  it("shell-quotes interpolated tree clone command values", () => {
-    const briefing = buildAgentBriefing(
-      makeOpts({
-        contextTreePath: "/var/lib/context trees/example",
-        contextTreeRepoUrl: "https://example.com/release/$VERSION.git",
-        contextTreeBranch: "feature with space",
-      }),
-    );
-    const treeLocation = briefing.slice(briefing.indexOf("## Tree Location"));
+  it("names the Team binding branch so a ref-only change alters the briefing", () => {
+    const withoutRef = buildAgentBriefing(makeOpts(EXTERNAL));
+    const withRef = buildAgentBriefing({ ...makeOpts(EXTERNAL), contextTreeRef: "release" });
+    expect(withRef).toContain("`acme/context` (branch `release`)");
+    expect(withoutRef).not.toContain("(branch `");
+    expect(withRef).not.toBe(buildAgentBriefing({ ...makeOpts(EXTERNAL), contextTreeRef: "main" }));
+    // A tree-less briefing never renders a branch.
+    expect(buildAgentBriefing({ ...makeOpts(), contextTreeRef: "release" })).not.toContain("(branch `");
+  });
 
-    expect(treeLocation).toContain(
-      "git clone --branch 'feature with space' --single-branch 'https://example.com/release/$VERSION.git' '/var/lib/context trees/example'",
-    );
-    expect(treeLocation).toContain("rm '/var/lib/context trees/example'");
-    expect(treeLocation).toContain("git -C '/var/lib/context trees/example' pull --ff-only");
-    expect(treeLocation).toContain("git -C '/var/lib/context trees/example' worktree add");
+  it("routes a set-up-the-tree task by tree state, never to a first-tree command", () => {
+    const cliFor = (briefing: string) =>
+      briefing.slice(briefing.indexOf("## CLI Overview"), briefing.indexOf("## Agent Identity & Config"));
 
-    const singleQuote = buildAgentBriefing(
-      makeOpts({
-        contextTreePath: "/tmp/it's-fine",
-        contextTreeRepoUrl: "https://example.com/x.git",
-        contextTreeBranch: "main",
-      }),
-    );
-    expect(singleQuote.slice(singleQuote.indexOf("## Tree Location"))).toContain("'/tmp/it'\\''s-fine'");
+    const external = cliFor(buildAgentBriefing(makeOpts(EXTERNAL)));
+    expect(external).toContain("build / set up the Context Tree");
+    expect(external).toContain("load `context-tree-init` to start a new tree or `context-tree-connect`");
+    expect(external).toContain("only if a command actually fails");
+
+    const none = cliFor(buildAgentBriefing(makeOpts()));
+    expect(none).toContain("build / set up the Context Tree");
+    expect(none).toContain("explain that this workspace has no Context Tree yet");
+    expect(none).toContain("`context_tree.repository`");
+    expect(none).not.toContain("context-tree-init");
+    for (const cli of [external, none]) {
+      expect(cli).not.toContain("tree init");
+      expect(cli).not.toContain("confirmed org admin");
+    }
   });
 });
 
@@ -1177,10 +1027,13 @@ describe("buildAgentBriefing — Skills", () => {
 
     expect(new Set(shippedSkills)).toEqual(new Set(FIRST_TREE_FAMILY_SKILL_NAMES));
 
-    const skillMap = topLevelSection(
-      buildAgentBriefing(makeOpts({ contextTreePath: "/tree" })),
-      "# Skills (First Tree Managed)",
-    );
+    expect([...FIRST_TREE_FAMILY_SKILL_NAMES].sort()).toEqual([
+      "first-tree-file-bug",
+      "first-tree-qa",
+      "first-tree-welcome",
+    ]);
+
+    const skillMap = topLevelSection(buildAgentBriefing(makeOpts(EXTERNAL)), "# Skills (First Tree Managed)");
     for (const name of shippedSkills) {
       expect(skillMap).toContain(`\`${name}\``);
     }
@@ -1218,33 +1071,15 @@ describe("buildAgentBriefing — Skills", () => {
     expect(openaiYaml).toMatch(/not for filing an issue into the user's own or bound repo/i);
     expect(openaiYaml).toMatch(/not into the user's repo/i);
 
-    // Surface 3 — both generated family-map rows (tree-bound and tree-less).
-    for (const contextTreePath of ["/tree", null]) {
-      const row = buildAgentBriefing(makeOpts({ contextTreePath }))
+    // Surface 3 — both generated family-map rows (tree-connected and tree-less).
+    for (const [label, treeState] of TREE_STATES) {
+      const row = buildAgentBriefing(makeOpts(treeState))
         .split("\n")
         .find((line) => line.startsWith("| `first-tree-file-bug`"));
-      expect(row, `file-bug family-map row missing for contextTreePath=${contextTreePath}`).toBeDefined();
+      expect(row, `file-bug family-map row missing for ${label}`).toBeDefined();
       expect(row).toMatch(/bug in First Tree itself/i);
       expect(row).toMatch(/GitHub or GitLab integration/i);
       expect(row).toMatch(/First Tree's own repo \(not the user's own\/bound repo\)/i);
-    }
-  });
-
-  it("routes GitHub and GitLab tree reviews through provider-aware Context Reviewer semantics", () => {
-    for (const contextTreePath of ["/tree", null]) {
-      const briefing = buildAgentBriefing(makeOpts({ contextTreePath }));
-      const reviewRow = briefing.split("\n").find((line) => line.startsWith("| `context-tree-review`"));
-      const seedRow = briefing.split("\n").find((line) => line.startsWith("| `first-tree-seed`"));
-
-      expect(reviewRow, `context-tree-review row missing for contextTreePath=${contextTreePath}`).toBeDefined();
-      expect(reviewRow).toContain("GitHub Context Tree PR or GitLab MR");
-      expect(reviewRow).toContain("GitHub publishes an App verdict");
-      expect(reviewRow).toContain("GitLab uses Reviewer-local notes, repair, push, and exact-SHA merge");
-      expect(reviewRow).toContain("without the GitHub publisher");
-      expect(reviewRow).not.toContain("ordinary GitLab review");
-      expect(seedRow, `first-tree-seed row missing for contextTreePath=${contextTreePath}`).toContain(
-        "GitHub or GitLab URL",
-      );
     }
   });
 
@@ -1270,7 +1105,7 @@ describe("buildAgentBriefing — Skills", () => {
     const briefing = buildAgentBriefing(
       makeOpts({
         payload,
-        contextTreePath: "/tree",
+        ...EXTERNAL,
         teamSkills: [{ name: "internal-playbook", description: "Team-internal playbook" }],
       }),
     );
@@ -1284,10 +1119,10 @@ describe("buildAgentBriefing — Skills", () => {
   });
 });
 
-describe("buildAgentBriefing — external Context Tree mode", () => {
-  const externalOpts = () => makeOpts({ contextSourceKind: "external", contextTreeRepository: "acme/context" });
+describe("buildAgentBriefing — external Context Tree", () => {
+  const externalOpts = () => makeOpts(EXTERNAL);
 
-  it("names the context-tree Skills and never the stood-down First Tree ones", () => {
+  it("names the context-tree Skills and never the retired built-in ones", () => {
     const briefing = buildAgentBriefing(externalOpts());
     const tree = topLevelSection(briefing, "# Context Tree (First Tree Managed)");
     const skills = topLevelSection(briefing, "# Skills (First Tree Managed)");
@@ -1305,37 +1140,21 @@ describe("buildAgentBriefing — external Context Tree mode", () => {
     expect(tree).toContain(".context-tree.json");
     expect(tree).toContain("acme/context");
 
-    // The whole point of external mode: the Agent is never *directed* to a Skill
-    // this machine does not project. The superseded names may appear once, in the
-    // Operating Boundary notice that says they are unavailable — that notice is a
-    // feature, so assert on the actionable form (a load directive) instead.
-    const named = `${tree}\n${skills}`;
-    for (const superseded of [
+    for (const retired of [
       "first-tree-read",
       "first-tree-write",
       "first-tree-seed",
-      // Review and Audit are stood down too: both act on a Team binding this
-      // mode bypasses, and both route through the Skills above.
       "context-tree-review",
       "context-tree-audit",
     ]) {
-      expect(named).not.toContain(`load \`${superseded}\``);
-      expect(named).not.toContain(`| \`${superseded}\``);
+      expect(briefing).not.toContain(retired);
     }
-    expect(tree).toContain("are not installed");
   });
 
-  it("does not fall through to the unbound-tree prose", () => {
+  it("does not fall through to the tree-less prose", () => {
     const tree = topLevelSection(buildAgentBriefing(externalOpts()), "# Context Tree (First Tree Managed)");
     // The `none` arm is the one that would otherwise catch external mode.
-    expect(tree).not.toContain("this agent had no Context Tree bound");
-    expect(tree).toContain("external Context Tree mode");
-  });
-
-  it("keeps the Context Tree Policy baseline, which governs what belongs in a tree", () => {
-    const tree = topLevelSection(buildAgentBriefing(externalOpts()), "# Context Tree (First Tree Managed)");
-    expect(tree).toContain("## Core Model");
-    expect(tree.length).toBeGreaterThan(500);
+    expect(tree).not.toContain("this agent had no Context Tree");
   });
 
   it("still projects welcome, qa, and file-bug", () => {
@@ -1345,16 +1164,12 @@ describe("buildAgentBriefing — external Context Tree mode", () => {
     }
   });
 
-  it("leaves every other mode's briefing untouched", () => {
-    const remote = buildAgentBriefing(makeOpts({ contextTreePath: "/tree" }));
-    expect(remote).toContain("`first-tree-read`");
-    // Review and Audit are stood down only in external mode.
-    expect(remote).toContain("| `context-tree-review`");
-    expect(remote).toContain("| `context-tree-audit`");
-    expect(remote).not.toContain("external Context Tree mode");
-
-    const none = buildAgentBriefing(makeOpts());
-    expect(none).toContain("`first-tree-seed`");
-    expect(none).not.toContain("external Context Tree mode");
+  it("renders the tree-less briefing when the source kind is not external", () => {
+    // A repository without the external kind (a provider narrowed to none) must
+    // not leak into the briefing.
+    const none = buildAgentBriefing(makeOpts({ contextSourceKind: "none", contextTreeRepository: "acme/context" }));
+    expect(none).toBe(buildAgentBriefing(makeOpts()));
+    expect(none).not.toContain("acme/context");
+    expect(none).not.toContain("context-tree-read");
   });
 });

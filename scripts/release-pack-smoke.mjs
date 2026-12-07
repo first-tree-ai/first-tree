@@ -4,17 +4,14 @@
  * built CLI under the trusted-publishing npm client the workflow pins.
  *
  *   1. `npm pack` the built apps/cli package through REAL pack semantics
- *      (prepack copies public Skills + private variants and materializes bundled deps, postpack restores —
+ *      (prepack copies public Skills and materializes bundled deps, postpack restores —
  *      no --ignore-scripts), writing the tarball into a run-owned temp
  *      directory via `--pack-destination` so apps/cli is never overwritten.
  *   2. Enumerate every tarball entry and reject traversal / absolute /
  *      escaping-link / non-canonical package paths (the npm registry E415 class).
  *   3. Install the tarball into an empty consumer with plain npm.
- *   4. Run the public CLI (`--version`).
- *   5. Fail-closed if the built `context-integration` release payload is
- *      missing from the pack source or from the empty-consumer install
- *      (guards Turbo cache hits that restore only `dist/**`).
- *   6. Resolve the bundled `@botiverse/kimi-code-sdk` from the consumer and
+ *   4. Run the public CLI (`--version`) and check the public Skills shipped.
+ *   5. Resolve the bundled `@botiverse/kimi-code-sdk` from the consumer and
  *      assert the patched sites this release ships: create-time drain flag,
  *      resume option threading, resume main-agent flag application, and the
  *      awaited replay-fence authorization hook.
@@ -32,7 +29,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -43,7 +39,6 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,12 +51,10 @@ const REPO_ROOT = resolve(SCRIPT_DIR, "..");
 const CLI_ROOT = join(REPO_ROOT, "apps", "cli");
 const MATERIALIZE_SCRIPT = join(CLI_ROOT, "scripts", "materialize-bundled-deps.mjs");
 const MANIFEST_PATH = join(CLI_ROOT, ".bundled-deps-materialize.json");
-const CONTEXT_INTEGRATION_ROOT = join(CLI_ROOT, "context-integration");
-const CONTEXT_INTEGRATION_MANIFEST = join(CONTEXT_INTEGRATION_ROOT, "release-manifest.json");
-const PACKAGED_CONTEXT_MANIFEST_ENTRY = "package/context-integration/release-manifest.json";
-const PACKAGED_LOCAL_SKILL_VARIANT_ENTRIES = [
-  "package/skills/.variants/local-context/first-tree-read/SKILL.md",
-  "package/skills/.variants/local-context/first-tree-write/SKILL.md",
+const PACKAGED_PUBLIC_SKILL_ENTRIES = [
+  "package/skills/first-tree-welcome/SKILL.md",
+  "package/skills/first-tree-file-bug/SKILL.md",
+  "package/skills/first-tree-qa/SKILL.md",
 ];
 
 class SmokeFailure extends Error {
@@ -211,206 +204,15 @@ function assertCleanWorkspace(symlinkSnapshot) {
 }
 
 /**
- * Fail closed before pack when the release payload Turbo must restore is gone
- * (postpack deletes it; a dist-only cache hit must not silently pack without it).
- * @returns {{ version: string, bundleDigest: string, providers: string[] }}
- */
-function assertSourceContextIntegrationPresent() {
-  if (!existsSync(CONTEXT_INTEGRATION_MANIFEST)) {
-    fail(
-      "apps/cli/context-integration/release-manifest.json is missing — run a full `pnpm build` that restores context-integration/** (Turbo build outputs must include it)",
-    );
-  }
-  let manifest;
-  try {
-    manifest = JSON.parse(readFileSync(CONTEXT_INTEGRATION_MANIFEST, "utf8"));
-  } catch (error) {
-    fail(
-      `apps/cli/context-integration/release-manifest.json is not valid JSON: ${
-        error instanceof Error ? error.message : error
-      }`,
-    );
-  }
-  if (!manifest || typeof manifest !== "object" || typeof manifest.bundleDigest !== "string") {
-    fail("apps/cli/context-integration/release-manifest.json is missing bundleDigest");
-  }
-  if (
-    typeof manifest.core?.digest !== "string" ||
-    typeof manifest.core?.policy?.path !== "string" ||
-    typeof manifest.core?.skills?.["first-tree-read"]?.path !== "string" ||
-    typeof manifest.core?.skills?.["first-tree-write"]?.path !== "string"
-  ) {
-    fail("apps/cli/context-integration/release-manifest.json is missing exact-release Core entries");
-  }
-  const providers = Object.keys(manifest.providers ?? {});
-  if (providers.length < 1) {
-    fail("apps/cli/context-integration/release-manifest.json declares no providers");
-  }
-  for (const provider of providers) {
-    const providerRoot = join(CONTEXT_INTEGRATION_ROOT, provider);
-    if (!existsSync(providerRoot)) {
-      fail(`apps/cli/context-integration missing provider payload directory: ${provider}`);
-    }
-    assertThinContextAdapter(providerRoot, provider);
-  }
-  return {
-    version: String(manifest.version ?? ""),
-    bundleDigest: manifest.bundleDigest,
-    providers,
-    core: manifest.core,
-  };
-}
-
-/**
- * @param {string} consumerDir
- * @param {{ bundleDigest: string, providers: string[], core: {policy: {path: string}, skills: Record<string, {path: string}>} }} source
- */
-function assertConsumerContextIntegration(consumerDir, source) {
-  const packagedRoot = join(consumerDir, "node_modules", "first-tree-dev", "context-integration");
-  const packagedManifestPath = join(packagedRoot, "release-manifest.json");
-  if (!existsSync(packagedManifestPath)) {
-    fail(`consumer is missing packaged context-integration/release-manifest.json at ${packagedManifestPath}`);
-  }
-  const packaged = JSON.parse(readFileSync(packagedManifestPath, "utf8"));
-  if (packaged.bundleDigest !== source.bundleDigest) {
-    fail(
-      `consumer context-integration bundleDigest mismatch: source=${source.bundleDigest} packaged=${packaged.bundleDigest}`,
-    );
-  }
-  for (const provider of source.providers) {
-    const providerRoot = join(packagedRoot, provider);
-    if (!existsSync(providerRoot)) {
-      fail(`consumer context-integration missing provider payload: ${provider}`);
-    }
-    assertThinContextAdapter(providerRoot, provider);
-  }
-  const packageRoot = join(consumerDir, "node_modules", "first-tree-dev");
-  for (const entry of [source.core.policy, ...Object.values(source.core.skills)]) {
-    if (!existsSync(join(packageRoot, entry.path))) {
-      fail(`consumer is missing exact-release Context Core entry: ${entry.path}`);
-    }
-  }
-}
-
-/**
- * Execute the public loader from the empty npm consumer and prove it fails
- * closed. npm installs are updated in place, so this package root is not an
- * immutable exact release root and must never be returned to a BYO task.
- * @param {string} consumerDir
- * @param {string} binPath
- * @param {{ core: {policy: {path: string, digest: string}, skills: Record<string, {path: string, digest: string}>} }} source
- * @param {string} home
- */
-function assertConsumerContextLoaderFailsClosed(_consumerDir, binPath, _source, home) {
-  mkdirSync(home, { recursive: true });
-  const result = spawnSync(
-    binPath,
-    ["--json", "context", "skill", "load", "--protocol", "1", "--provider", "codex", "--name", "first-tree-read"],
-    { env: { ...process.env, FIRST_TREE_HOME: home }, encoding: "utf8" },
-  );
-  if (result.error) fail(`packed Context loader failed to start: ${result.error.message}`);
-  let envelope;
-  try {
-    envelope = JSON.parse(result.stderr);
-  } catch {
-    fail(`packed mutable-root Context loader did not return a typed JSON failure: ${result.stderr || result.stdout}`);
-  }
-  if (
-    result.status === 0 ||
-    envelope?.ok !== false ||
-    envelope?.error?.code !== "CONTEXT_SKILL_RELEASE_ROOT_UNTRUSTED"
-  ) {
-    fail("packed mutable-root Context loader did not fail closed with CONTEXT_SKILL_RELEASE_ROOT_UNTRUSTED");
-  }
-}
-
-function assertPinnedPortableContextLoader(consumerDir, work, version, source) {
-  const packageRoot = join(consumerDir, "node_modules", "first-tree-dev");
-  const appRoot = join(work, "portable", "versions", version, "app");
-  cpSync(packageRoot, appRoot, { recursive: true });
-  linkPortableSmokeDependencies(join(consumerDir, "node_modules"), join(appRoot, "node_modules"));
-  const result = run(
-    process.execPath,
-    [
-      join(appRoot, "dist", "cli", "index.mjs"),
-      "--json",
-      "context",
-      "skill",
-      "load",
-      "--protocol",
-      "1",
-      "--provider",
-      "codex",
-      "--name",
-      "first-tree-read",
-    ],
-    { env: { ...process.env, FIRST_TREE_HOME: join(work, "portable-home") } },
-  );
-  const envelope = JSON.parse(result.stdout);
-  const data = envelope?.ok === true ? envelope.data : null;
-  if (
-    data?.skillPath !== resolve(appRoot, source.core.skills["first-tree-read"].path) ||
-    data?.policyPath !== resolve(appRoot, source.core.policy.path)
-  ) {
-    fail("version-pinned portable Context loader did not return paths from its immutable app root");
-  }
-}
-
-function linkPortableSmokeDependencies(sourceRoot, targetRoot) {
-  mkdirSync(targetRoot, { recursive: true });
-  for (const entry of readdirSync(sourceRoot)) {
-    if (entry === ".bin" || entry === "first-tree-dev") continue;
-    const source = join(sourceRoot, entry);
-    const target = join(targetRoot, entry);
-    if (!existsSync(target)) {
-      symlinkSync(source, target, "dir");
-      continue;
-    }
-    if (!entry.startsWith("@")) continue;
-    for (const packageName of readdirSync(source)) {
-      const scopedTarget = join(target, packageName);
-      if (!existsSync(scopedTarget)) symlinkSync(join(source, packageName), scopedTarget, "dir");
-    }
-  }
-}
-
-function assertThinContextAdapter(providerRoot, provider) {
-  const pluginRoot = join(providerRoot, "plugins", "first-tree-context");
-  for (const skill of ["first-tree-read", "first-tree-write"]) {
-    const skillRoot = join(pluginRoot, "skills", skill);
-    if (JSON.stringify(readdirSync(skillRoot).sort()) !== JSON.stringify(["SKILL.md"])) {
-      fail(`${provider} Context Plugin ${skill} is not a thin single-file loader stub`);
-    }
-    const body = readFileSync(join(skillRoot, "SKILL.md"), "utf8");
-    if (!body.includes("context skill load --protocol 1") || body.includes("context write-preflight")) {
-      fail(`${provider} Context Plugin ${skill} contains a copied or invalid Core workflow`);
-    }
-  }
-}
-
-/**
+ * prepack copies the public repo Skills into the tarball; prove each one ships
+ * exactly once.
  * @param {string} tarballPath
  */
-function assertTarballContainsContextIntegration(tarballPath) {
+function assertTarballContainsPublicSkills(tarballPath) {
   const entries = listNpmTarballEntries(tarballPath);
-  if (!entries.some((entry) => entry.name === PACKAGED_CONTEXT_MANIFEST_ENTRY)) {
-    fail(`tarball is missing ${PACKAGED_CONTEXT_MANIFEST_ENTRY}`);
-  }
-}
-
-function assertTarballContainsLocalSkillVariants(tarballPath) {
-  const entries = listNpmTarballEntries(tarballPath);
-  for (const required of PACKAGED_LOCAL_SKILL_VARIANT_ENTRIES) {
+  for (const required of PACKAGED_PUBLIC_SKILL_ENTRIES) {
     if (entries.filter((entry) => entry.name === required).length !== 1) {
       fail(`tarball must contain exactly one ${required}`);
-    }
-  }
-  const publicSkillNames = entries
-    .map((entry) => /^package\/skills\/([^/]+)\/SKILL\.md$/u.exec(entry.name)?.[1] ?? null)
-    .filter((name) => name !== null);
-  for (const name of ["first-tree-read", "first-tree-write"]) {
-    if (publicSkillNames.filter((candidate) => candidate === name).length !== 1) {
-      fail(`tarball public Skill inventory must contain exactly one ${name}`);
     }
   }
 }
@@ -453,7 +255,6 @@ function runSmoke() {
   if (!existsSync(join(CLI_ROOT, "dist", "cli", "index.mjs")) || !existsSync(join(CLI_ROOT, "dist", "index.mjs"))) {
     fail("apps/cli/dist is missing — run `pnpm build` first");
   }
-  const contextIntegration = assertSourceContextIntegrationPresent();
 
   const symlinkSnapshot = captureBundledSymlinks();
   const work = mkdtempSync(join(realpathSync(tmpdir()), "first-tree-release-pack-smoke-"));
@@ -465,8 +266,7 @@ function runSmoke() {
     const tarballName = basename(tarball);
 
     const safety = assertNpmTarballRegistrySafe(tarball);
-    assertTarballContainsContextIntegration(tarball);
-    assertTarballContainsLocalSkillVariants(tarball);
+    assertTarballContainsPublicSkills(tarball);
 
     run("npm", ["install", "--prefix", consumerDir, tarball]);
     const binName = "first-tree-dev";
@@ -475,10 +275,6 @@ function runSmoke() {
     const version = run(binPath, ["--version"]);
     const versionText = version.stdout.trim();
     if (!/^\d+\.\d+\.\d+/.test(versionText)) fail(`unexpected --version output: ${versionText}`);
-
-    assertConsumerContextIntegration(consumerDir, contextIntegration);
-    assertConsumerContextLoaderFailsClosed(consumerDir, binPath, contextIntegration, join(work, "first-tree-home"));
-    assertPinnedPortableContextLoader(consumerDir, work, versionText, contextIntegration);
 
     const sdkEntry = join(
       consumerDir,
@@ -539,7 +335,7 @@ function runSmoke() {
     const sha256 = sha256File(tarball);
     const bytes = statSync(tarball).size;
     console.log(
-      `release-pack-smoke: PASS — packed ${tarballName} (${bytes} B, sha256=${sha256}, ${safety.entryCount} entries), consumer CLI ${versionText}, registry-safe paths, exact-release Context loader ${contextIntegration.bundleDigest}, bundled patched Kimi SDK verified, DeepSeek SDK peer closure verified`,
+      `release-pack-smoke: PASS — packed ${tarballName} (${bytes} B, sha256=${sha256}, ${safety.entryCount} entries), consumer CLI ${versionText}, registry-safe paths, bundled patched Kimi SDK verified, DeepSeek SDK peer closure verified`,
     );
   } finally {
     cleanupPackArtifacts(work);
@@ -743,74 +539,15 @@ function selftestPreservePreexistingTarball() {
   }
 }
 
-/**
- * Neuter regression: populate a private Turbo cache from a full CLI build,
- * delete context-integration (as postpack does), then prove a cache-hit build
- * restores the release payload so pack smoke stays complete (not the 817-entry
- * dist-only false green).
- */
-function selftestTurboContextIntegrationCache() {
-  const turboJson = JSON.parse(readFileSync(join(CLI_ROOT, "turbo.json"), "utf8"));
-  const outputs = turboJson?.tasks?.build?.outputs;
-  if (!Array.isArray(outputs) || !outputs.includes("context-integration/**")) {
-    fail('apps/cli/turbo.json build.outputs must include "context-integration/**"');
-  }
-  if (!outputs.includes("dist/**")) {
-    fail('apps/cli/turbo.json build.outputs must include "dist/**"');
-  }
-
-  const cacheDir = mkdtempSync(join(realpathSync(tmpdir()), "first-tree-turbo-ci-cache-"));
-  try {
-    // Force a real build into an isolated cache so outputs include the payload.
-    run("pnpm", ["exec", "turbo", "run", "build", "--filter=first-tree-dev", "--force", "--cache-dir", cacheDir], {
-      cwd: REPO_ROOT,
-    });
-    const seeded = assertSourceContextIntegrationPresent();
-    const seededDigest = seeded.bundleDigest;
-
-    rmSync(CONTEXT_INTEGRATION_ROOT, { recursive: true, force: true });
-    if (existsSync(CONTEXT_INTEGRATION_MANIFEST)) {
-      fail("selftest-turbo-cache: failed to delete context-integration before cache-hit build");
-    }
-
-    const hit = run("pnpm", ["exec", "turbo", "run", "build", "--filter=first-tree-dev", "--cache-dir", cacheDir], {
-      cwd: REPO_ROOT,
-    });
-    const hitLog = `${hit.stdout}\n${hit.stderr}`;
-    if (!/first-tree-dev:build:\s*cache (hit|HIT)/i.test(hitLog) && !/cache hit/i.test(hitLog)) {
-      // Turbo prints "cache hit, replaying logs" — accept either stream.
-      if (!/cache hit/i.test(hitLog)) {
-        fail(`selftest-turbo-cache: expected cache hit for first-tree-dev#build\n${hitLog}`);
-      }
-    }
-
-    const restored = assertSourceContextIntegrationPresent();
-    if (restored.bundleDigest !== seededDigest) {
-      fail(`selftest-turbo-cache: restored bundleDigest ${restored.bundleDigest} !== seeded ${seededDigest}`);
-    }
-
-    // Pack smoke must remain complete after a cache-hit restore (not 817 / dist-only).
-    runSmoke();
-    console.log(
-      `release-pack-smoke: selftest-turbo-context-integration-cache PASS — restored ${seededDigest} via turbo cache hit`,
-    );
-  } finally {
-    rmSync(cacheDir, { recursive: true, force: true });
-  }
-}
-
 function main() {
   snapshotPreexistingTarballs();
   const action = process.argv[2];
   try {
     if (action === "selftest-cleanup") selftestCleanup();
     else if (action === "selftest-preserve-preexisting") selftestPreservePreexistingTarball();
-    else if (action === "selftest-turbo-context-integration-cache") selftestTurboContextIntegrationCache();
     else if (action === undefined) runSmoke();
     else
-      fail(
-        `unknown action '${action}' (expected default smoke, selftest-cleanup, selftest-preserve-preexisting, or selftest-turbo-context-integration-cache)`,
-      );
+      fail(`unknown action '${action}' (expected default smoke, selftest-cleanup, or selftest-preserve-preexisting)`);
   } catch (error) {
     try {
       cleanupPackArtifacts(undefined);

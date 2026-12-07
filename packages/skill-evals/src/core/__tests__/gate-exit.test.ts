@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { gateCommandFailed } from "../gate-exit.js";
 
 describe("gate command exit behavior", () => {
-  it.each(["first-tree-write", "first-tree-welcome"])("keeps default %s gate success when quality is omitted", () => {
+  it.each(["first-tree-qa", "first-tree-welcome"])("keeps default %s gate success when quality is omitted", () => {
     expect(gateCommandFailed({ failed: 0 }, null)).toBe(false);
   });
 

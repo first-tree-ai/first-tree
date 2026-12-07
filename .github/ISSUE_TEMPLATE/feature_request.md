@@ -16,7 +16,7 @@ Describe the change you want to see.
 
 ## Surface Area
 
-- `first-tree tree`
+- Context Tree integration
 - skill topology
 - docs or onboarding
 - packaging or CI

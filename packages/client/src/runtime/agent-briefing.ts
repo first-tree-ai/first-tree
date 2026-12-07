@@ -33,26 +33,6 @@ const TEMPLATE_CANDIDATE_URLS = [
   // copied runtime assets remain at the dist/app root.
   new URL(`../templates/${AGENT_BRIEFING_TEMPLATE_FILENAME}`, import.meta.url),
 ] as const;
-const CONTEXT_TREE_POLICY_CANDIDATE_URLS = [
-  // Source execution: packages/client/src/runtime/agent-briefing.ts
-  new URL("./assets/context-tree-policy.md", import.meta.url),
-  // Root-level client/CLI chunks. This non-discoverable runtime asset is
-  // copied beside the built chunks; it is never installed as a Skill.
-  new URL("./runtime-assets/context-tree-policy.md", import.meta.url),
-  // Shipped CLI and portable entries are nested one level below the copied
-  // runtime asset directories.
-  new URL("../runtime-assets/context-tree-policy.md", import.meta.url),
-] as const;
-const CONTEXT_TREE_WRITE_ROUTING_CANDIDATE_URLS = [
-  // Source execution: packages/client/src/runtime/agent-briefing.ts
-  new URL("./assets/context-tree-write-routing.md", import.meta.url),
-  // Root-level client/CLI chunks.
-  new URL("./runtime-assets/context-tree-write-routing.md", import.meta.url),
-  // Shipped CLI and portable entries are nested one level below the copied
-  // runtime asset directories.
-  new URL("../runtime-assets/context-tree-write-routing.md", import.meta.url),
-] as const;
-
 type CachedTemplate = {
   filename: string;
   source: string;
@@ -75,23 +55,15 @@ type SourceRepositoryRow = Readonly<{
 }>;
 
 type ContextTreeRenderModel = Readonly<{
-  source: "remote" | "local" | "none" | "external";
-  bound: boolean;
-  /** GitHub OWNER/REPO in external mode; null in every other mode. */
+  /** `external`: connected through the `context-tree` CLI; `none`: no tree. */
+  source: "none" | "external";
+  /** GitHub OWNER/REPO when connected; null otherwise. */
   repository: string | null;
-  path: string | null;
-  upstreamUrl: string | null;
-  branch: string;
-  // Null only in external mode, where the `context-tree-*` Skills own tree
-  // verification and hierarchy browsing and no render site is reached.
-  verifyCommand: string | null;
-  hierarchyHelpCommand: string | null;
-  localResolveReadCommand: string | null;
-  localResolveWriteCommand: string | null;
-  cloneCommand: string | null;
-  removeSymlinkCommand: string | null;
-  pullCommand: string | null;
-  addWorktreeCommand: string | null;
+  /**
+   * Branch the Team binding pins, when it pins one. Rendered so a ref-only
+   * change alters the briefing, which admission compares byte-for-byte.
+   */
+  ref: string | null;
 }>;
 
 export type TeamSkillBriefingRow = Readonly<{
@@ -115,14 +87,10 @@ type AgentBriefingRenderModel = Readonly<{
   readWorktreePath: string;
   taskWorktreePath: string;
   contextTree: ContextTreeRenderModel;
-  contextTreePolicy: string;
-  contextTreeWriteRouting: string;
   resourceSkillRows: ReadonlyArray<TeamSkillBriefingRow>;
 }>;
 
 let templateCache: CachedTemplate | null = null;
-let contextTreePolicyCache: string | null = null;
-let contextTreeWriteRoutingCache: string | null = null;
 
 /** Wrap a runtime value in canonical POSIX-safe single quotes. */
 function shellQuote(value: string): string {
@@ -136,13 +104,11 @@ export type BuildAgentBriefingOptions = {
   sourceRepos: ReadonlyArray<PredeclaredSourceRepo>;
   /** Successful current-provider rows from the same reconcile result. */
   teamSkills?: ReadonlyArray<TeamSkillBriefingRow>;
-  contextTreePath: string | null;
-  /** Upstream coordinates used by the agent-managed Context Tree clone. */
-  contextTreeRepoUrl?: string | null;
-  contextTreeBranch?: string | null;
   contextSourceKind?: ContextSourceKind;
-  /** GitHub OWNER/REPO driving external Context Tree mode, when it is on. */
+  /** GitHub OWNER/REPO the workspace is connected to through the `context-tree` CLI. */
   contextTreeRepository?: string | null;
+  /** Branch the Team binding pins; null when config or the default branch decides. */
+  contextTreeRef?: string | null;
 };
 
 /** Build the unified agent-level briefing materialized as `AGENTS.md`. */
@@ -195,15 +161,10 @@ function buildAgentBriefingRenderModel(opts: BuildAgentBriefingOptions): AgentBr
     readWorktreePath: shellQuote(`${opts.workspacePath}/worktrees/<name>-read`),
     taskWorktreePath: shellQuote(`${opts.workspacePath}/worktrees/<task-name>`),
     contextTree: buildContextTreeRenderModel(
-      bin,
-      opts.contextTreePath,
-      opts.contextTreeRepoUrl ?? null,
-      opts.contextTreeBranch ?? null,
       opts.contextSourceKind,
       opts.contextTreeRepository ?? null,
+      opts.contextTreeRef ?? null,
     ),
-    contextTreePolicy: readCanonicalContextTreePolicy(),
-    contextTreeWriteRouting: readCanonicalContextTreeWriteRouting(),
     resourceSkillRows: (opts.teamSkills ?? []).map((skill) => ({
       name: skill.name,
       description: skill.description,
@@ -221,98 +182,12 @@ function buildNamedPromptRows(promptSections: ReadonlyArray<PromptSection>, fall
 }
 
 function buildContextTreeRenderModel(
-  bin: string,
-  path: string | null,
-  upstreamUrl: string | null,
-  configuredBranch: string | null,
-  sourceKind?: ContextSourceKind,
-  repository?: string | null,
+  sourceKind: ContextSourceKind | undefined,
+  repository: string | null,
+  ref: string | null,
 ): ContextTreeRenderModel {
-  const branch = configuredBranch ?? "main";
-  const source = sourceKind ?? (path && upstreamUrl ? "remote" : path ? "remote" : "none");
-
-  // External mode must be decided before the `path === null` short-circuit
-  // below: it deliberately has no First Tree tree path, so it would otherwise
-  // render as an unbound tree and re-introduce the `first-tree-*` prose.
-  if (source === "external") {
-    return {
-      source: "external",
-      bound: repository !== undefined && repository !== null,
-      repository: repository ?? null,
-      path: null,
-      upstreamUrl: null,
-      branch,
-      // Every command field is null here: the external `context-tree-*` Skills
-      // carry their own operating instructions, and each render site for these
-      // fields lives in a `remote` / `local` branch that external mode skips.
-      verifyCommand: null,
-      hierarchyHelpCommand: null,
-      localResolveReadCommand: null,
-      localResolveWriteCommand: null,
-      cloneCommand: null,
-      removeSymlinkCommand: null,
-      pullCommand: null,
-      addWorktreeCommand: null,
-    };
-  }
-
-  if (source === "none" || path === null) {
-    return {
-      source: "none",
-      bound: false,
-      repository: null,
-      path: null,
-      upstreamUrl: null,
-      branch,
-      verifyCommand: `${bin} tree verify`,
-      hierarchyHelpCommand: `${bin} tree tree --help`,
-      localResolveReadCommand: null,
-      localResolveWriteCommand: null,
-      cloneCommand: null,
-      removeSymlinkCommand: null,
-      pullCommand: null,
-      addWorktreeCommand: null,
-    };
-  }
-
-  const quotedPath = shellQuote(path);
-  if (source === "local") {
-    return {
-      source: "local",
-      bound: true,
-      repository: null,
-      path,
-      upstreamUrl: null,
-      branch,
-      verifyCommand: `${bin} tree verify --tree-path ${quotedPath}`,
-      hierarchyHelpCommand: `${bin} tree tree --tree-path ${quotedPath} --help`,
-      localResolveReadCommand: `${bin} tree local resolve --ensure --intent read`,
-      localResolveWriteCommand: `${bin} tree local resolve --ensure --intent write`,
-      cloneCommand: null,
-      removeSymlinkCommand: null,
-      pullCommand: null,
-      addWorktreeCommand: null,
-    };
-  }
-
-  return {
-    source: "remote",
-    bound: true,
-    repository: null,
-    path,
-    upstreamUrl,
-    branch,
-    verifyCommand: `${bin} tree verify`,
-    hierarchyHelpCommand: `${bin} tree tree --help`,
-    localResolveReadCommand: null,
-    localResolveWriteCommand: null,
-    cloneCommand: upstreamUrl
-      ? `git clone --branch ${shellQuote(branch)} --single-branch ${shellQuote(upstreamUrl)} ${quotedPath}`
-      : `git clone --branch <branch> --single-branch <tree-repo-url> ${quotedPath}`,
-    removeSymlinkCommand: `rm ${quotedPath}`,
-    pullCommand: `git -C ${quotedPath} pull --ff-only`,
-    addWorktreeCommand: `git -C ${quotedPath} worktree add …`,
-  };
+  if (sourceKind === "external" && repository !== null) return { source: "external", repository, ref };
+  return { source: "none", repository: null, ref: null };
 }
 
 function renderAgentBriefingTemplate(model: AgentBriefingRenderModel): string {
@@ -340,43 +215,5 @@ export function resolveAgentBriefingTemplatePath(): string {
   );
 }
 
-export function resolveCanonicalContextTreePolicyPath(): string {
-  for (const url of CONTEXT_TREE_POLICY_CANDIDATE_URLS) {
-    const filename = fileURLToPath(url);
-    if (existsSync(filename)) return filename;
-  }
-  throw new Error("Canonical Context Tree policy is missing from the First Tree skill bundle.");
-}
-
-export function readCanonicalContextTreePolicy(): string {
-  if (contextTreePolicyCache !== null) return contextTreePolicyCache;
-  contextTreePolicyCache = readFileSync(resolveCanonicalContextTreePolicyPath(), "utf8");
-  return contextTreePolicyCache;
-}
-
-export function resolveCanonicalContextTreeWriteRoutingPath(): string {
-  for (const url of CONTEXT_TREE_WRITE_ROUTING_CANDIDATE_URLS) {
-    const filename = fileURLToPath(url);
-    if (existsSync(filename)) return filename;
-  }
-  throw new Error("Canonical Context Tree write routing contract is missing from the client runtime assets.");
-}
-
-/** Read the provider-neutral source-artifact to Tree-write routing contract. */
-export function readCanonicalContextTreeWriteRouting(): string {
-  if (contextTreeWriteRoutingCache !== null) return contextTreeWriteRoutingCache;
-  contextTreeWriteRoutingCache = readFileSync(resolveCanonicalContextTreeWriteRoutingPath(), "utf8").trim();
-  return contextTreeWriteRoutingCache;
-}
-
 /** Names of the First Tree skills listed by both routing tables. */
-export const FIRST_TREE_FAMILY_SKILL_NAMES = [
-  "first-tree-welcome",
-  "first-tree-write",
-  "first-tree-read",
-  "first-tree-seed",
-  "first-tree-file-bug",
-  "context-tree-review",
-  "context-tree-audit",
-  "first-tree-qa",
-] as const;
+export const FIRST_TREE_FAMILY_SKILL_NAMES = ["first-tree-welcome", "first-tree-file-bug", "first-tree-qa"] as const;

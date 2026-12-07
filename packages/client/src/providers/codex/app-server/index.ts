@@ -203,7 +203,7 @@ export const createCodexAppServerHandler: HandlerFactory = (config: HandlerConfi
   const gitAttribution = remoteGitAttributionFromSource(contextSource);
   const contextTreePath = gitAttribution.contextTreePath;
   const contextTreeRepoUrl = gitAttribution.contextTreeRepoUrl;
-  const contextTreeBranch = contextTree.kind === "remote" ? contextTree.branch : null;
+  const contextTreeBranch: string | null = null;
   const clientFactory = readClientFactory(config.codexAppServerClientFactory) ?? defaultClientFactory;
   const resolveRuntimeBinary =
     readRuntimeBinaryResolver(config.codexRuntimeBinaryResolver) ?? resolveCodexRuntimeBinary;

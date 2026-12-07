@@ -14,7 +14,6 @@ import { registerAgentCommands } from "../commands/agent/index.js";
 import { registerChatCommands } from "../commands/chat/index.js";
 import { registerComputerCommands } from "../commands/computer/index.js";
 import { registerConfigCommands } from "../commands/config/index.js";
-import { registerContextCommands } from "../commands/context/index.js";
 import { registerCronCommands } from "../commands/cron/index.js";
 import { registerDaemonCommands } from "../commands/daemon/index.js";
 import { registerDocCommands } from "../commands/doc/index.js";
@@ -25,8 +24,8 @@ import { registerGitlabCommands } from "../commands/gitlab/index.js";
 import { registerLoginCommand } from "../commands/login.js";
 import { registerLogoutCommand } from "../commands/logout.js";
 import { registerOrgCommands } from "../commands/org/index.js";
+import { registerRetiredContextTreeCommands } from "../commands/retired-context-tree.js";
 import { registerStatusCommand } from "../commands/status.js";
-import { registerTreeCommands } from "../commands/tree/index.js";
 import { registerUpgradeCommand } from "../commands/upgrade.js";
 import { channelConfig } from "../core/channel.js";
 import { setJsonMode } from "../core/output.js";
@@ -86,8 +85,6 @@ registerGitlabCommands(program);
 registerOrgCommands(program);
 registerDaemonCommands(program);
 registerConfigCommands(program);
-registerContextCommands(program);
-
-registerTreeCommands(program);
+registerRetiredContextTreeCommands(program);
 
 program.parse();

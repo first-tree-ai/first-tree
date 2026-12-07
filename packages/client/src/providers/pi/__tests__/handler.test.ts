@@ -7,7 +7,6 @@ import type { AgentRuntimeConfig, SessionEvent } from "@first-tree/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockCtxPlumbing } from "../../../__tests__/test-helpers.js";
 import type { AgentConfigCache } from "../../../runtime/agent-config-cache.js";
-import { clearGitRepoIdentityCacheForTests } from "../../../runtime/git-repo-identity.js";
 import type { DeliveryToken, SessionContext, SessionMessage } from "../../../runtime/handler.js";
 import { noopDeliveryToken } from "../../../runtime/handler.js";
 import type { ProviderProcessSpec, ProviderProcessSupervisor } from "../../../runtime/provider-process-supervisor.js";
@@ -229,7 +228,7 @@ rl.on("line", (line) => {
       write({ type: "agent_settled" });
       return;
     }
-    if (mode === "tools" || mode === "tools_write") {
+    if (mode === "tools") {
       write({
         type: "tool_execution_start",
         toolCallId: "t1",
@@ -244,79 +243,6 @@ rl.on("line", (line) => {
         args: { path: "README.md" },
       });
       write({ type: "tool_execution_end", toolCallId: "t2", isError: false, result: "ok" });
-      if (mode === "tools_write") {
-        const treePath = process.env.FT_PI_TREE_PATH ?? "";
-        const pathJoin = require("node:path").join;
-        const fs = require("node:fs");
-        // Let the parent drain each tool_execution_end (and capture its git
-        // baseline) before the next mutation lands on disk.
-        const yieldToParent = () => {
-          try {
-            require("node:child_process").execFileSync("sleep", ["0.05"]);
-          } catch {}
-        };
-        // Read a tree-local path so handler pending refs carry repoHeadCommit.
-        if (treePath) {
-          write({
-            type: "tool_execution_start",
-            toolCallId: "t2b",
-            toolName: "read",
-            args: { path: pathJoin(treePath, "NODE.md") },
-          });
-          write({ type: "tool_execution_end", toolCallId: "t2b", isError: false, result: "root" });
-          yieldToParent();
-        }
-        const writeTarget = treePath ? pathJoin(treePath, "NODE.md") : "NODE.md";
-        write({
-          type: "tool_execution_start",
-          toolCallId: "t3",
-          toolName: "write",
-          args: { path: writeTarget },
-        });
-        if (treePath) {
-          try {
-            // Dirty both the write target and a sidecar. Same-path git deltas
-            // are deduped against file_change refs; the sidecar proves emission.
-            fs.writeFileSync(writeTarget, "updated-by-pi-write\\n");
-            fs.mkdirSync(pathJoin(treePath, "domains"), { recursive: true });
-            fs.writeFileSync(pathJoin(treePath, "domains", "write-sidecar.md"), "sidecar\\n");
-          } catch {}
-        }
-        write({ type: "tool_execution_end", toolCallId: "t3", isError: false, result: "ok" });
-        yieldToParent();
-        const editTarget = treePath ? pathJoin(treePath, "README.md") : "README.md";
-        write({
-          type: "tool_execution_start",
-          toolCallId: "t3b",
-          toolName: "edit",
-          args: { path: editTarget },
-        });
-        if (treePath) {
-          try {
-            fs.writeFileSync(editTarget, "edited\\n");
-            fs.writeFileSync(pathJoin(treePath, "domains", "edit-sidecar.md"), "edit-side\\n");
-          } catch {}
-        }
-        write({ type: "tool_execution_end", toolCallId: "t3b", isError: false, result: "ok" });
-        yieldToParent();
-        write({
-          type: "tool_execution_start",
-          toolCallId: "t4",
-          toolName: "bash",
-          args: {
-            // Keep command non-path-extractable so git_status_delta is not
-            // deduped against shell-arg file refs.
-            command: "true",
-            cwd: treePath || process.cwd(),
-          },
-        });
-        if (treePath) {
-          try {
-            fs.writeFileSync(pathJoin(treePath, "domains", "shell.md"), "shell-delta\\n");
-          } catch {}
-        }
-        write({ type: "tool_execution_end", toolCallId: "t4", isError: false, result: "ok" });
-      }
       write({
         type: "message_update",
         message: { role: "assistant", content: [] },
@@ -494,15 +420,7 @@ function makeContext(
       sendMessage,
       getAgentContextTreeConfig:
         getAgentContextTreeConfig ??
-        (async () =>
-          process.env.FT_PI_TREE_PATH
-            ? {
-                bindingState: "bound",
-                repo: "https://github.com/acme/first-tree-context.git",
-                branch: "main",
-                provider: "github" as const,
-              }
-            : { bindingState: "invalid", repo: null, branch: null, provider: null }),
+        (async () => ({ bindingState: "invalid", repo: null, branch: null, provider: null })),
     } as unknown as SessionContext["sdk"],
     chatId: "chat-pi",
     log: (line) => void logs.push(line),
@@ -546,7 +464,6 @@ function createSyntheticSupervisor(
           FT_PI_STATE_SESSION_ID: process.env.FT_PI_STATE_SESSION_ID ?? "",
           FT_PI_STATE_MALFORMED: process.env.FT_PI_STATE_MALFORMED ?? "",
           FT_PI_SKILL_MARKER_DIR: options?.skillMarkerDir ?? "",
-          FT_PI_TREE_PATH: process.env.FT_PI_TREE_PATH ?? "",
         },
         detached: false,
       });
@@ -621,7 +538,6 @@ beforeEach(() => {
   delete process.env.FT_PI_STATE_THINKING;
   delete process.env.FT_PI_STATE_SESSION_ID;
   delete process.env.FT_PI_STATE_MALFORMED;
-  delete process.env.FT_PI_TREE_PATH;
   vi.restoreAllMocks();
 });
 
@@ -632,7 +548,6 @@ afterEach(() => {
   delete process.env.FT_PI_STATE_THINKING;
   delete process.env.FT_PI_STATE_SESSION_ID;
   delete process.env.FT_PI_STATE_MALFORMED;
-  delete process.env.FT_PI_TREE_PATH;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -2232,66 +2147,6 @@ describe("Pi handler", () => {
     expect(token2.retried).toEqual([]);
     expect(token2.completed).toEqual([expect.objectContaining({ status: "success" })]);
     expect(events.some((event) => event.kind === "error" && event.payload?.source === "runtime")).toBe(false);
-    await handler.shutdown();
-  });
-
-  it("attaches Context Tree HEAD on read tools and git-status deltas on write", async () => {
-    const { execFileSync } = await import("node:child_process");
-    clearGitRepoIdentityCacheForTests();
-    const tree = join(workspaceRoot, "context-tree");
-    mkdirSync(join(tree, "domains"), { recursive: true });
-    execFileSync("git", ["init"], { cwd: tree });
-    execFileSync("git", ["config", "user.email", "agent@example.com"], { cwd: tree });
-    execFileSync("git", ["config", "user.name", "Agent"], { cwd: tree });
-    execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/first-tree-context.git"], {
-      cwd: tree,
-    });
-    writeFileSync(join(tree, "NODE.md"), "root\n");
-    writeFileSync(join(tree, "README.md"), "readme\n");
-    mkdirSync(join(tree, "src"), { recursive: true });
-    writeFileSync(join(tree, "src", "x.ts"), "export {}\n");
-    execFileSync("git", ["add", "."], { cwd: tree });
-    execFileSync("git", ["commit", "-m", "initial"], { cwd: tree });
-    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: tree, encoding: "utf8" }).trim();
-    process.env.FT_PI_TEST_MODE = "tools_write";
-    process.env.FT_PI_TREE_PATH = tree;
-
-    const specs: ProviderProcessSpec[] = [];
-    const handler = createPiHandler({
-      workspaceRoot,
-      agentName: "pi-test-agent",
-      runtimeProvider: "pi",
-      agentConfigCache: cache(runtimeConfig()),
-      piBinaryResolver: () => ({ ok: true, binary: "/host/pi" }),
-      providerProcessSupervisor: createSyntheticSupervisor(specs),
-      contextTreePath: tree,
-      contextTreeRepoUrl: "https://github.com/acme/first-tree-context.git",
-      contextTreeBranch: "main",
-    });
-    const events: SessionEvent[] = [];
-    await handler.start(message("m1", "work"), makeContext(events), makeToken());
-    const toolEvents = events.filter((event) => event.kind === "tool_call");
-    const readTreePending = toolEvents.find(
-      (event) =>
-        event.payload?.name === "read" &&
-        event.payload?.status === "pending" &&
-        event.payload?.toolFileRefs?.some((ref) => ref.repoRelativePath === "NODE.md"),
-    );
-    expect(readTreePending?.payload?.toolFileRefs).toEqual([
-      expect.objectContaining({
-        repoHeadCommit: head,
-        repoRelativePath: "NODE.md",
-        origin: "tool_arg",
-      }),
-    ]);
-
-    const writeOk = toolEvents.find((event) => event.payload?.name === "write" && event.payload?.status === "ok");
-    expect(writeOk).toBeDefined();
-    expect(writeOk?.payload?.toolFileRefs?.some((ref) => ref.origin === "git_status_delta")).toBe(true);
-    const editOk = toolEvents.find((event) => event.payload?.name === "edit" && event.payload?.status === "ok");
-    expect(editOk?.payload?.toolFileRefs?.some((ref) => ref.origin === "git_status_delta")).toBe(true);
-    const bashOk = toolEvents.find((event) => event.payload?.name === "bash" && event.payload?.status === "ok");
-    expect(bashOk?.payload?.toolFileRefs?.some((ref) => ref.origin === "git_status_delta")).toBe(true);
     await handler.shutdown();
   });
 });

@@ -2,8 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { assertCommandOk, runCommand, writeText } from "../../core/commands.js";
-import { appendEvent, previewText } from "../../core/events.js";
-import { runFixtureVerify } from "../../core/fixture-verify.js";
+import { appendEvent } from "../../core/events.js";
 import type { EvalReporter } from "../../core/reporter.js";
 import { installRepoSkill, parseSkillDescription } from "../../core/skills/install.js";
 import type { RunPaths } from "../../core/types.js";
@@ -358,15 +357,12 @@ export function validateFixture(
   paths: RunPaths,
   contextTreePath: string | null,
   evalCase: FirstTreeWelcomeEvalCase,
-  caseId: string,
-  verbose: boolean,
   reporter: EvalReporter,
 ): FixtureValidation {
   const errors: string[] = [];
   if (contextTreePath === null) {
     reporter.fixtureValidationSkipped();
     return {
-      contextTreeVerifyResult: null,
       errors,
       ok: true,
       requiredFilesOk: true,
@@ -403,15 +399,7 @@ export function validateFixture(
     errors.push(`missing required file: ${missing}`);
   }
 
-  const verifyResult = runFixtureVerify({ caseId, contextTreePath, paths, reporter, verbose });
-  if (verifyResult.exitCode !== 0) {
-    errors.push(
-      `tree verify failed with exit ${verifyResult.exitCode}: ${previewText(verifyResult.stderr || verifyResult.stdout)}`,
-    );
-  }
-
   return {
-    contextTreeVerifyResult: verifyResult,
     errors,
     ok: errors.length === 0,
     requiredFilesOk: missingFiles.length === 0,

@@ -199,7 +199,6 @@ describe("AgentSlot/SessionRuntime shutdown settlement authority", () => {
           inFlight,
         }),
       handlerConfig: { workspaceRoot, runtimeProvider: "pi" },
-      resolveContextTreeBinding: async () => null,
       agentIdentity: {
         agentId: "agent-1",
         inboxId: "inbox-agent-1",
@@ -333,7 +332,6 @@ describe("AgentSlot/SessionRuntime shutdown settlement authority", () => {
           inFlight,
         }),
       handlerConfig: { workspaceRoot, runtimeProvider: "pi" },
-      resolveContextTreeBinding: async () => null,
       agentIdentity: {
         agentId: "agent-1",
         inboxId: "inbox-agent-1",

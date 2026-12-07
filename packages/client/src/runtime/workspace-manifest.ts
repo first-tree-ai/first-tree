@@ -1,3 +1,10 @@
+// NOTE: First Tree now uses the `@first-tree-ai/context-tree` CLI, which keeps
+// its own per-project `.context-tree.json`. Publication no longer writes this
+// manifest and removes one an earlier release left (see
+// `removeStaleWorkspaceManifest`). The writer and the remote-latch reader below
+// describe the retired built-in layout and are kept only until a follow-up
+// cleanup removes them with their callers' dead branches.
+//
 // Make a cloud agent home a valid W1 workspace so the shipped First Tree
 // skills find the binding they expect.
 //
@@ -18,7 +25,7 @@
 // pool — that link is tolerated (reads through it keep working) until the agent
 // replaces it with a real clone per its briefing; the runtime never deletes it.
 
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   contextTreeBranchSchema,
@@ -276,4 +283,30 @@ function isImmediateSubdirName(name: string): boolean {
     name !== ".." &&
     !name.startsWith(".")
   );
+}
+
+/**
+ * Remove the `.first-tree/workspace.json` manifest an earlier release wrote for
+ * its built-in Context Tree. The `context-tree` CLI keeps its own per-project
+ * `.context-tree.json`, so a workspace without a First Tree-managed tree must
+ * not carry one; admission requires it to be absent. A symlink or other
+ * non-regular file is left alone and fails admission closed.
+ */
+export function removeStaleWorkspaceManifest(workspace: string, log?: (msg: string) => void): void {
+  const stateDir = join(workspace, WORKSPACE_STATE_DIRNAME);
+  try {
+    requireTrustedDirectory(stateDir, "Workspace manifest directory");
+  } catch {
+    return;
+  }
+  const path = join(stateDir, WORKSPACE_MANIFEST_FILENAME);
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(path);
+  } catch {
+    return;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) return;
+  rmSync(path, { force: true });
+  log?.("workspace manifest: removed the built-in Context Tree manifest left by an earlier release");
 }

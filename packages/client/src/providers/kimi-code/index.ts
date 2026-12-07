@@ -255,7 +255,7 @@ export const createKimiCodeHandler: HandlerFactory = (config) => {
   const gitAttribution = remoteGitAttributionFromSource(contextSource);
   const contextTreePath = gitAttribution.contextTreePath;
   const contextTreeRepoUrl = gitAttribution.contextTreeRepoUrl;
-  const contextTreeBranch = contextTree.kind === "remote" ? contextTree.branch : null;
+  const contextTreeBranch: string | null = null;
   const harnessFactory = (config.kimiHarnessFactory as KimiHarnessFactory | undefined) ?? createKimiHarness;
   const kaosFactory = (config.kimiKaosFactory as KimiKaosFactory | undefined) ?? (() => LocalKaos.create());
   const maxRetries = maxProviderTurnRetryAttempts();

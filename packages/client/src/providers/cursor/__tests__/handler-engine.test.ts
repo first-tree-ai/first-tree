@@ -138,7 +138,6 @@ let workspaceRoot: string;
 
 function makeContext(opts: {
   events: SessionEvent[];
-  contextTreeRepoUrl?: string;
   getAgentContextTreeConfig?: () => Promise<
     | { bindingState: "bound"; repo: string; branch: string; provider: "github" }
     | { bindingState: "invalid"; repo: null; branch: null; provider: null }
@@ -165,10 +164,7 @@ function makeContext(opts: {
       sendMessage,
       getAgentContextTreeConfig:
         opts.getAgentContextTreeConfig ??
-        (async () =>
-          opts.contextTreeRepoUrl
-            ? { bindingState: "bound", repo: opts.contextTreeRepoUrl, branch: "main", provider: "github" as const }
-            : { bindingState: "invalid", repo: null, branch: null, provider: null }),
+        (async () => ({ bindingState: "invalid", repo: null, branch: null, provider: null })),
     } as unknown as SessionContext["sdk"],
     chatId: "chat-cursor",
     log: () => {},
@@ -397,9 +393,8 @@ describe("cursor handler — per-turn CLI transport", () => {
     expect(events.some((e) => e.kind === "assistant_text")).toBe(false);
   });
 
-  it("shell tool completion emits a tool_call event with repo-qualified tree refs", async () => {
+  it("shell tool completion emits a tool_call event without Context Tree refs", async () => {
     const events: SessionEvent[] = [];
-    const contextTreePath = join(workspaceRoot, "context-tree");
     const shellLines = [
       line({
         type: "tool_call",
@@ -422,31 +417,17 @@ describe("cursor handler — per-turn CLI transport", () => {
       }),
     ];
     const { spawnFn } = makeFakeSpawn([successScript({ sessionId: "s-io", text: "read it", extraLines: shellLines })]);
-    const handler = makeHandler(spawnFn, {
-      contextTreePath,
-      contextTreeRepoUrl: "https://github.com/acme/tree.git",
-      contextTreeBranch: "main",
-    });
+    const handler = makeHandler(spawnFn);
 
-    await handler.start(
-      makeMessage("m1", "read the node"),
-      makeContext({ events, contextTreeRepoUrl: "https://github.com/acme/tree.git" }),
-      makeToken(),
-    );
+    await handler.start(makeMessage("m1", "read the node"), makeContext({ events }), makeToken());
 
     const completed = events.find(
       (e) => e.kind === "tool_call" && e.payload.status === "ok" && e.payload.name === "shell",
     );
     expect(completed).toBeDefined();
     if (completed?.kind !== "tool_call") throw new Error("unreachable");
-    expect(completed.payload.toolFileRefs).toBeDefined();
-    expect(completed.payload.toolFileRefs).toMatchObject([
-      {
-        repoUrl: "https://github.com/acme/tree.git",
-        repoBranch: "main",
-        repoRelativePath: "NODE.md",
-      },
-    ]);
+    // First Tree manages no tree checkout, so a shell read has nothing to attribute.
+    expect(completed.payload.toolFileRefs).toBeUndefined();
   });
 
   it("edit tool completion derives a file_change ref from the native path", async () => {
@@ -467,29 +448,17 @@ describe("cursor handler — per-turn CLI transport", () => {
       }),
     ];
     const { spawnFn } = makeFakeSpawn([successScript({ sessionId: "s-io2", text: "edited", extraLines: editLines })]);
-    const handler = makeHandler(spawnFn, {
-      contextTreePath,
-      contextTreeRepoUrl: "https://github.com/acme/tree.git",
-      contextTreeBranch: "main",
-    });
+    const handler = makeHandler(spawnFn);
 
-    await handler.start(
-      makeMessage("m1", "edit the node"),
-      makeContext({ events, contextTreeRepoUrl: "https://github.com/acme/tree.git" }),
-      makeToken(),
-    );
+    await handler.start(makeMessage("m1", "edit the node"), makeContext({ events }), makeToken());
 
     const completed = events.find(
       (e) => e.kind === "tool_call" && e.payload.name === "edit" && e.payload.status === "ok",
     );
     if (completed?.kind !== "tool_call") throw new Error("expected an ok edit tool_call event");
-    expect(completed.payload.toolFileRefs).toMatchObject([
-      {
-        origin: "file_change",
-        repoUrl: "https://github.com/acme/tree.git",
-        repoRelativePath: "system/NODE.md",
-      },
-    ]);
+    const [ref] = completed.payload.toolFileRefs ?? [];
+    expect(ref).toMatchObject({ origin: "file_change", localPath: join(contextTreePath, "system", "NODE.md") });
+    expect(ref).not.toHaveProperty("repoUrl");
   });
 
   it("inject while a turn is active queues and drains as an ordered batch afterwards", async () => {
@@ -616,7 +585,7 @@ describe("cursor handler — per-turn CLI transport", () => {
     expect(failSessionForRecovery).toHaveBeenCalledWith("cursor_context_source_changed", "s-retry");
   });
 
-  it("retries the first active injected turn without spawning after its captured remote source flips", async () => {
+  it("retries the first active injected turn without spawning after its captured external source flips", async () => {
     const events: SessionEvent[] = [];
     const failSessionForRecovery = vi.fn();
     const repoA = "https://github.com/acme/tree-a.git";
@@ -624,10 +593,9 @@ describe("cursor handler — per-turn CLI transport", () => {
     let authoritativeRepo = repoA;
     const { spawnFn, calls } = makeFakeSpawn([successScript({ sessionId: "s-source-a", text: "ready" })]);
     const handler = makeHandler(spawnFn, {
-      contextSourceKind: "remote",
-      contextTreePath: join(workspaceRoot, "context-tree"),
-      contextTreeRepoUrl: repoA,
-      contextTreeBranch: "main",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree-a",
+      contextTreeRef: "main",
     });
     const ctx = makeContext({
       events,
@@ -691,10 +659,9 @@ describe("cursor handler — per-turn CLI transport", () => {
         refresh: async () => ({ payload }),
         get: () => ({ payload }),
       },
-      contextSourceKind: "remote",
-      contextTreePath: join(workspaceRoot, "context-tree"),
-      contextTreeRepoUrl: repoA,
-      contextTreeBranch: "main",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree-a",
+      contextTreeRef: "main",
       cursorMcpEnableFn: async () => {
         markSetupStarted();
         await setupMayFinish;
@@ -768,7 +735,7 @@ describe("cursor handler — per-turn CLI transport", () => {
     expect(token.completed).toMatchObject([{ status: "success" }]);
   });
 
-  it("shell refs resolve relative paths against Cursor's reported workingDirectory, not the agent home", async () => {
+  it("reports Cursor's workingDirectory as the shell tool cwd, not the agent home", async () => {
     const events: SessionEvent[] = [];
     const contextTreePath = join(workspaceRoot, "context-tree");
     const shellLines = [
@@ -789,25 +756,15 @@ describe("cursor handler — per-turn CLI transport", () => {
       }),
     ];
     const { spawnFn } = makeFakeSpawn([successScript({ sessionId: "s-wd", text: "done", extraLines: shellLines })]);
-    const handler = makeHandler(spawnFn, {
-      contextTreePath,
-      contextTreeRepoUrl: "https://github.com/acme/tree.git",
-      contextTreeBranch: "main",
-    });
+    const handler = makeHandler(spawnFn);
 
-    await handler.start(
-      makeMessage("m1", "read the node"),
-      makeContext({ events, contextTreeRepoUrl: "https://github.com/acme/tree.git" }),
-      makeToken(),
-    );
+    await handler.start(makeMessage("m1", "read the node"), makeContext({ events }), makeToken());
 
     const completed = events.find(
       (e) => e.kind === "tool_call" && e.payload.name === "shell" && e.payload.status === "ok",
     );
     if (completed?.kind !== "tool_call") throw new Error("expected an ok shell tool_call event");
-    expect(completed.payload.toolFileRefs).toMatchObject([
-      { repoUrl: "https://github.com/acme/tree.git", repoRelativePath: "NODE.md" },
-    ]);
+    expect(completed.payload.toolFileRefs).toBeUndefined();
     // The working-turn UI must see the cwd the provider actually used.
     expect(completed.payload.args).toMatchObject({ cwd: contextTreePath });
   });

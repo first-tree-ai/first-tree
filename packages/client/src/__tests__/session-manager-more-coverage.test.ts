@@ -13,7 +13,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { FirstTreeHubSDK } from "../cloud/sdk.js";
 import type { AgentConfigCache } from "../runtime/agent-config-cache.js";
 import { findAttachmentFile } from "../runtime/attachment-store.js";
-import type { ContextTreeBinding } from "../runtime/bootstrap.js";
 import type {
   AgentHandler,
   DeliveryToken,
@@ -82,7 +81,6 @@ function createSessionRuntime(opts: {
   handler?: AgentHandler;
   handlerConfig?: HandlerConfig;
   handlerFactory?: HandlerFactory;
-  resolveContextTreeBinding?: () => Promise<ContextTreeBinding | null>;
   ackEntry?: (entryId: number) => Promise<void>;
   recoverChat?: (chatId: string) => Promise<void>;
   agentConfigCache?: AgentConfigCache;
@@ -104,7 +102,6 @@ function createSessionRuntime(opts: {
     subprocessProbe: opts.subprocessProbe,
     handlerFactory: opts.handlerFactory ?? (() => handler),
     handlerConfig: opts.handlerConfig ?? { workspaceRoot: "/tmp/test", runtimeProvider: "codex" },
-    resolveContextTreeBinding: opts.resolveContextTreeBinding ?? (async () => null),
     agentIdentity: {
       agentId: "agent-1",
       inboxId: "inbox-agent-1",

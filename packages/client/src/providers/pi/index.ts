@@ -465,7 +465,7 @@ export const createPiHandler: HandlerFactory = (config) => {
   const gitAttribution = remoteGitAttributionFromSource(contextSource);
   const contextTreePath = gitAttribution.contextTreePath;
   const contextTreeRepoUrl = gitAttribution.contextTreeRepoUrl;
-  const contextTreeBranch = contextTree.kind === "remote" ? contextTree.branch : null;
+  const contextTreeBranch: string | null = null;
   const platform = (config.piPlatform as NodeJS.Platform | undefined) ?? process.platform;
   const resolveBinary =
     (config.piBinaryResolver as typeof resolvePiRuntimeBinary | undefined) ?? resolvePiRuntimeBinary;

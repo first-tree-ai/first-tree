@@ -13,11 +13,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { FirstTreeHubSDK } from "../cloud/sdk.js";
-import { type ContextSourceKind, resolveAgentContextSource } from "./context-source.js";
+import type { ContextSourceKind } from "./context-source.js";
 import type { AgentIdentity } from "./handler.js";
 import { requireTrustedDirectory } from "./trusted-workspace-paths.js";
-import { atomicWriteText, workspaceHasRemoteLatch } from "./workspace-manifest.js";
+import { atomicWriteText } from "./workspace-manifest.js";
 
 /**
  * Resolved Context Tree binding the runtime threads through every layer:
@@ -37,21 +36,6 @@ export type ContextTreeBinding = {
   repoUrl: string;
   branch: string;
 };
-
-/**
- * Resolve a remote Context Tree binding for the authenticated runtime agent.
- * Local and unknown sources return `null` — callers that need the discriminant
- * should use {@link resolveAgentContextSource}.
- */
-export async function resolveAgentContextTreeBinding(
-  sdk: FirstTreeHubSDK,
-  workspaceRoot: string,
-  log: (msg: string) => void,
-): Promise<ContextTreeBinding | null> {
-  const source = await resolveAgentContextSource(sdk, workspaceRoot, log);
-  if (source.kind !== "remote") return null;
-  return { path: source.path, repoUrl: source.repoUrl, branch: source.branch };
-}
 
 /**
  * Marker directory written into every workspace so the Codex CLI's
@@ -313,9 +297,6 @@ export function bootstrapWorkspace(options: BootstrapOptions): void {
   }
   const agentDir = migrateLegacyRuntimeLayout(workspacePath);
   const resolvedKind = contextSourceKind ?? "none";
-  if (resolvedKind === "local" && workspaceHasRemoteLatch(workspacePath)) {
-    return;
-  }
 
   // 1. Write identity.json — agent-level stable fields only. chatId /
   //    chatContext used to live here but are now injected per turn so a

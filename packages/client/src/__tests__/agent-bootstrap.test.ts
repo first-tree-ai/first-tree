@@ -10,10 +10,7 @@ const bootstrapMocks = vi.hoisted(() => ({
 }));
 const migrationMocks = vi.hoisted(() => ({ applyPendingMigrations: vi.fn() }));
 const manifestMocks = vi.hoisted(() => ({
-  CONTEXT_TREE_DIRNAME: "context-tree",
-  LOCAL_CONTEXT_DIRNAME: "local-context",
   ensureWorkspaceManifest: vi.fn(),
-  workspaceHasRemoteLatch: vi.fn(() => false),
 }));
 
 vi.mock("../runtime/bootstrap.js", () => ({
@@ -91,8 +88,8 @@ describe("ensureAgentBootstrap", () => {
       workspace,
       sessionCtx,
       agentName: "slot-agent",
-      contextTreePath: "/tree",
-      contextSourceKind: "remote",
+      contextTreePath: null,
+      contextSourceKind: "external",
       briefing: "briefing\n",
       currentSourceRepoNames: new Set(["source-repos/first-tree"]),
     });
@@ -101,17 +98,13 @@ describe("ensureAgentBootstrap", () => {
       workspacePath: workspace,
       identity: sessionCtx.agent,
       agentName: "slot-agent",
-      contextTreePath: "/tree",
-      contextSourceKind: "remote",
+      contextTreePath: null,
+      contextSourceKind: "external",
       serverUrl: "https://hub.test",
     });
-    expect(manifestMocks.ensureWorkspaceManifest).toHaveBeenCalledWith(
-      workspace,
-      ["source-repos/first-tree"],
-      sessionCtx.log,
-      "context-tree",
-      true,
-    );
+    // The context-tree CLI owns its checkout outside the workspace, so even an
+    // external source writes no workspace manifest.
+    expect(manifestMocks.ensureWorkspaceManifest).not.toHaveBeenCalled();
   });
 
   it("runs the stable bootstrap when init is incomplete and always writes the latest briefing", () => {
@@ -135,25 +128,6 @@ describe("ensureAgentBootstrap", () => {
     });
     expect(basename(workspace)).not.toBe("slot-agent");
     expect(bootstrapMocks.writeAgentBriefing).toHaveBeenCalledWith(workspace, "fresh briefing\n");
-  });
-
-  it("does not republish Local identity, manifest, or briefing after a remote latch exists", () => {
-    manifestMocks.workspaceHasRemoteLatch.mockReturnValue(true);
-    const sessionCtx = fakeSessionCtx();
-    ensureAgentBootstrap({
-      workspace,
-      sessionCtx,
-      agentName: "slot-agent",
-      contextTreePath: join(workspace, "local-context"),
-      contextSourceKind: "local",
-      briefing: "stale local briefing\n",
-      currentSourceRepoNames: new Set(["app"]),
-    });
-
-    expect(migrationMocks.applyPendingMigrations).toHaveBeenCalledOnce();
-    expect(manifestMocks.ensureWorkspaceManifest).not.toHaveBeenCalled();
-    expect(bootstrapMocks.bootstrapWorkspace).not.toHaveBeenCalled();
-    expect(bootstrapMocks.writeAgentBriefing).not.toHaveBeenCalled();
   });
 
   it("never writes a workspace manifest without a bound tree, even with resolved source repos", () => {

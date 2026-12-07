@@ -417,10 +417,9 @@ describe("SessionRuntime: transient session retry", () => {
     const handlerConfig: HandlerConfig = {
       workspaceRoot: "/tmp/test-retry-authority",
       runtimeProvider: "codex",
-      contextSourceKind: "remote",
-      contextTreePath: "/tree-a",
-      contextTreeRepoUrl: "https://github.com/acme/tree-a.git",
-      contextTreeBranch: "main",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree-a",
+      contextTreeRef: "main",
     };
     let reads = 0;
     const sm = makeRuntime({
@@ -429,18 +428,8 @@ describe("SessionRuntime: transient session retry", () => {
       resolveContextSource: async () => {
         reads += 1;
         return reads === 1
-          ? {
-              kind: "remote",
-              path: "/tree-a",
-              repoUrl: "https://github.com/acme/tree-a.git",
-              branch: "main",
-            }
-          : {
-              kind: "remote",
-              path: "/tree-b",
-              repoUrl: "https://github.com/acme/tree-b.git",
-              branch: "release",
-            };
+          ? { kind: "external", repository: "acme/tree-a", ref: "main" }
+          : { kind: "external", repository: "acme/tree-b", ref: "release" };
       },
     });
 
@@ -451,18 +440,17 @@ describe("SessionRuntime: transient session retry", () => {
     expect(recovered.start).toHaveBeenCalled();
     expect(reads).toBeGreaterThanOrEqual(2);
     expect(handlerConfig).toMatchObject({
-      contextSourceKind: "remote",
-      contextTreePath: "/tree-b",
-      contextTreeRepoUrl: "https://github.com/acme/tree-b.git",
-      contextTreeBranch: "release",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree-b",
+      contextTreeRef: "release",
     });
     await sm.shutdown();
   });
 
   it.each([
-    "unbound",
     "unknown",
-  ] as const)("does not restart a prior Remote during timed retry when authority becomes %s", async (reason) => {
+    "invalid",
+  ] as const)("does not restart a prior external source during timed retry when authority becomes %s", async (reason) => {
     vi.useFakeTimers();
     try {
       const failing: AgentHandler = {
@@ -485,17 +473,11 @@ describe("SessionRuntime: transient session retry", () => {
       const handlerConfig: HandlerConfig = {
         workspaceRoot: "/tmp/test-retry-frozen",
         runtimeProvider: "codex",
-        contextSourceKind: "remote",
-        contextTreePath: "/tree-a",
-        contextTreeRepoUrl: "https://github.com/acme/tree-a.git",
-        contextTreeBranch: "main",
+        contextSourceKind: "external",
+        contextTreeRepository: "acme/tree-a",
+        contextTreeRef: "main",
       };
-      let current: ContextSource = {
-        kind: "remote",
-        path: "/tree-a",
-        repoUrl: "https://github.com/acme/tree-a.git",
-        branch: "main",
-      };
+      let current: ContextSource = { kind: "external", repository: "acme/tree-a", ref: "main" };
       const sm = makeRuntime({
         handlers: [failing, recovered],
         handlerConfig,
@@ -508,8 +490,8 @@ describe("SessionRuntime: transient session retry", () => {
 
       expect(recovered.start).not.toHaveBeenCalled();
       expect(handlerConfig).toMatchObject({
-        contextSourceKind: "remote",
-        contextTreeRepoUrl: "https://github.com/acme/tree-a.git",
+        contextSourceKind: "external",
+        contextTreeRepository: "acme/tree-a",
       });
       await sm.shutdown();
     } finally {

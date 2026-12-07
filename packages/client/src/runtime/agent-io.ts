@@ -149,7 +149,7 @@ function withExplicitCliBinDirOnPath(parentEnv: NodeJS.ProcessEnv, log?: (msg: s
   return env;
 }
 
-/** Prepend the `context-tree` shim directory when external mode has written the shim. */
+/** Prepend the `context-tree` shim directory once login or session start has written the shim. */
 export function withContextTreeShimDirOnPath(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const shimDir = contextTreeShimDir();
   if (!existsSync(join(shimDir, contextTreeShimName()))) return env;

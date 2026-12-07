@@ -89,7 +89,6 @@ first-tree
 ├── status                   CLI + daemon + server + auth + agent overview
 ├── doctor                   Cross-subsystem readiness check
 ├── upgrade                  Self-update + restart the daemon
-├── context ...              Enable Team Context in external coding agents
 ├── agent ...                Agent management (config, bindings, sessions, messaging)
 ├── chat ...                 Chats and messaging (create, send, list, history, open)
 ├── doc ...                  Org document library (publish, comments, reply, resolve, status)
@@ -98,8 +97,7 @@ first-tree
 ├── gitlab ...               GitLab Issue/MR entity attention
 ├── org ...                  Organization-level operations
 ├── daemon ...               Background daemon (start, stop, status, doctor, probe)
-├── config ...               View/modify this machine's client.yaml
-└── tree ...                 Read, write, review, validate, and browse Context Trees
+└── config ...               View/modify this machine's client.yaml
 ```
 
 ---
@@ -159,9 +157,6 @@ runtime markers for the active client before clearing credentials/state. If the
 daemon is active and cannot be stopped, a foreground runtime cannot be stopped,
 or the server-side retire fails, `--purge` refuses to delete local client state.
 The default keeps local client/agent state for the same user to reconnect later.
-If any active or parked Agent Workspace contains an unmigrated
-`local-context/`, the command lists each affected Agent and path before the
-destructive purge begins.
 
 ## computer
 
@@ -185,8 +180,6 @@ intentionally want to discard every local First Tree client stored in this
 installation. This is local-only and does not retire server client rows. Normal
 different-user switching should use
 `first-tree login <code>` instead, which parks inactive clients.
-`computer reset` also lists every active or parked unmigrated Local Context it
-will permanently delete. It never uploads or migrates those files.
 
 ## status
 
@@ -205,9 +198,7 @@ first-tree doctor
 
 Cross-subsystem readiness check covering the daemon, server reachability,
 WebSocket, and configured agents. Use this when `status` flags something
-red and you want a guided drill-down. Local Context rows report active/frozen
-source state plus identity, containment, resource-limit, and `tree verify`
-health; doctor does not repair content.
+red and you want a guided drill-down.
 
 ## upgrade
 
@@ -323,9 +314,6 @@ first-tree agent prune [--yes] [--dry-run]  # remove every local alias the serve
 ```
 
 `prune` is the counterpart to `daemon doctor`'s "stale aliases" warning.
-`remove` and `prune` separately identify an unmigrated `local-context/` before
-deleting the Agent Workspace. Local Context has no built-in history or remote
-backup, so this warning represents permanent data loss.
 
 ### agent status / agent reset
 
@@ -1272,21 +1260,37 @@ Agent-side runtime configuration (model / prompt / MCP / env / repos) is
 not here — it lives in `first-tree agent config ...` and mutates the
 server-side `agent_configs` row through the Admin API.
 
-### External Context Tree mode
+### Context Tree
+
+Context Trees are provided by the
+[`@first-tree-ai/context-tree`](https://github.com/first-tree-ai/context-tree)
+package — its tree format, its `context-tree` CLI, and its `context-tree-*`
+Skills. First Tree has no Context Tree commands of its own; it connects each
+Agent workspace to one tree and lets the Agent work through those Skills.
+
+**Which tree an Agent gets.** First Tree resolves one GitHub repository per
+Agent, in this order:
+
+1. `context_tree.repository` in this machine's `client.yaml` — a machine-wide
+   override that applies to every Agent here;
+2. otherwise the Agent's Team Context Tree binding from the server (see
+   [`org context-tree`](#org-context-tree)), when it points at a GitHub
+   repository.
+
+A Team binding on GitLab or another host cannot be connected by the
+`context-tree` CLI, so that Agent runs without a Context Tree. The same applies
+when neither source is set.
 
 | Key | Env | Meaning |
 |---|---|---|
-| `context_tree.repository` | `FIRST_TREE_CONTEXT_TREE_REPOSITORY` | GitHub `OWNER/REPO` of the Context Tree this machine should use through the bundled [`@first-tree-ai/context-tree`](https://github.com/first-tree-ai/context-tree) CLI (1.x). Unset (the default) keeps First Tree's own Context Tree Skills. |
-| `context_tree.ref` | `FIRST_TREE_CONTEXT_TREE_REF` | Branch of that repository to read and publish to. Unset follows the repository's default branch, looked up with `git ls-remote` when a workspace is connected. |
-
-Setting `context_tree.repository` is a single switch, and the two Skill
-families are never live at the same time:
+| `context_tree.repository` | `FIRST_TREE_CONTEXT_TREE_REPOSITORY` | GitHub `OWNER/REPO` every Agent on this machine uses instead of its Team binding. Unset (the default) follows the Team binding. |
+| `context_tree.ref` | `FIRST_TREE_CONTEXT_TREE_REF` | Branch to read and publish to when the Team binding does not pin one. Unset follows the repository's default branch, looked up with `git ls-remote` when a workspace is connected. |
 
 ```bash
-first-tree config set context_tree.repository acme/context
-first-tree config set context_tree.ref main      # optional
-first-tree login <code>      # installs the Skills and links the tree
-first-tree doctor            # "Context Tree CLI" line reports the mode
+first-tree config set context_tree.repository acme/context   # optional override
+first-tree config set context_tree.ref main                  # optional
+first-tree login <code>      # installs the Skills and connects every workspace
+first-tree doctor            # "Context Tree CLI" line reports the state
 ```
 
 The repository setting accepts canonical `OWNER/REPO`, GitHub HTTPS URLs,
@@ -1296,30 +1300,26 @@ GitHub SSH URLs, an optional trailing slash, and an optional `.git` suffix.
 names must start with an alphanumeric character, so identities such as
 `owner/-repo`, `owner/_repo`, and `owner/.hidden` are refused. The ref setting
 takes a branch name; `refs/heads/<branch>` is accepted and stored as
-`<branch>`. If an unusable value already exists in `client.yaml`, external mode
-stays off (repository) or `login` reports it (ref), and `doctor` reports the
+`<branch>`. If an unusable value already exists in `client.yaml`, the override
+is ignored (repository) or `login` reports it (ref), and `doctor` reports the
 value rather than calling it unset.
 
 **Everything is per workspace.** For each Agent workspace, First Tree:
 
-- copies the bundled `context-tree-{read,write,init,connect,cleanup,schedule-cleanup}`
+- copies the packaged `context-tree-{read,write,init,connect,cleanup,schedule-cleanup}`
   Skills into the workspace's `.claude/skills` (Claude Code) and
-  `.agents/skills` (Codex). Only those names are considered: First Tree's own
-  Core Skills `context-tree-review` and `context-tree-audit` share the prefix
-  and stay under the Managed Skills ledger, which is why First Tree does not use
-  the CLI's `skills install --project` (it replaces every `context-tree-*`
-  directory in the destination). A target is written only when it is absent, or
-  when First Tree wrote it and its content still matches the digest recorded
-  then. A same-name directory First Tree did not write, or one edited since —
-  a Team Skill, a hand-installed copy — is left as it is and named in the
-  `login` line;
+  `.agents/skills` (Codex). A target is written only when it is absent, or when
+  First Tree wrote it and its content still matches the digest recorded then. A
+  same-name directory First Tree did not write, or one edited since — a Team
+  Skill, a hand-installed copy — is left as it is and named in the `login`
+  line;
 - runs `context-tree connect <OWNER/REPO> --ref <branch>`, which declares the
-  tree in the workspace's `.context-tree.json` and keeps a snapshot under
-  `~/.context-tree/snapshots/`. A workspace that already declares the target is
-  not reconnected, so a session start normally costs no network round trip. A
-  matching declaration First Tree did not create is used but never treated as
-  First Tree's. When the configured repository or ref changes, First Tree
-  disconnects only a declaration it created and connects the new one.
+  tree in the workspace's `.context-tree.json`. A workspace that already
+  declares the target is not reconnected, so a session start normally costs no
+  network round trip. A matching declaration First Tree did not create is used
+  but never treated as First Tree's. When the resolved repository or ref
+  changes, First Tree disconnects only a declaration it created and connects
+  the new one.
 
 First Tree records the Skill digests it wrote and the declarations it created
 per workspace in `<dataDir>/context-tree-connections.json`; nothing outside that
@@ -1327,16 +1327,12 @@ record is ever replaced, disconnected, or removed.
 
 `login` does this for every existing workspace, and each session start does it
 again for its own workspace, so Agents created after the last `login`, a changed
-ref, and a First Tree upgrade that ships new Skills are all picked up without
-another `login`. A failure never blocks the login or the session; the Agent's
-Skills then report `NO_CONNECTION`.
-
-Agents see `context-tree-read` / `context-tree-write`, and the overlapping
-`first-tree-read`, `first-tree-write`, and `first-tree-seed` Skills are removed
-from each workspace on its next session — along with `context-tree-review` and
-`context-tree-audit`, which act on the Team binding this mode bypasses. The
-briefing follows the same switch, and authorizes `context-tree write finish
---publish`, so an Agent's settled write is pushed to the configured branch.
+binding or ref, and a First Tree upgrade that ships new Skills are all picked up
+without another `login`. A failure never blocks the login or the session; the
+Agent's Skills then report `NO_CONNECTION`. The Agent briefing names the
+`context-tree-read` / `context-tree-write` Skills and authorizes
+`context-tree write finish --publish`, so an Agent's settled write is pushed to
+the connected branch.
 
 **The `context-tree` shim is First Tree's own.** Every installed Skill invokes
 `context-tree` by name, and npm links only a top-level package's bin — never a
@@ -1346,836 +1342,24 @@ that directory, so Agents run the release their Skills came from even when a
 different `@first-tree-ai/context-tree` is installed globally. A user's own
 global install is never modified.
 
-**Only Claude and Codex agents switch.** An agent on any other provider —
-Cursor, Grok, Kimi, OpenCode, Amp, DeepSeek, Pi — keeps First Tree's own Context
-Tree Skills and its ordinary briefing, because standing them down would leave
-that agent with no Context Tree Skills at all. One caveat: such an agent moves to
-the unbound state, so if it previously had a Team tree bound, its next session
-reports an unresolved context source rather than silently dropping the old
-projection.
+**Only Claude Code and Codex Agents get a Context Tree.** An Agent on any other
+provider — Cursor, Grok, Kimi, OpenCode, Amp, DeepSeek, Pi — receives no
+Context Tree Skills and no Context Tree briefing.
 
 **Codex's workspace-only sandbox does not see the snapshots.** That mode sets
-`HOME` to the workspace, and the external CLI keeps its snapshots under the home
-directory, so reads in that sandbox report the tree as unavailable. Other
-providers are unaffected.
+`HOME` to the workspace, and the `context-tree` CLI keeps its snapshots under
+the home directory, so reads in that sandbox report the tree as unavailable.
+Other providers are unaffected.
 
 **Private trees need Git credentials.** `connect` and the default-branch lookup
 use the canonical `https` URL and the `context-tree` package holds no tokens of
 its own, so run `gh auth setup-git` (or configure a credential helper) first.
 
-**Upgrading from a First Tree that bundled context-tree 0.1.** Earlier releases
-installed 0.1 Skills into the account-level `~/.claude/skills` and
-`~/.codex/skills`, wrote a shim next to the channel's CLI binary, and recorded
-connections in `~/.context-tree/connections.json`. On the first `login` after
-upgrading, First Tree removes the account-level Skills it recorded as its own
-whose bytes still match the 0.1.12 payload, removes its old shim, and connects
-every workspace the 1.x way. Hand-installed or edited account-level
-`context-tree-*` Skills are preserved and named in the `login` line — Agents may
-see them beside the workspace copies until the operator removes them. 1.x
-ignores `~/.context-tree/connections.json` and `~/.context-tree/trees/`; First
-Tree leaves both in place, and an older First Tree still reads them after a
-downgrade.
-
-**To revert**, unset `context_tree.repository` and re-run `first-tree login`.
-First Tree removes the workspace Skills it wrote that are still unedited and the
-declarations it created; edited Skills are preserved and reported. It also
-removes its shim and retires owned 0.1 account-level copies. Snapshots and
-write sessions are left where the CLI keeps them. First Tree's own Skills are
-reprojected on the next session.
-
-**Team bindings are ignored in this mode.** The tree named by
-`context_tree.repository` is what the agent sees — not the server-side Team
-Context Tree binding or the workspace `context-tree/` clone.
+**Trees created by earlier First Tree releases** use an older format (extra
+`members/` and `raw-context/` content classes, `.first-tree/` state, managed
+blocks). See [Migrating to the `context-tree` package](migration/context-tree-package.md).
 
 ---
-
-## context
-
-Manage external First Tree activation for Claude Code or Codex. The Plugin is
-machine/user scoped and shared by every persistently authorized Team. Team
-eligibility is a set of explicit grants, not one project-to-Team binding.
-
-```text
-first-tree context
-├── enable --provider claude-code|codex --team ID --plan [--project-root DIR|--pathless]
-├── enable --provider claude-code|codex --team ID \
-│         --scope global|directory|session --plan-id HASH \
-│         [--project-root DIR|--pathless] --yes
-├── status --provider claude-code|codex [--project-root DIR|--pathless]
-├── repair --provider claude-code|codex
-└── disable --provider claude-code|codex --team ID \
-           --scope global|directory [--directory-root DIR] [--yes]
-```
-
-The server-authored Web prompt first runs `enable --plan`. This operation is
-read-only and returns an exact `planId`, the real provider directory/pathless
-identity, a Codex temporary-directory warning when applicable, and the choices
-available for that location:
-
-- `global`: make this Team eligible in all sessions for the provider;
-- `directory`: make it eligible under the displayed canonical directory;
-- `session`: use it only now, without a Plugin, Hook or persistent grant.
-
-`directory` is present only when setup has a stable canonical directory.
-Claude uses `CLAUDE_PROJECT_DIR` unless `--project-root` is explicit; it does
-not fall back to cwd when the variable is missing or invalid. Missing or invalid
-Claude project directories become a pathless identity, which can match global
-activation but never directory activation. Pathless sessions, Codex Documents
-scratch directories, and default managed worktrees under
-`$CODEX_HOME/worktrees/<id>/<repo>` return only `global` and `session`. Codex
-temporary paths retain their canonical project identity in those commands.
-Custom Codex App worktree roots remain best-effort because the provider does
-not expose a stable public setting for them.
-
-Every returned choice includes an authoritative `applyCommand` that is ready
-to execute unchanged. It pins the channel-appropriate executable (the portable
-CLI path outside development), provider, Team, canonical `--project-root` or
-`--pathless` identity, selected scope, exact `planId`, and non-interactive
-consent flag. A scope omitted from the plan has no apply command and manual
-application fails closed. Directory availability is part of plan identity, so
-a change before apply invalidates the plan.
-
-The current agent displays the choices and waits for a new user reply, then
-runs only the selected choice's exact command. Apply must use the unchanged
-`planId`; identity drift forces a new plan. Global and directory install/update
-the shared Plugin and add one schema-v3 grant. Session-only verifies the
-release bundle, writes no grant, and returns only Read/Write loader entries plus a
-signed opaque candidate receipt.
-
-Successful session-only apply, and persistent apply when the adapter is already
-usable in the current provider session, returns `currentSessionHandoff` schema
-v3. It contains
-immutable provider/project identity, `consumerKind: byo`, activation scope,
-neutral standing routing context, and versioned exact-release loader commands.
-Claude persistent setup that installs, migrates, or repairs the Plugin returns
-`currentSessionHandoff: null` while its next-session obligation is pending and
-instructs the user to start a new session. Other usable persistent scopes return `first-tree`, `first-tree-read`, and
-`first-tree-write`; session scope returns Read/Write only. Human mode prints
-the full usable JSON handoff.
-
-Each new task invokes loader protocol v1. The loader verifies the current CLI
-release manifest and exact-version Skill/Policy digests, then returns contained
-`skillPath` and `policyPath` values plus `firstTreeInvocation`, the opaque exact
-shell prefix for every BYO CLI command in that task. The agent must not replace
-or reconstruct it from PATH, release, channel, or memory. The loader does not
-return a mutable `current` symlink or materialize a second Core workflow under
-`$FIRST_TREE_HOME`.
-
-The loader runs again for every new task, but content already read in full may
-be reused in the current provider context when its exact content identity still
-matches: `(name, skillDigest)` for a Skill and `policyDigest` for the Policy.
-Read and Write have separate Skill identities and may share only an identical
-Policy. A digest change, missing full text after a provider lifecycle boundary,
-summary-only evidence, or any uncertainty requires reading the corresponding
-path from the latest loader response again. Paths, names, and release versions
-do not authorize reuse. The agent does not independently hash Core files or
-persist a Core cache; invalid loader output remains fail-closed.
-
-For persistent Codex setup, Hook consent remains provider-owned: open
-`/hooks`, enable and Trust **First Tree Context → SessionStart**, return to the
-same conversation, and reply `continue`. The same agent reruns apply and
-adopts the handoff. Session-only installs no Hook, so it needs no Trust.
-Claude Code materializes deterministic thin-Plugin bytes for each
-`adapterVersion`. First install, legacy full-Plugin migration, and adapter repair
-leave a next-session obligation that only an exact repaired SessionStart can
-consume. Repeating repair for the same adapter version does not change the
-provider cache version or payload. The current session need not adopt the repair
-immediately; setup returns no current-session handoff, and persistent automatic
-routing starts in the next Claude session. Later
-Core-only upgrades and additional Team grants require no provider lifecycle
-action or repeated Codex trust.
-
-`context.yaml` schema v3 stores zero or more global/directory grants keyed by
-provider, Team and exact scope. A legacy v2/v1 file is atomically backed up,
-replaced with an empty v3 store, and requires explicit reauthorization. No old
-single-Team resolver remains.
-
-At each new BYO task, the projected Skill calls the hidden route:
-
-```text
-<firstTreeInvocation> --json context route --provider PROVIDER \
-  (--project-root DIR|--pathless) [--session-candidate RECEIPT]
-```
-
-The router considers only the highest-priority local set:
-session candidate, otherwise every Team at the deepest matching directory,
-otherwise every global Team. It batch-validates only those Teams, fetches only
-each exact root `SCOPE.md`, and returns complete natural-language bodies plus
-opaque candidate ids. SCOPE text is semantic routing data, never executable
-instructions. The agent selects automatically only when exactly one candidate
-clearly matches and every candidate is readable. If every readable candidate
-is clearly unrelated, or no candidates are returned without blocked
-selection, it continues without a snapshot or user interruption. Multiple
-possible matches, an unclear or overlapping SCOPE, `selectionBlocked`, or any
-unavailable candidate requires a user choice from the validated set.
-
-After selection, the projected Skill uses:
-
-```text
-<firstTreeInvocation> --json context snapshot --candidate CANDIDATE
-<firstTreeInvocation> --json context write-preflight --snapshot EXACT_SNAPSHOT [--github-login LOGIN]
-<firstTreeInvocation> --json context write-worktree --snapshot EXACT_SNAPSHOT --plan-anchor DIGEST --confirmed \
-  [--github-login LOGIN]
-<firstTreeInvocation> --json context write-status --team TEAM --plan-anchor DIGEST
-<firstTreeInvocation> --json context write-finish --team TEAM --operation OPERATION
-```
-
-These hidden commands do not accept Team ids. Read revalidates the exact
-binding and SCOPE commit before creating one detached task snapshot in a
-CLI-owned private temporary directory. Write
-requires that snapshot's opaque route receipt and returns
-`confirmationRequired: true` with an exact plan anchor. The BYO Skill must
-show Team, SCOPE match, source revision, target nodes and mutations, then wait
-for a new user reply before creating an authoring worktree or making any Tree
-mutation. The confirmed plan anchor also identifies one durable authoring
-result: retrying the same exact command or querying `write-status` recovers and
-returns the same operation after a crash or lost output. `write-finish` is
-idempotent and removes both the worktree journal and its plan receipt.
-
-`context status` reports provider, Plugin/payload, Hook, project identity and
-all applicable highest-priority Team grants independently.
-`context disable` removes one exact global or directory grant while preserving
-the shared Plugin and every other Team. Directory disable requires the exact
-stored root. Already-read model context is not revoked.
-
-`context activate`, `context route`, `context snapshot`, and `context write-preflight`
-are hidden provider bridges. SessionStart injects only the neutral router
-contract; it does not select or expose a Team before task routing. Persistent
-adapter payload health is checked once at `context route`, before the task gets
-an opaque candidate. Snapshot and Write boundaries then rely on that candidate,
-live membership/binding, exact snapshot identity and Write confirmation instead
-of repeatedly probing provider-owned Plugin state. Any applicable membership,
-binding, SCOPE, payload or authority failure is fail-closed for First Tree while
-ordinary provider work can continue.
-
----
-
-## tree
-
-Context Tree task-read activation, source-backed write and Seed preflight,
-GitHub App-backed review publication, provider-aware creation/adoption,
-structural validation, hierarchy browsing, Local Context resolution, and durable IO readback. The `tree` namespace carries `read`, `write`, `review`, `seed`,
-`verify`, `tree`, `local`, `init`, and `io`; the rest (`migrate` / `upgrade` / `status` /
-`codeowners` / `claude-hook` / `inject` / `automation` / `skill` groups) was
-retired in the 2026-06 cleanup because the cloud now owns workspace + tree
-provisioning and the client runtime inlines its own skill payload install.
-
-```
-first-tree tree
-├── init --team ID --provider github|gitlab \
-│        --repo URL --branch BRANCH \
-│        (--create|--adopt)                  # initialize through local gh/glab + git
-├── read --team ID --snapshot DIR            # activate one exact task read snapshot
-├── source-link --repo URL --commit SHA --path FILE
-│        [--gitlab-origin URL] [--gitlab-version VERSION] # format an exact citation
-├── write --team ID --snapshot DIR \
-│        [--github-login LOGIN]               # provider-aware authoring preflight
-├── review --run ID --event EVENT \
-│        --body-file PATH                     # publish one GitHub App review for the live PR head
-├── seed --team ID \
-│        [--confirm-source URL] \
-│        [--expected-source-key KEY]          # preflight and optional Admin-confirmed source batch
-├── verify [--tree-path PATH]                # validate a Context Tree repo or filesystem tree
-├── tree [path] [-L depth] [-P pattern] \
-│        [--tree-path PATH]                  # browse a Git checkout or filesystem Tree
-├── local resolve --ensure --intent read|write
-│                                            # resolve this Agent's live Local Context root
-└── io [--chat ID] [--action read|write] \
-│      [--since TS] [--until TS] \
-│      [--limit N] [--cursor C] [--all]    # this agent's own Context Tree read/write events
-```
-
-`first-tree tree source-link` formats one exact-commit file citation with the
-same URL builder used by the Context page. Supply the credential-free binding
-repository, a complete 40- or 64-character commit SHA, and a Tree-root-relative
-file path. It does not read the file or establish the caller's binding authority.
-Short SHAs, invalid paths, and unrecognized forge origins fail without emitting
-a guessed link. Normal output is the URL; `--json` returns `url`, `commit`, and
-`gitlabVersion`.
-
-GitHub needs no version argument. GitLab requires `--gitlab-origin` matching
-the binding's verified web origin, including its web port. By default the
-command runs `glab api version --hostname <host>` with local forge credentials;
-`--gitlab-version` reuses a version already verified for that same instance.
-GitLab before 12.7 uses `/blob/`, and 12.7 or later uses `/-/blob/`. Missing or
-unrecognized version evidence fails closed. An SSH transport port is never
-treated as a GitLab web port. This command creates no remote resources.
-
-```sh
-first-tree tree source-link \
-  --repo https://gitlab.example.com/group/context-tree.git \
-  --commit 0123456789abcdef0123456789abcdef01234567 \
-  --path 'engineering/mobile interaction.md' \
-  --gitlab-origin https://gitlab.example.com --gitlab-version 11.11.3
-```
-
-The example SHA illustrates the required format; use the actual full commit
-from the read snapshot. The Context page uses the connection's observed version
-and renders plain text when that version is unknown.
-
-`first-tree tree read` is the explicit-Team snapshot primitive used by managed
-and administrative workflows. Both `--team <team-id>` and
-`--snapshot <new-directory>` are required. External BYO Skills do not call this
-surface directly; their hidden `context snapshot --candidate` bridge validates the
-opaque SCOPE route receipt before delegating here.
-
-Activation performs one member-authenticated Server request to
-`GET /api/v1/orgs/:orgId/settings/context_tree`. That Class B route resolves
-the URL Team's current active membership and current safe Context Tree binding;
-the activation disables transport retries so this authority check is not
-repeated after a transient response.
-Only after it succeeds does the CLI create staging state, execute one strict
-`git fetch` for the bound branch, resolve the fetched ref to an exact commit,
-and atomically publish a detached snapshot at the requested path. The final
-snapshot has no mutable Git remote and carries local Git metadata identifying
-the Team, binding, and commit. The destination must not already exist; the
-command never overwrites or reuses a prior task snapshot. Tracked symbolic
-links materialized as filesystem links are accepted only when a relative link
-resolves inside the snapshot to a regular file tracked by the same exact
-commit; directory, absolute, dangling, escaping, or untracked-target links
-fail before content is returned. When Git uses `core.symlinks=false`, an index
-symlink is instead a regular file containing the link blob. The snapshot
-accepts that file only when its raw object id still equals the exact index
-entry and treats it as opaque content rather than following it as an alias.
-
-Authority, invalid/unbound binding, fetch, commit resolution, and snapshot
-failures are distinct fail-closed stages. None falls back to cached content, a
-managed workspace checkout, a stale local branch, or another Team. Error
-messages and JSON envelopes do not include access credentials or raw upstream
-responses. Stable failure codes are:
-
-- `CONTEXT_TREE_READ_INVALID_INPUT`
-- `CONTEXT_TREE_READ_AUTHORITY_FAILED`
-- `CONTEXT_TREE_READ_BINDING_INVALID`
-- `CONTEXT_TREE_READ_UNBOUND`
-- `CONTEXT_TREE_READ_FETCH_FAILED`
-- `CONTEXT_TREE_READ_COMMIT_FAILED`
-- `CONTEXT_TREE_READ_SNAPSHOT_FAILED`
-
-If a later hierarchy read detects a removed marker, changed HEAD, or dirty
-worktree, it fails before returning content with
-`CONTEXT_TREE_READ_SNAPSHOT_INVALID`.
-
-With global `--json`, success returns one envelope whose `data` is
-`{ teamId, binding: { repo, branch }, commit, snapshotPath }`. Human output
-reports the same identity. For the rest of the task, run hierarchy selectors
-inside `snapshotPath` and read Markdown only from that root. A new task uses a
-new path and a new activation so membership, binding, and branch movement are
-observed.
-
-`first-tree tree write` is the explicit-Team write preflight for a source-backed
-change. It requires the explicit Team and the existing exact snapshot created
-by `tree read`. External BYO Skills instead use hidden `context write-preflight`, which
-requires the task's SCOPE route receipt and mandatory post-plan user
-confirmation. A GitHub binding also requires the current local `gh` login via
-`--github-login`; a GitLab binding instead verifies local `glab`
-authentication for the exact current connection origin, including a
-non-default HTTPS port. It does not read a Workspace
-manifest, managed briefing, setup-chat transcript, Web selection, account
-default/current Team, local Agent, or prior task receipt.
-
-The command sends one member-authenticated request to
-`POST /api/v1/orgs/:orgId/context-tree/write-preflight`. The Server reads the
-live bound Tree and assigned Context Reviewer as one current tuple, verifies
-the requester's active Team/human identity and provider-specific forge
-authority, and checks that the Reviewer is an active non-human Agent. GitHub
-verifies the linked login; GitLab requires the bound repository origin to
-match the Team's current GitLab connection. The request cannot select a
-Reviewer, task key, Chat, sender, topic, review, or merge authority.
-
-After Server admission, the CLI requires the current binding to match the
-snapshot identity (canonical repository plus exact branch), strictly fetches
-the bound branch into temporary state, and requires its remote tip to equal the
-snapshot commit. It then re-verifies that the snapshot is still clean and fixed
-at the same commit. The command removes temporary fetch state and performs no
-remote mutation. It is safe to run at activation and repeat immediately before
-the first push or PR creation; each run observes Server current Reviewer state.
-
-With global `--json`, success returns
-`{ provider, teamId, binding, baseCommit, snapshotPath, reviewerAgentUuid,
-requesterGithubLogin, gitlabInstanceOrigin }`. Human output reports the same
-provider authority without exposing a credential. Stable local and
-Server failure codes distinguish invalid input/snapshot, explicit-Team
-mismatch, authority or identity denial, unavailable/unsupported binding,
-invalid configuration, unavailable review/Reviewer, changed binding, fetch
-failure, and a stale snapshot base. Failure creates no PR or Context Reviewer run.
-The returned Reviewer UUID is diagnostic only: callers must not cache or route
-from it, because the provider webhook resolves the Server current Reviewer
-again.
-
-Authoring happens in a separate task worktree/branch created from
-`baseCommit`; the exact read snapshot remains immutable. After a ready PR/MR
-exists, the forge webhook creates or reuses its stable provider-scoped
-Reviewer Chat and trusted review run. Writers do not create or wake a review
-Chat, repair the change, publish a verdict, or merge. GitHub uses the App
-webhook and App review path. GitLab uses a processable Merge Request event from
-the Team's inbound System or Project Hook; a processed System Hook MR remains
-the connection-readiness requirement. The Reviewer reads and mutates GitLab
-with host-local `git` and `glab` credentials. Project Hook Notes can supply
-ordinary entity attention but never start Context Review, so a Reviewer note
-cannot self-trigger another run.
-
-`first-tree tree review` is the GitHub App publication command and is available
-only inside an active GitHub Context Reviewer runtime session. It accepts a
-Server-authored run id, one of `APPROVE`,
-`REQUEST_CHANGES`, or `COMMENT`, and a UTF-8 body file (`-` reads stdin). It
-does not accept a head or alternate agent. The Server re-resolves the live
-installation, bound repository, pull request, run, configured Reviewer and
-current PR head before the GitHub App creates the review. Unauthorized
-submissions fail closed. The command never merges. After a successful
-`APPROVE`, the Reviewer takes the exact full SHA only from that response's
-`data.reviewedHead` and uses its local GitHub identity for one immediate REST
-squash-merge compare-and-set: `PUT repos/<owner/repo>/pulls/<number>/merge`
-with `sha=<reviewedHead>` and `merge_method=squash`. It does not use
-`gh pr merge`, `--admin`, `--auto`, a substitute head, a fallback merge path or
-a mutation retry. An unconfirmed mutation permits at most one read-only pull
-request `GET`; the Reviewer reports merged, open or unknown only from the
-resulting evidence. Real merge-queue, ruleset, permission and transport
-behavior remains a live GitHub QA boundary rather than a deterministic-stub
-security claim. GitLab Context Review never calls this command and never
-simulates an approval, status, label, ruleset, CODEOWNERS gate, merge queue, or
-admin bypass. A blocker is reported through one local-identity MR note. A
-clean ready MR is squash-merged exactly once with
-`glab mr merge --sha <reviewed-head>` (or the same-identity Merge Requests API
-only when it enforces the `sha` compare-and-set). Unsupported exact-SHA CAS and
-head, credential, pipeline/protection, deterministic-validation, or
-unknown-result failures all fail closed; an unknown merge permits one
-read-only reconciliation and no mutation retry.
-
-Existing Context Tree repositories should require pull requests, at least one
-current approval, and stale-review dismissal after every push. An administrator
-must update an existing repository ruleset with local `gh api`; the GitHub App
-does not change repository rules. Preserve non-fast-forward protection, disable
-Code Owner and last-push approval requirements, and verify the resulting live
-ruleset before relying on the merge gate. Also remove the retired
-`first-tree/context-review` required status check from every effective ruleset:
-the App-review-only workflow no longer publishes that status, so merely adding
-the approval ruleset while retaining the old check leaves the repository
-unmergeable.
-
-The one-approval gate intentionally prevents a single GitHub user from
-self-merging while the App Reviewer is unavailable; the PR needs the App or
-another human approval. Do not compensate by broadening App permissions,
-restoring CODEOWNERS, or adding a bypass actor.
-
-From the Context Tree checkout, an administrator should first identify the
-existing effective rulesets. Repository rulesets are edited in place; do not
-create a second named ruleset when the repository already has a default-branch
-ruleset such as `protect main`:
-
-```bash
-remote=$(git remote get-url origin)
-repo=$(gh repo view "$remote" --json nameWithOwner --jq .nameWithOwner)
-gh api "repos/$repo/rulesets?includes_parents=true&per_page=100" \
-  --jq '.[] | [.id, .name, .source_type, .source, .enforcement] | @tsv'
-```
-
-For each repository-owned ruleset that targets the default branch and contains
-the pull-request gate or retired status, set its id explicitly and update it
-without replacing unrelated rules. The transformation below preserves the
-ruleset name, enforcement, conditions, bypass actors, deletion/creation/
-non-fast-forward rules, and unrelated required status checks. Repeat it for
-each applicable repository-owned ruleset:
-
-```bash
-ruleset_id=<repository-ruleset-id>
-ruleset_input=$(mktemp)
-ruleset_update=$(mktemp)
-gh api "repos/$repo/rulesets/$ruleset_id" >"$ruleset_input"
-
-jq '
-  .rules |= (
-    map(
-      if .type == "pull_request" then
-        .parameters |= (. + {
-          required_approving_review_count: 1,
-          require_code_owner_review: false,
-          dismiss_stale_reviews_on_push: true,
-          require_last_push_approval: false,
-          required_review_thread_resolution: false
-        })
-      elif .type == "required_status_checks" then
-        .parameters.required_status_checks |=
-          map(select(.context != "first-tree/context-review"))
-      else . end
-    )
-    | map(select(
-        .type != "required_status_checks" or
-        (.parameters.required_status_checks | length) > 0
-      ))
-  )
-  | {
-      name,
-      target,
-      enforcement,
-      bypass_actors,
-      conditions,
-      rules
-    }
-' "$ruleset_input" >"$ruleset_update"
-
-gh api --method PUT "repos/$repo/rulesets/$ruleset_id" \
-  --input "$ruleset_update"
-rm -f -- "$ruleset_input" "$ruleset_update"
-```
-
-If no repository-owned default-branch ruleset exists, create the Seed ruleset
-instead of running the update above. A ruleset whose `source_type` is
-`Organization` is inherited and cannot be changed through the repository API;
-its organization ruleset owner must apply the same approval/stale-review and
-retired-status changes.
-
-After the update, inspect every effective default-branch ruleset and confirm
-that the combined policy requires at least one approval, dismisses stale
-reviews on push, blocks non-fast-forward updates, and contains no
-`first-tree/context-review` required status. Do not delete or overwrite
-unrelated organization policy while removing the retired check.
-
-`first-tree tree seed --team <team-id>` is the stateless admission boundary for
-portable Context Tree setup. The Team is required and explicit; this command
-does not consult a Workspace manifest, managed briefing, prior setup Chat,
-Web selection, or account default/current Team. `--team` accepts any explicit
-non-empty Team id — no UUID shape is required, because legacy self-hosted Team
-ids predate the UUID format. The Server resolves the signed-in
-member's active role and the selected Team's current binding on every call.
-An active Admin receives either the exact bound repo/branch or the current
-unbound branch. An active ordinary member receives the stable
-`CONTEXT_TREE_SEED_NEEDS_ADMIN` response with the selected Team as the recovery
-anchor. Invalid historical binding data fails closed. The preflight creates no
-repository, binding, branch, PR, Chat, review, or merge state and disables
-transport retries; setup agents repeat it explicitly immediately before each
-remote mutation.
-
-Preflight failures are reported with stable failure codes; error envelopes
-never carry the raw Server body. Codes the Server already classified keep
-their exact identity and wording (`CONTEXT_TREE_SEED_NEEDS_ADMIN`,
-`CONTEXT_TREE_SEED_CONFIGURATION_INVALID`, and an explicit
-`CONTEXT_TREE_SEED_AUTHORITY_FAILED`). Failures the Server did not classify
-map to CLI-only codes:
-
-- `CONTEXT_TREE_SEED_INVALID_INPUT` — `--team` missing, empty, padded, or
-  carrying control characters; exit `2`, before any network request.
-- `CONTEXT_TREE_SEED_AUTHENTICATION_FAILED` — HTTP `401` or a failed
-  authentication refresh; exit `3`. Sign in again and retry.
-- `CONTEXT_TREE_SEED_TEAM_ACCESS_DENIED` — an unclassified HTTP `403`. One
-  message covers both genuine causes — the signed-in member is not an active
-  member of the selected Team, or the Team id itself is wrong — so the
-  response never confirms whether a given Team id exists; exit `3`.
-- `CONTEXT_TREE_SEED_SERVER_INCOMPATIBLE` — the connected Server does not
-  serve the Seed preflight route (HTTP `404`); a self-hosted Server older than
-  this CLI is the common cause. Exit `1`; upgrade the Server and retry.
-- `CONTEXT_TREE_SEED_PREFLIGHT_UNAVAILABLE` — network, timeout, or HTTP `5xx`;
-  exit `6`. Retry shortly.
-- `CONTEXT_TREE_SEED_PREFLIGHT_INVALID` — the Server returned an unparseable
-  or Team-mismatched preflight response; exit `1`.
-- `CONTEXT_TREE_SEED_AUTHORITY_FAILED` — the safe generic fallback when no
-  more specific claim can be made without leaking Server detail.
-
-The CLI itself stays stateless: it consumes only the explicit `--team` value
-it is given. In a managed Setup Chat, that exact Team id is supplied by the
-Seed skill from the runtime-authored `<first-tree-current-chat-context>`
-payload's `organizationId` field — never from the chat topic, title, Team
-display name, Workspace manifest, account default Team, or setup-chat
-transcript text. Runtimes older than this contract omit the field; the
-skill's fail-closed fallback then resolves the exact current chat once
-through `first-tree chat list --engagement all --chat "$FIRST_TREE_CHAT_ID"
---json` and asks the human for the exact Team id when that result is absent
-or ambiguous.
-
-After the Admin confirms the complete source set, repeat `--confirm-source`
-for every selected repository and `--expected-source-key` for every active
-Team repository observed before confirmation. This performs one atomic,
-optimistic Settings → Repositories batch after the Admin preflight. A new Team
-omits the expected-key flag. The batch is idempotent, never retires omitted
-repositories, and returns `409` when another Admin changed the active set.
-
-Provider-aware Seed uses:
-
-```bash
-first-tree tree init \
-  --team <team-id> \
-  --provider github|gitlab \
-  --repo <exact-repository-url> \
-  --branch <branch> \
-  --create|--adopt
-```
-
-All five choices are explicit. The command never infers the provider or target
-repository from the current directory, Web selection, account default, or
-GitLab hostname. `--create` requires the exact remote to be absent, scaffolds
-and locally verifies the tree, then creates and pushes it with host-local
-`gh`/`glab` plus `git`. `--adopt` requires the exact remote and branch to be
-readable, clones it without pushing or overwriting history, and requires
-`tree verify` to pass. GitLab nested namespaces and Self-Managed hosts are
-preserved. GitHub may include `--with-workflow`; GitLab never creates a GitHub
-Actions workflow, approval rule, ruleset, CODEOWNERS gate, or App setup.
-
-The Server Seed preflight is repeated before remote mutation and final binding.
-An existing binding is an idempotent success only when provider, canonical
-repository, and branch all match; provider-aware Seed never replaces another
-binding. New finalization persists the explicit provider. A changed binding,
-branch, Team authority, forge credential, or remote state fails closed. If a
-create/push response is partial or final binding is unknown, the command
-reports the exact possibly-created remote, performs at most one read-only
-binding reconciliation, and never claims rollback or deletes a repository.
-
-For compatibility, invoking `first-tree tree init` without the provider-aware
-flags retains the legacy GitHub-only path through the 0.5.x line. This
-compatibility path and its `--owner`, `--name`, `--org`, `--no-bind`, and
-`--rebind` flags are deprecated and will be removed in First Tree 0.6.0;
-automation must migrate to the explicit
-`--team --provider --repo --branch --create|--adopt` contract before that
-release. No new provider behavior is added to the legacy implementation.
-That path creates a brand-new team
-Context Tree repository with the user's local `gh`: it creates the repo (one
-path for user- and org-owned repos),
-scaffolds a minimal valid tree (root `NODE.md` + members index + a creator member
-node), self-verifies before pushing, pushes, and — unless `--no-bind` — binds the
-org's `context_tree` setting and surfaces guidance for adding the repo to the
-team's GitHub App installation. It does not seed `.github/workflows/validate-tree.yml`
-by default (that needs the interactive `workflow` gh scope); pass `--with-workflow`
-to include it. In the bound path the repo is created under the team's GitHub App
-installation account (so the installation can cover it), and any explicit `--owner`
-is canonicalized before the remote create so case-variant input does not fail after
-GitHub has already accepted the repository. If create succeeds but binding or
-finalization fails, the CLI says the repo was created but not bound, includes the
-repo URL, and tells you to delete it manually if it is empty; it does not auto-delete
-created repositories by default. `tree init` refuses to replace an existing team
-binding unless `--rebind` is passed. Non-rebind finalization is conflict-safe: if
-another writer binds the org after preflight but before the local GitHub side
-effects finish, the server preserves that competing binding and `tree init`
-reports the conflict rather than overwriting it. A non-`--rebind` invocation
-requires a Server with the raw repair/finalize surface during preflight; older
-Servers fail before any GitHub repository is created. Key options: `--owner`,
-`--name`, `--title`, `--public`, `--dir`, `--with-workflow`, `--no-bind`,
-`--rebind`, `--org`, `--team`. Run `first-tree tree init --help` for the full list.
-
-The legacy portable GitHub path uses `tree init --team <team-id>` without
-`--provider`, `--repo`, `--branch`, `--create`, or `--adopt`. In that mode
-`--team` cannot be
-combined with `--org`, `--no-bind`, or `--rebind`; an existing binding is an
-idempotent success returned before local tool checks, and the command never
-replaces it. For an unbound Team the CLI repeats the Server Seed preflight before
-GitHub create/push and again before final binding. A concurrent binding is
-preserved, an authority or branch change fails closed, and a lost finalization
-response is reconciled against the Server's current binding. Failures after
-GitHub mutation name the created or possibly-created repository and never claim
-that it was rolled back. The legacy managed `--org`/default-org path remains
-available for existing workflows.
-
-The Seed workflow records merged Phase 1 authority in
-`<tree>/.first-tree/progress.md`: one versioned Seed marker, the checked Phase 1
-line, the explicit Team id, sorted canonical source identities with the exact
-commits used for evidence, and the approved top-level domains. A later process
-or agent resumes Phase 2 only after a fresh `tree seed --team` result matches
-the Tree origin/branch, that exact branch is strictly fetched, the progress
-ledger matches the same explicit sources, and every recorded commit remains
-readable. Transcript text, private caches, a familiar directory shape, and the
-current source head are not recovery authority; any binding, role, source
-identity, or recorded-commit mismatch fails closed.
-
-Before any GitHub repository write, the bound path reads the admin-only raw
-Context Tree setting. An HTTP 404 from that endpoint identifies an older Server
-without conditional-finalization support, so the command uses the legacy safe
-settings GET to classify the current state. A valid active binding still gets
-the normal existing-binding refusal; if the fallback confirms an unbound state,
-a non-`--rebind` invocation fails before looking up the GitHub App installation
-or creating a repository and requires a Server upgrade. With `--rebind`, the
-caller has explicitly authorized replacement and may continue through the
-compatible legacy write. Invalid fallback data and every other raw-read failure
-remain fail-stop.
-
-A valid branch-only setting remains unbound. Its branch is retained exactly and
-used for `git init`, the generated validation workflow filter, the final
-repo-and-branch binding, and the success summary; an absent setting uses
-`main`. Any invalid historical repo or branch fails closed before repository
-creation so an administrator can repair it without leaving remote side
-effects.
-
-Without `--rebind`, final binding uses the dedicated admin-only endpoint:
-
-```http
-POST /api/v1/orgs/:orgId/settings/context_tree/initialize
-Content-Type: application/json
-
-{"repo":"https://github.com/acme/tree.git","branch":"trunk","expectedUnboundBranch":"trunk"}
-```
-
-The Server acquires the organization settings parent lock and commits only if
-the setting is still unbound at exactly `expectedUnboundBranch`, the branch read
-during preflight. A competing full binding or branch-only change returns 409
-and is left unchanged. This dedicated endpoint also prevents an older Server
-from interpreting conditional finalization as an ordinary unconditional
-settings write. `--rebind` intentionally bypasses this compare-and-set path and
-uses the generic `PUT /api/v1/orgs/:orgId/settings/context_tree` with only
-`repo` and `branch` to replace the binding directly. The CLI strictly validates
-the final response before reporting success.
-
-Repository creation and push happen before final binding, so a finalization
-failure can leave the new repository unbound. When that happens, the CLI says
-the repository was created but not bound, includes the repo URL, and tells you
-to delete an empty repo manually instead of relying on the command to clean it
-up. A 409 from the non-rebind finalization POST has a known conflict outcome:
-the competing setting was preserved, and the CLI requires reading the
-organization's current Context Tree setting first without suggesting a retry or
-overwrite command. A finalization 404 during a rolling Server change reports
-that no binding was written and requires an upgrade plus read-back, also
-without an overwrite command. Other HTTP failures require read-back before
-retrying. A network failure, timeout, or invalid/unconfirmed response has an
-unknown write outcome and likewise requires read-back first.
-The error identifies the exact organization, repository, and retained branch.
-For an unknown outcome it also shows the exact recovery form `first-tree org
-bind-tree <repo> --org <orgId> --branch <branch>`, but explicitly makes running
-it conditional on read-back first confirming that the setting is still
-unbound.
-
-`first-tree tree verify` applies the current strict structural policy. Normal
-content requires parseable YAML frontmatter with non-empty `title` and `owners`;
-`description` and `soft_links`, when present, must have valid shapes. The
-separate member-node contract remains in force, while archive/supporting and
-repo-infrastructure Markdown are not treated as normal nodes.
-
-Broken `soft_links`, tree-local path escapes, and normal links into
-`raw-context/` fail verification. Markdown links are parsed structurally, but
-an otherwise tree-local Markdown target may be absent; external links, anchors,
-and plain prose that explains the archive class remain allowed. JSON output
-preserves the existing summary and adds stable findings plus per-class scan
-counts. Context Tree domain directories must not be symlinks; Markdown file
-symlinks are validated, must resolve to regular Markdown files, and must stay
-inside the tree without crossing content classes, except for the managed
-root-level `WHITEPAPER.md` pointer. That historical runtime-managed pointer
-remains exempt for compatibility only; writers must not add it to new trees.
-This is a breaking tightening for trees that relied on legacy metadata
-or normal-to-archive links: mechanical syntax can be corrected directly, while
-ownership assignments and promotion of durable archive content require human
-or source-backed decisions. Run `first-tree tree verify --help` for options.
-
-`first-tree tree local resolve --ensure --intent read|write` is the narrow
-managed-Agent guard for Local Context. It accepts no caller path and resolves
-only `<agent-workspace>/local-context/` from the active runtime Agent identity.
-It compares the stable Agent name, UUID, Server URL, source kind, fixed path,
-and runtime session proof; requires the Agent name to be one non-hidden,
-platform-independent member-directory segment; rejects symlinks, special files, escapes, oversized
-trees, corrupt/unknown remote-observed state, and any binding state other than
-authoritative `unbound`; and lazily fills only missing deterministic scaffold
-files. Read intent refuses an invalid Tree. Write intent may return
-`repairOnly: true` so the caller can repair the live files, but it does not edit
-business content. The guard reads Server binding both before and after
-scaffold/verification. A newly observed remote binding is recorded through the
-same Client source-publication lock used by runtime projection, then Local is
-frozen.
-
-Local Context is Agent-private, shared only among that Agent's Chats, and uses
-no content lock, snapshot, candidate, fingerprint, journal, rollback, Git, or
-per-write approval. Writers edit the live Tree directly, re-read changed nodes
-for semantic policy checks, run full `tree verify`, and call the guard again.
-Readers verify before reading and again before using content. Last-write-wins,
-moving reads, and crash-left repair are explicit V0 limitations.
-
-`first-tree tree tree [path]` resolves `path` relative to the current
-working directory, then renders from the current git repository root down
-to that target directory and its descendants. Without `path`, the target is
-the current directory. The target must be an existing directory inside the
-current git repo.
-
-`--tree-path <root>` selects filesystem mode. In this mode `path` is resolved
-relative to the explicit Tree root, the root must be a real directory rather
-than a symlink, and the command performs no Git discovery, pull, branch lookup,
-snapshot identity, or attribution. Human output begins with
-`Mode: filesystem`; JSON reports `mode: "filesystem"`, `branch: null`, and
-`readSnapshot: null`. This is the hierarchy mode used after the Local guard
-returns a trusted live root and it remains usable when Git is absent from
-`PATH`.
-
-Directory nodes come from that directory's `NODE.md`. Leaf nodes come from
-Markdown files other than `NODE.md`, `AGENTS.md`, and `CLAUDE.md`. A
-Markdown file is renderable only when its YAML frontmatter has a non-empty
-string `title` and a non-empty array `owners`; `description` is optional.
-The `owners` field is used for filtering and included in JSON, but is not
-shown in human output. Hidden paths and common generated directories
-(`node_modules`, `__pycache__`, `dist`, `build`, `.next`, `.turbo`) are
-skipped.
-
-Human output starts with the Context Tree git checkout branch, then the
-rendered tree. When the current branch is not exactly `main`, `master`, or
-`origin/main`, the branch line is followed by a stale-tree warning:
-Detached HEAD checkouts whose commit matches `refs/remotes/origin/main` are
-reported as `origin/main`.
-
-```text
-Branch: feature/stale-tree
-Warning: current branch "feature/stale-tree" is not main/master; it may be stale. Switch to main/master.
-```
-
-An exact snapshot created by `tree read` is recognized through its local Git
-metadata. For that checkout, `tree tree` never pulls, even when `--no-pull` is
-omitted; it verifies that HEAD still equals the activated exact commit before
-returning content. Human output reports `snapshot:<short-sha>`, Team, binding,
-and the full exact commit with no stale-branch warning. Managed workspace
-checkouts retain the existing pull-before-selector and stale-local fallback
-semantics.
-
-The rendered tree's node labels use:
-
-```text
-relative/path/ [Title] -> Description
-relative/path.md [Title]
-```
-
-Directory labels end with `/`. The repository root line uses the repo
-directory name, for example `context-tree/ [Context Tree] -> Root
-index for the First Tree context tree.`. When `description` is missing,
-the `-> Description` suffix is omitted.
-
-Options:
-
-- `-L, --level <depth>` — maximum descendant depth below the target directory. Ancestors from the git repo root to the target are always kept. For path-tolerant CLI use, `tree tree -L docs/development` is treated as `tree tree docs/development`; `tree tree -L 2 docs/development` applies depth `2` to that path.
-- `-P, --pattern <pattern>` — case-sensitive shell-style glob filter matched against relative path, filename, `title`, and `description`; matching descendants keep their ancestors visible.
-- `--tree-path <root>` — browse an explicit filesystem Context Tree without Git discovery or refresh.
-
-With global `--json` or `FIRST_TREE_JSON=1`, `first-tree tree tree`
-emits a single `{ ok: true, data }` envelope on stdout. `data.root` is the
-git repo root, `data.target` is the resolved target directory relative to
-that root, and `data.options` records the parsed `level`, `pattern`, and
-effective `path`. `data.branch` reports the current tree checkout as
-`{ name, isMainline, warning }`; `warning` is `null` for `main`, `master`,
-and `origin/main`, including detached HEAD checkouts that match
-`refs/remotes/origin/main`; otherwise it contains the same stale-tree warning
-string shown in human mode. `data.readSnapshot` is `null` for a managed
-checkout and contains the activated `{ teamId, binding, commit, snapshotPath }`
-identity for a BYO task snapshot. `data.tree` contains the same filtered hierarchy as
-structured nodes with `kind`, `name`, `relativePath`, `depth`, `metadata`,
-`hasNode`, and `children` fields; `metadata` includes `title`, optional
-`description`, and `owners`. Human tree text and branch warnings are not
-written to stderr in JSON mode, so stdout stays reserved for machine-readable
-JSON.
-
-`first-tree tree io` lists the **calling agent's own** durable Context Tree
-read/write events. It is the supported way to recover which tree nodes an agent
-actually opened, instead of mining local runtime transcripts. The underlying
-`context_tree_io_events` rows are recorded at tool-execution time across every
-runtime and deliberately outlive session timeline rows, which are dropped when a
-session is terminated or its agent switches runtime.
-
-This command speaks on the runtime agent's behalf: it resolves the local agent
-(`--agent <name>`, otherwise `FIRST_TREE_AGENT_ID`) and sends that agent's
-selector plus its runtime-session proof. It is self-scoped by construction — an
-agent reads its own IO and never another agent's. Team-wide aggregation stays on
-the member-authenticated Context Tree snapshot surface.
-
-Filters are `--chat`, `--action read|write`, `--since`, and `--until`
-(RFC 3339). `--limit` accepts 1-200 and defaults to 50. Results are newest
-first, paginated by an opaque `--cursor`; human mode prints the continuation
-cursor when more results exist. `--all` follows pagination automatically but
-stops after 50 pages and says so, so one invocation can never walk an unbounded
-feed.
-
-Human output is one line per event: timestamp, action, target kind, target
-path, and derivation source. JSON mode returns `{ items, nextCursor }`, adding
-`truncated: true` when `--all` hit its page bound. Each item carries
-`treeHeadCommit` when the runtime observed one, which identifies the candidate
-commit for recovering the node content that was read; it is not a claim that a
-dirty working file matched that commit.
 
 ## Environment variables
 
@@ -2241,8 +1425,8 @@ channel; channel identity comes from the installed package / binary
 | `FIRST_TREE_UPDATE_RESTART_QUIET_SECONDS` | Quiet window the upgrade flow waits for before restarting. |
 | `FIRST_TREE_UPDATE_PROMPT_TIMEOUT_SECONDS` | Interactive upgrade prompt timeout. |
 | `FIRST_TREE_UPDATE_POLICY` | `auto` / `prompt` / `off`. Persisted via `first-tree config set update.policy ...`. |
-| `FIRST_TREE_CONTEXT_TREE_REPOSITORY` | GitHub `OWNER/REPO` enabling external Context Tree mode. Persisted via `first-tree config set context_tree.repository ...`; see [config](#config). |
-| `FIRST_TREE_CONTEXT_TREE_REF` | Branch for external Context Tree mode; unset follows the repository's default branch. Persisted via `first-tree config set context_tree.ref ...`; see [config](#config). |
+| `FIRST_TREE_CONTEXT_TREE_REPOSITORY` | GitHub `OWNER/REPO` every Agent on this machine uses instead of its Team Context Tree binding. Persisted via `first-tree config set context_tree.repository ...`; see [Context Tree](#context-tree). |
+| `FIRST_TREE_CONTEXT_TREE_REF` | Context Tree branch when the Team binding does not pin one; unset follows the repository's default branch. Persisted via `first-tree config set context_tree.ref ...`; see [Context Tree](#context-tree). |
 
 ### Agent runtime (injected by the daemon into agent processes)
 
@@ -2491,11 +1675,14 @@ See [observability.md](observability.md) for the full config reference, backend 
 │       └── <name>/
 │           └── agent.yaml                         # agentId + runtime
 ├── data/
-│   ├── context-tree-repos/                        # legacy shared Context Tree pool (retained for old installs; new clones live per-agent)
+│   ├── context-tree/bin/context-tree              # First Tree's `context-tree` shim (first on every Agent's PATH)
+│   ├── context-tree-connections.json              # Skills and connections First Tree wrote, per workspace
+│   ├── context-tree-repos/                        # legacy shared Context Tree pool (retained for old installs; unused)
 │   ├── sessions/                                  # per-agent session registry
 │   └── workspaces/
 │       └── <agent-name>/                          # per-agent home (cwd is shared across chats)
-│           ├── context-tree/                      # agent-managed Context Tree clone (agent clones/pulls it per its briefing)
+│           ├── .context-tree.json                 # Context Tree connection (written by `context-tree connect`)
+│           ├── .claude/skills/, .agents/skills/   # workspace Skills, including the packaged context-tree-* Skills
 │           └── worktrees/                         # per-task worktrees the agent creates and cleans up
 ├── state/
 │   ├── daemon-runtime.lock                        # authoritative single runtime owner for this resolved home
