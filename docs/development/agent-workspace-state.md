@@ -1,3 +1,8 @@
+---
+title: "Agent Workspace State Files"
+description: "CLI-owned state files under an agent workspace: managed Skill projection, session bootstrap, and workspace layout."
+---
+
 # Agent Workspace State Files
 
 This page documents the CLI-owned state under an agent workspace. Read it

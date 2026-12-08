@@ -60,7 +60,7 @@ Operator-only flows such as `login`, `daemon install`, and `agent create` belong
 - `packages/web/` — `@first-tree/web` React workspace
 - `packages/skill-evals/` — eval tooling for repo-local skills
 - `packages/qa/` — internal QA workflow assets for agent-run validation
-- `docs/` — user, operator, development, migration, and troubleshooting docs
+- `docs/` — First Tree's Context Tree (root `docs/NODE.md`): product decisions, system architecture and contracts, open-source rules, plus user, operator, development, migration, and troubleshooting guides. Update the affected page in the same PR as the behavior change; `pnpm check:docs-tree` must pass. The repo is public: no strategy, go-to-market, customer, or private team context.
 - `skills/` — repo-local skill payloads
 
 ## Architecture Rules

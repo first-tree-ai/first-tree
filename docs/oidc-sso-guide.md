@@ -1,3 +1,8 @@
+---
+title: "OIDC SSO for Private Deployments"
+description: "Configuring OpenID Connect single sign-on for private deployments."
+---
+
 # OIDC SSO for Private Deployments
 
 This guide covers configuring OpenID Connect (OIDC) single sign-on for

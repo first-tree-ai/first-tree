@@ -1,3 +1,8 @@
+---
+title: "WSL2 Troubleshooting"
+description: "Known WSL2-only issues and their fixes."
+---
+
 # WSL2 Troubleshooting
 
 Known issues that only occur on WSL2 (and their fixes). If you are not on

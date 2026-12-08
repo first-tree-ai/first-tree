@@ -1,3 +1,8 @@
+---
+title: "Google OAuth operator setup"
+description: "Google OpenID Connect sign-in: requested scopes and operator setup."
+---
+
 # Google OAuth operator setup
 
 First Tree uses the Google OpenID Connect Authorization Code flow for sign-in

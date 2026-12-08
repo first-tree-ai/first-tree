@@ -1,3 +1,8 @@
+---
+title: "CLI Reference"
+description: "Full first-tree command surface, namespaces, flags, and environment variables."
+---
+
 # CLI Reference
 
 The full command surface for `first-tree`. Every command listed here is in

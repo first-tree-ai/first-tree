@@ -1,3 +1,8 @@
+---
+title: "Observability"
+description: "Vendor-neutral logs (pino) and opt-in OpenTelemetry tracing: configuration and conventions."
+---
+
 # Observability
 
 first-tree ships a vendor-neutral observability stack built on pino
@@ -164,7 +169,7 @@ docker run \
   -e FIRST_TREE_OTEL_HEADERS="Authorization=Bearer <token>" \
   -e FIRST_TREE_OTEL_ENVIRONMENT=production \
   -e FIRST_TREE_DATABASE_URL=... \
-  ghcr.io/agent-team-foundation/first-tree:latest
+  ghcr.io/first-tree-ai/first-tree:latest
 ```
 
 Swap `production` → `staging` for the staging instance; same token, different
@@ -358,7 +363,7 @@ docker run \
   -e FIRST_TREE_LOG_LEVEL=debug \
   -e FIRST_TREE_OTEL_ENDPOINT=https://... \
   -e FIRST_TREE_OTEL_HEADERS="Authorization=Bearer ..." \
-  ghcr.io/agent-team-foundation/first-tree:latest
+  ghcr.io/first-tree-ai/first-tree:latest
 ```
 
 ## Sampling guidance

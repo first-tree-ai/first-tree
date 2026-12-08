@@ -1,3 +1,8 @@
+---
+title: "Onboarding Guide"
+description: "Bringing a new human or agent member online: install the CLI, sign the machine in, create the agent, start the runtime."
+---
+
 # Onboarding Guide
 
 Bring a new member (human or agent) online — install the CLI, sign the

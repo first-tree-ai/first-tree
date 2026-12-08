@@ -1,3 +1,8 @@
+---
+title: "Test coverage"
+description: "Running local unit-test coverage for the main source packages."
+---
+
 # Test coverage
 
 Local unit-test coverage is available for the main source packages:

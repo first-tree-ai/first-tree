@@ -1,3 +1,8 @@
+---
+title: "Quickstart"
+description: "Walkthrough from a new account to a working chat with the first agent."
+---
+
 # Quickstart
 
 A walkthrough that takes a brand-new account from signup to a working chat
