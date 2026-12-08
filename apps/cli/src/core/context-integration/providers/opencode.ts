@@ -52,6 +52,8 @@ type ManifestSkill = {
   file: string;
   /** Hash of the content this install wrote, used to prove we still own it. */
   installedSha256: string;
+  /** Whether the user changed the file after this install wrote it. */
+  userEdited: boolean;
   previous: PreviousFile;
 };
 
@@ -62,6 +64,11 @@ type OpenCodeInstallManifest = {
   marketplaceName: string;
   /** Exact plugin spec entry this install appended to the singular `plugin` array. */
   pluginSpec: string;
+  /**
+   * Whether this install actually added the `plugin` entry. A user entry that
+   * already registered the same spec is theirs, and uninstall must keep it.
+   */
+  pluginEntryOwned: boolean;
   configPath: string;
   configFileExisted: boolean;
   /** Whether the config already had a `plugin` key before this install. */
@@ -197,6 +204,10 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
       pluginName: request.pluginName,
       marketplaceName: request.marketplaceName,
       pluginSpec: pluginRoot,
+      // An entry we found already registered belongs to the user unless an
+      // earlier install of ours recorded it as ours — carrying that forward is
+      // what keeps a re-install of our own entry removable by uninstall.
+      pluginEntryOwned: alreadyRegistered ? previousManifest?.pluginEntryOwned === true : true,
       configPath,
       // Keep the ORIGINAL pre-install flags across re-installs, so uninstall
       // still restores the profile to its true starting state.
@@ -207,7 +218,9 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
 
     for (const entry of planned) {
       mkdirSync(entry.skill.dir, { recursive: true });
-      writeFileSync(entry.skill.file, entry.content, "utf8");
+      // A user edit between installs is theirs now; a re-install must not
+      // overwrite it, and uninstall will leave it in place.
+      if (!entry.keepExisting) writeFileSync(entry.skill.file, entry.content, "utf8");
     }
     if (!alreadyRegistered) {
       writeOpenCodeConfig(configPath, { ...existing.config, plugin: [...withoutPrevious, pluginRoot] });
@@ -237,7 +250,12 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
       const nextConfig: JsonObject = { ...existing.config };
       // Restore the exact pre-install shape: drop the key this install added,
       // keep an emptied key that already existed.
-      if (remaining.length === 0 && manifest !== null && manifest.pluginKeyExisted === false) {
+      if (
+        remaining.length === 0 &&
+        manifest !== null &&
+        manifest.pluginKeyExisted === false &&
+        manifest.pluginEntryOwned
+      ) {
         delete nextConfig.plugin;
       } else {
         nextConfig.plugin = remaining;
@@ -254,6 +272,9 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
     // created it and nothing else lives in it — never recursively.
     const skills = manifest?.skills ?? OPENCODE_SKILL_NAMES.map((skill) => legacySkillRecord(configDir, skill));
     for (const skill of skills) {
+      // The user's edited file is not ours to restore or delete; leave both the
+      // file and the directory that holds it untouched.
+      if (skill.userEdited) continue;
       if (existsSync(skill.file) && sha256(readFileSync(skill.file)) === skill.installedSha256) {
         if (skill.previous.existed) {
           writeFileSync(skill.file, skill.previous.content ?? "", "utf8");
@@ -359,7 +380,7 @@ function isOwnedEntry(
   const identity = pluginSpecIdentity(entry);
   if (identity === null) return false;
   const normalized = normalizePluginSpec(identity, configDir);
-  if (manifest !== null) return normalized === resolve(manifest.pluginSpec);
+  if (manifest !== null) return manifest.pluginEntryOwned && normalized === resolve(manifest.pluginSpec);
   // Legacy install with no manifest: fall back to a whole-path-component match
   // (`.../plugins/first-tree-context`), still never a substring of the spec.
   return basename(normalized) === pluginName && basename(dirname(normalized)) === "plugins";
@@ -370,7 +391,7 @@ function planSkill(
   configDir: string,
   skill: string,
   previousManifest: OpenCodeInstallManifest | null,
-): { skill: ManifestSkill; content: string } {
+): { skill: ManifestSkill; content: string; keepExisting: boolean } {
   const dir = join(configDir, "skills", skill);
   const file = join(dir, "SKILL.md");
   const content = readFileSync(join(pluginRoot, "skills", skill, "SKILL.md"), "utf8");
@@ -382,14 +403,23 @@ function planSkill(
     : existsSync(file)
       ? { existed: true, content: readFileSync(file, "utf8") }
       : { existed: false };
+  // If the file on disk is no longer what the last install wrote, the user
+  // edited it; carry that fact forward so neither a re-install nor uninstall
+  // overwrites it.
+  const userEdited =
+    prior !== undefined && existsSync(file) && sha256(readFileSync(file)) !== prior.installedSha256
+      ? true
+      : prior?.userEdited === true;
   return {
     content,
+    keepExisting: userEdited,
     skill: {
       name: skill,
       dir,
       dirExisted: prior ? prior.dirExisted : existsSync(dir),
       file,
       installedSha256: sha256(content),
+      userEdited,
       previous,
     },
   };
@@ -411,6 +441,7 @@ function legacySkillRecord(configDir: string, skill: string): ManifestSkill {
     dirExisted: true,
     file,
     installedSha256,
+    userEdited: false,
     previous: { existed: false },
   };
 }
@@ -452,6 +483,7 @@ function readInstallManifest(manifestPath: string): OpenCodeInstallManifest | nu
       dirExisted,
       file,
       installedSha256,
+      userEdited: raw.userEdited === true,
       previous: content === undefined ? { existed: previous.existed } : { existed: previous.existed, content },
     });
   }
@@ -461,6 +493,7 @@ function readInstallManifest(manifestPath: string): OpenCodeInstallManifest | nu
     pluginName: typeof parsed.pluginName === "string" ? parsed.pluginName : "",
     marketplaceName: typeof parsed.marketplaceName === "string" ? parsed.marketplaceName : "",
     pluginSpec: parsed.pluginSpec,
+    pluginEntryOwned: parsed.pluginEntryOwned === true,
     configPath: parsed.configPath,
     configFileExisted: parsed.configFileExisted === true,
     pluginKeyExisted: parsed.pluginKeyExisted === true,
@@ -526,8 +559,23 @@ function stripJsonComments(source: string): string {
       index += 1;
       continue;
     }
+    // Trailing commas are legal JSONC and common after an edit, but only the
+    // comma that sits outside a string directly before `}`/`]` may go: a comma
+    // inside a string value is content and must survive byte-for-byte.
+    if (char === ",") {
+      let lookahead = index + 1;
+      while (
+        lookahead < source.length &&
+        (source[lookahead] === " " ||
+          source[lookahead] === "\t" ||
+          source[lookahead] === "\r" ||
+          source[lookahead] === "\n")
+      ) {
+        lookahead += 1;
+      }
+      if (source[lookahead] === "}" || source[lookahead] === "]") continue;
+    }
     out += char;
   }
-  // Trailing commas are legal JSONC and common after an edit.
-  return out.replace(/,(\s*[}\]])/gu, "$1");
+  return out;
 }
