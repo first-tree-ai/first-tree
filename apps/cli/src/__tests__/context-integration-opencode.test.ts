@@ -241,4 +241,72 @@ describe("OpenCode install lifecycle", () => {
 
     expect(pluginList(configDir).filter((entry) => entry === spec)).toHaveLength(1);
   });
+
+  it("leaves a user's own tuple entry alone when uninstalling an install that never added it", () => {
+    const configDir = temporaryDir("first-tree-opencode-user-tuple-");
+    const marketplaceRoot = buildMarketplace();
+    const spec = join(marketplaceRoot, "plugins", PLUGIN_NAME);
+    const original = { model: "anthropic/claude-sonnet-4", plugin: [[spec, { userOption: true }]] };
+    writeConfig(configDir, original);
+
+    installInto(configDir, marketplaceRoot);
+    uninstallFrom(configDir);
+
+    // The entry and its options are the user's, so they survive untouched.
+    expect(pluginList(configDir)).toEqual(original.plugin);
+  });
+
+  it("leaves a user's own bare-string entry alone when uninstalling an install that never added it", () => {
+    const configDir = temporaryDir("first-tree-opencode-user-string-");
+    const marketplaceRoot = buildMarketplace();
+    const spec = join(marketplaceRoot, "plugins", PLUGIN_NAME);
+    const original = { model: "anthropic/claude-sonnet-4", plugin: [spec] };
+    writeConfig(configDir, original);
+
+    installInto(configDir, marketplaceRoot);
+    uninstallFrom(configDir);
+
+    expect(pluginList(configDir)).toEqual(original.plugin);
+  });
+
+  it("keeps a skill file the user edited between installs and leaves it after uninstall", () => {
+    const configDir = temporaryDir("first-tree-opencode-edited-skill-");
+    const marketplaceRoot = buildMarketplace();
+    const skillFile = join(configDir, "skills", "first-tree-read", "SKILL.md");
+    const edited = "---\nname: first-tree-read\ndescription: user-edited loader\n---\n";
+    writeConfig(configDir, { model: "anthropic/claude-sonnet-4" });
+
+    installInto(configDir, marketplaceRoot);
+    writeFileSync(skillFile, edited, "utf8");
+    installInto(configDir, marketplaceRoot);
+
+    expect(readFileSync(skillFile, "utf8")).toBe(edited);
+
+    uninstallFrom(configDir);
+
+    expect(existsSync(skillFile)).toBe(true);
+    expect(readFileSync(skillFile, "utf8")).toBe(edited);
+  });
+
+  it("does not rewrite commas that live inside JSON strings", () => {
+    const configDir = temporaryDir("first-tree-opencode-string-comma-");
+    const marketplaceRoot = buildMarketplace();
+    writeFileSync(
+      configPathOf(configDir),
+      [
+        "{",
+        "  // keep this value verbatim",
+        '  "model": "anthropic/claude-sonnet-4",',
+        '  "instructions": ["notes/review,].md"],',
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+
+    installInto(configDir, marketplaceRoot);
+
+    const config = readConfig(configDir);
+    expect(config.instructions).toEqual(["notes/review,].md"]);
+    expect(config.model).toBe("anthropic/claude-sonnet-4");
+  });
 });
