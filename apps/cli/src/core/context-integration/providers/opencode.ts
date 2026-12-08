@@ -198,21 +198,21 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
     const isTargetSameAsPreviousOwned =
       previousManifest?.pluginEntryOwned === true &&
       resolve(previousManifest.pluginSpec) === pluginRoot &&
-      (previousManifest.writtenEntry === undefined || isEntryIdentical(matchingTargetEntry, previousManifest.writtenEntry));
+      (previousManifest.writtenEntry === undefined ||
+        isEntryIdentical(matchingTargetEntry, previousManifest.writtenEntry));
     const targetEntryOwned = alreadyRegistered ? isTargetSameAsPreviousOwned : true;
 
     // A re-install from a different payload must only remove the previous entry
     // IF the previous install actually owned it AND it still matches what was written.
     const shouldRemovePrevious =
-      previousManifest !== null &&
-      previousManifest.pluginEntryOwned &&
-      resolve(previousManifest.pluginSpec) !== pluginRoot;
+      previousManifest?.pluginEntryOwned && resolve(previousManifest.pluginSpec) !== pluginRoot;
 
     const withoutPrevious = shouldRemovePrevious
       ? pluginEntries.filter(
           (entry) =>
             !(
-              normalizePluginSpec(pluginSpecIdentity(entry) ?? "", configDir) === resolve(previousManifest.pluginSpec) &&
+              normalizePluginSpec(pluginSpecIdentity(entry) ?? "", configDir) ===
+                resolve(previousManifest.pluginSpec) &&
               (previousManifest.writtenEntry === undefined || isEntryIdentical(entry, previousManifest.writtenEntry))
             ),
         )
@@ -336,7 +336,7 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
 
 export function defaultOpenCodeConfigDir(): string {
   const override = process.env.OPENCODE_CONFIG_DIR;
-  if (override && override.trim()) return override;
+  if (override?.trim()) return override;
   return join(homedir(), ".config", "opencode");
 }
 
