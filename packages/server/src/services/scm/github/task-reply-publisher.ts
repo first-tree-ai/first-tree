@@ -24,8 +24,7 @@ import { organizations } from "../../../db/schema/organizations.js";
 import { uuidv7 } from "../../../uuid.js";
 import { agentNotLandingCampaignTrialCondition } from "../../agents/access-control.js";
 import { validateAgentRuntimeSession } from "../../agents/runtime/session.js";
-import { normalizeGithubRepo } from "../../context-tree/reviewer/github/pr.js";
-import { getOrgContextReviewRuntime } from "../../context-tree/settings.js";
+import { isBoundGithubContextTreeRepository } from "../../context-tree/settings.js";
 import { getTeamAgentUuid } from "../../team-agent-settings.js";
 import {
   createAppJwt,
@@ -428,14 +427,10 @@ async function assertCurrentAuthority(
     expectedInstallationId?: number;
   },
 ): Promise<{ owner: string; repo: string; installationId: number }> {
-  const runtime = await getOrgContextReviewRuntime(db, run.organizationId);
-  const isContextRepository =
-    runtime.bindingState === "bound" &&
-    runtime.provider === "github" &&
-    runtime.providerMatchesRepository &&
-    normalizeGithubRepo(runtime.repo) === run.repository;
-  const selectedAgentUuid = isContextRepository
-    ? runtime.contextReviewer.agentUuid
+  // The bound Context Tree repository has no automatic task (see
+  // `resolveGithubAppTaskAgent`), so no caller is selected for it.
+  const selectedAgentUuid = (await isBoundGithubContextTreeRepository(db, run.organizationId, run.repository))
+    ? null
     : await getTeamAgentUuid(db, run.organizationId);
   if (selectedAgentUuid !== input.callerAgentUuid) {
     throw forbidden("The caller is no longer the repository-scoped Agent selected for this task.");

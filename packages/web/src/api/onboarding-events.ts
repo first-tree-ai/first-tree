@@ -101,34 +101,3 @@ export async function reportOnboardingEvent(
 export async function postOnboardingStartChat(args: StartOnboardingChatArgs): Promise<StartOnboardingChatResult> {
   return api.post<StartOnboardingChatResult>("/me/onboarding/kickoff", args);
 }
-
-export type TreeSetupStartChatArgs = {
-  organizationId: string;
-  agentUuid: string;
-};
-
-export async function postTreeSetupStartChat(args: TreeSetupStartChatArgs): Promise<StartOnboardingChatResult> {
-  const { organizationId, ...body } = args;
-  return api.post<StartOnboardingChatResult>(
-    `/orgs/${encodeURIComponent(organizationId)}/context-tree/setup-chat`,
-    body,
-  );
-}
-
-export type TreeSetupStatus = {
-  needsTreeSetup: boolean;
-  hasTreeBinding: boolean;
-  hasTreeSetupStartChat: boolean;
-};
-
-export async function getTreeSetupStatus(organizationId: string): Promise<TreeSetupStatus> {
-  const params = new URLSearchParams({ organizationId });
-  const status = await api.get<TreeSetupStatus & { hasTreeSetupKickoff?: boolean }>(
-    `/me/onboarding/tree-setup-status?${params.toString()}`,
-  );
-  return {
-    needsTreeSetup: status.needsTreeSetup,
-    hasTreeBinding: status.hasTreeBinding,
-    hasTreeSetupStartChat: Boolean(status.hasTreeSetupStartChat ?? status.hasTreeSetupKickoff),
-  };
-}

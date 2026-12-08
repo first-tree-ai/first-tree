@@ -11,9 +11,6 @@ import { PREVIEW_CAPABILITIES } from "./setup-preview.js";
 type PreviewRole = "admin" | "member";
 
 const ORGANIZATION_ID = "org-preview";
-const PREVIEW_SETUP_PROMPT = `Connect this coding agent to Gandy's team Context Tree.
-
-Use First Tree to read the applicable Team context before acting, then continue the current task.`;
 
 export function SettingsContextTreePreviewPage() {
   const [searchParams] = useSearchParams();
@@ -36,7 +33,7 @@ export function SettingsContextTreePreviewPage() {
       <AuthContext.Provider value={auth}>
         <div data-settings-context-tree-preview={role} style={{ minHeight: "100vh", background: "var(--bg)" }}>
           <SettingsLayout activePathname="/settings/context">
-            <SettingsContextTreePage preparePrompt={async () => PREVIEW_SETUP_PROMPT} />
+            <SettingsContextTreePage />
           </SettingsLayout>
           <nav
             aria-label="Context Tree settings preview controls"
@@ -102,18 +99,6 @@ function createPreviewQueryClient(): QueryClient {
     repo: "https://github.com/agent-team-foundation/first-tree-context",
     branch: "main",
     provider: "github",
-  });
-  client.setQueryData(["context-reviewer", "candidates", ORGANIZATION_ID], {
-    items: [
-      {
-        uuid: "agent-reviewer",
-        name: "context-reviewer",
-        displayName: "Context Reviewer",
-        visibility: "organization",
-        runtime: { health: "ready", blockers: [] },
-      },
-    ],
-    blockers: [],
   });
   return client;
 }

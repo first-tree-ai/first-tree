@@ -22,8 +22,8 @@ import { FlowHint } from "../flow-ui.js";
 import { type TreeBindingPlan, useOnboardingFlow } from "../onboarding-flow.js";
 import { startChatErrorMessage } from "../provision-tree.js";
 import { resolveOnboardingAgent } from "../resolve-agent.js";
+import { ensureStartChatRepos, type StartChatAgent, startOnboardingChat } from "../start-chat.js";
 import { resolveInviteeStartChatState } from "../steps.js";
-import { ensureStartChatRepos, type StartChatAgent, startOnboardingChat } from "../tree-setup-chat.js";
 
 /** Shared "create chat + send start-chat bootstrap + finish" sequence for single-chat paths. */
 async function runStartChat(args: {

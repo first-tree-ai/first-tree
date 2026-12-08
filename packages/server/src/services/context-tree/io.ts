@@ -1,6 +1,5 @@
 import { posix } from "node:path";
 import {
-  type AgentContextTreeIoEvent,
   type ContextTreeIoAction,
   type ContextTreeIoBucket,
   type ContextTreeIoEvent,
@@ -19,14 +18,13 @@ import {
   type ToolFileRef,
   toolFileRefSchema,
 } from "@first-tree/shared";
-import { and, desc, eq, gte, inArray, lt, lte, or, type SQL, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, or, sql } from "drizzle-orm";
 import type { Database } from "../../db/connection.js";
 import { agents } from "../../db/schema/agents.js";
 import { chatMembership } from "../../db/schema/chat-membership.js";
 import { chats } from "../../db/schema/chats.js";
 import { contextTreeIoEvents } from "../../db/schema/context-tree-io-events.js";
 import { sessionEvents } from "../../db/schema/session-events.js";
-import { BadRequestError } from "../../errors.js";
 import { createLogger } from "../../observability/index.js";
 import { type TimingSink, timeSyncWithSink, timeWithSink } from "../../observability/timing.js";
 import { getOrgContextTreeBinding } from "./settings.js";
@@ -1260,112 +1258,4 @@ export async function buildContextTreeIoSummary(
     reconcileContextTreeWrites(db, organizationId, windowDays, gitWrites, downstreamOptions),
   );
   return { ...io, writes, writesTotal: writes.length };
-}
-
-/**
- * Agent-scoped Context Tree IO feed.
- *
- * Returns only the calling agent's own durable IO facts, newest first. This is
- * the read path a value audit uses instead of scanning local runtime
- * transcripts: `context_tree_io_events` outlives `session_events` (which are
- * dropped on session terminate / runtime switch), so historical exposure stays
- * answerable even when the surrounding decision stream is gone.
- *
- * Org-wide aggregation deliberately stays on the member-authenticated snapshot
- * endpoint — a runtime agent may read its own IO, never another agent's.
- */
-export type AgentContextTreeIoListOptions = {
-  organizationId: string;
-  agentId: string;
-  chatId?: string;
-  action?: ContextTreeIoAction;
-  since?: Date;
-  until?: Date;
-  limit: number;
-  cursor?: string;
-};
-
-type AgentContextTreeIoCursor = { createdAt: Date; id: string };
-
-function encodeIoCursor(row: { createdAt: Date; id: string }): string {
-  return Buffer.from(`${row.createdAt.toISOString()}|${row.id}`, "utf8").toString("base64url");
-}
-
-function decodeIoCursor(cursor: string): AgentContextTreeIoCursor {
-  const raw = Buffer.from(cursor, "base64url").toString("utf8");
-  const separator = raw.indexOf("|");
-  if (separator <= 0) throw new BadRequestError("Invalid Context Tree IO cursor");
-  const createdAt = new Date(raw.slice(0, separator));
-  const id = raw.slice(separator + 1);
-  if (Number.isNaN(createdAt.getTime()) || id.length === 0) {
-    throw new BadRequestError("Invalid Context Tree IO cursor");
-  }
-  return { createdAt, id };
-}
-
-export async function listAgentContextTreeIoEvents(
-  db: Database,
-  options: AgentContextTreeIoListOptions,
-): Promise<{ items: AgentContextTreeIoEvent[]; nextCursor: string | null }> {
-  const filters = [
-    eq(contextTreeIoEvents.organizationId, options.organizationId),
-    eq(contextTreeIoEvents.agentId, options.agentId),
-  ];
-  if (options.chatId) filters.push(eq(contextTreeIoEvents.chatId, options.chatId));
-  if (options.action) filters.push(eq(contextTreeIoEvents.action, options.action));
-  if (options.since) filters.push(gte(contextTreeIoEvents.createdAt, options.since));
-  if (options.until) filters.push(lte(contextTreeIoEvents.createdAt, options.until));
-  if (options.cursor) {
-    // Keyset pagination over the same (created_at DESC, id DESC) order the
-    // query sorts by, so a row inserted mid-scan can never shift a page.
-    const cursor = decodeIoCursor(options.cursor);
-    filters.push(
-      or(
-        lt(contextTreeIoEvents.createdAt, cursor.createdAt),
-        and(eq(contextTreeIoEvents.createdAt, cursor.createdAt), lt(contextTreeIoEvents.id, cursor.id)),
-      ) as SQL,
-    );
-  }
-
-  const rows = await db
-    .select({
-      id: contextTreeIoEvents.id,
-      chatId: contextTreeIoEvents.chatId,
-      action: contextTreeIoEvents.action,
-      source: contextTreeIoEvents.source,
-      runtimeProvider: contextTreeIoEvents.runtimeProvider,
-      targetKind: contextTreeIoEvents.targetKind,
-      targetPath: contextTreeIoEvents.targetPath,
-      treeRepoUrl: contextTreeIoEvents.treeRepoUrl,
-      treeBranch: contextTreeIoEvents.treeBranch,
-      metadata: contextTreeIoEvents.metadata,
-      createdAt: contextTreeIoEvents.createdAt,
-    })
-    .from(contextTreeIoEvents)
-    .where(and(...filters))
-    .orderBy(desc(contextTreeIoEvents.createdAt), desc(contextTreeIoEvents.id))
-    .limit(options.limit + 1);
-
-  const hasMore = rows.length > options.limit;
-  const page = hasMore ? rows.slice(0, options.limit) : rows;
-  const last = page[page.length - 1];
-  return {
-    items: page.map((row) => {
-      const headCommit = row.metadata?.repoHeadCommit;
-      return {
-        id: row.id,
-        chatId: row.chatId,
-        action: row.action as ContextTreeIoAction,
-        source: row.source as ContextTreeIoSource,
-        runtimeProvider: row.runtimeProvider,
-        targetKind: row.targetKind as ContextTreeIoTargetKind,
-        targetPath: row.targetPath,
-        treeRepoUrl: row.treeRepoUrl,
-        treeBranch: row.treeBranch,
-        treeHeadCommit: typeof headCommit === "string" && /^[0-9a-f]{40}$/.test(headCommit) ? headCommit : null,
-        createdAt: row.createdAt.toISOString(),
-      };
-    }),
-    nextCursor: hasMore && last ? encodeIoCursor(last) : null,
-  };
 }

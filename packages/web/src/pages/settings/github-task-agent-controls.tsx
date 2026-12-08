@@ -53,7 +53,6 @@ export function GithubTaskAgentControls({
       queryClient.setQueryData(["team-agent", "setting", organizationId], next);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["team-agent", "candidates", organizationId] }),
-        queryClient.invalidateQueries({ queryKey: ["context-reviewer", "candidates", organizationId] }),
         queryClient.invalidateQueries({ queryKey: setupCapabilitiesQueryKey(organizationId) }),
       ]);
     },
@@ -177,7 +176,7 @@ export function GithubTaskAgentControls({
             Only public Agents with a managed runtime appear here.
           </div>
           <div className="text-caption" style={{ color: "var(--fg-4)" }}>
-            Context Tree activity uses Context Reviewer. These roles must use different Agents.
+            Activity in the Context Tree repository is not handled automatically.
           </div>
         </div>
       )}

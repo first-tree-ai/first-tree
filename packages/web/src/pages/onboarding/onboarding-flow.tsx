@@ -28,15 +28,11 @@ import {
 } from "./steps.js";
 
 /**
- * How the tree-setup chat's Context Tree gets set up:
- * - `agentSeed` — DEFAULT for the Context-tab build CTA. No server-side
- *   provisioning; the agent (first-tree-seed) sets the tree up from its actual
- *   state — creating + binding it from zero, or filling a bound-but-empty tree.
+ * How the onboarding first chat relates to the Team Context Tree:
  * - `useBoundTree` — the onboarding wizard's bound-tree path (fill/update).
- * - `createBinding` — Cloud one-click provisions the binding first. Retained as
- *   a fallback; no longer the default build path.
+ * - `createBinding` — Cloud one-click provisions the binding first.
  */
-export type TreeBindingPlan = "agentSeed" | "useBoundTree" | "createBinding";
+export type TreeBindingPlan = "useBoundTree" | "createBinding";
 type OnboardingAnalyticsStep = StepId | "connect-code";
 
 export type OnboardingFlowValue = {
@@ -60,8 +56,6 @@ export type OnboardingFlowValue = {
   orgHasOtherMembers: boolean;
 
   computer: ComputerConnection;
-  /** Start preparing the one-time BYO bootstrap only after the member opens it. */
-  prepareByoBootstrap: () => void;
 
   agentDisplayName: string;
   setAgentDisplayName: (next: string) => void;
@@ -285,12 +279,8 @@ export function OnboardingFlowProvider({ path, children }: { path: OnboardingPat
     setActiveIndex(nextIndex);
   }, [activeIndex, activeStep, activeStepIsVisible, path, reportStepEvent, sequence]);
 
-  const [byoBootstrapRequested, setByoBootstrapRequested] = useState(false);
-  const prepareByoBootstrap = useCallback(() => setByoBootstrapRequested(true), []);
-
   // The member recommendation needs live Computer readiness, but it must not
-  // mint a short-lived connect code merely because the page opened. The BYO
-  // branch requests that artifact only when the member actually enters it.
+  // mint a short-lived connect code merely because the page opened.
   const computerEnabled =
     activeStep === "get-started" ||
     activeStep === "connect-computer" ||
@@ -298,8 +288,7 @@ export function OnboardingFlowProvider({ path, children }: { path: OnboardingPat
     activeStep === "start-chat";
   const computer = useComputerConnection(computerEnabled, {
     onTokenMintFailed: () => reportStepFailure("connect_token_mint_failed", { step: "connect-computer" }),
-    allowBootstrapMint: activeStep !== "get-started" || byoBootstrapRequested,
-    prepareBootstrapWhenConnected: activeStep === "get-started" && byoBootstrapRequested,
+    allowBootstrapMint: activeStep !== "get-started",
     requireExplicitSelectionWhenMultiple: activeStep === "create-agent",
   });
 
@@ -456,7 +445,6 @@ export function OnboardingFlowProvider({ path, children }: { path: OnboardingPat
       teamDisplayName,
       orgHasOtherMembers,
       computer,
-      prepareByoBootstrap,
       agentDisplayName,
       setAgentDisplayName,
       visibility,
@@ -495,7 +483,6 @@ export function OnboardingFlowProvider({ path, children }: { path: OnboardingPat
       teamDisplayName,
       orgHasOtherMembers,
       computer,
-      prepareByoBootstrap,
       agentDisplayName,
       visibility,
       agentPhase,

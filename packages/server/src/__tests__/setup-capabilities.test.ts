@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { agents } from "../db/schema/agents.js";
 import { clients } from "../db/schema/clients.js";
 import { githubAppInstallations } from "../db/schema/github-app-installations.js";
@@ -26,11 +26,6 @@ const githubAppCredentials = {
   privateKeyPem: githubAppPrivateKey,
   slug: "first-tree-test",
   webhookSecret: "setup-webhook-secret",
-};
-const githubAppCredentialsWithoutSlug = {
-  appId: githubAppCredentials.appId,
-  privateKeyPem: githubAppCredentials.privateKeyPem,
-  webhookSecret: githubAppCredentials.webhookSecret,
 };
 
 type Scenario = Awaited<ReturnType<typeof createScenario>>;
@@ -268,7 +263,6 @@ async function seedGitlabReview(
 function project(
   app: FastifyInstance,
   scenario: Scenario,
-  probeGithubReview?: () => Promise<never | "ready" | "permission_required" | "repo_not_covered" | "failed">,
   options: {
     githubAppCredentials?: {
       appId: string;
@@ -276,13 +270,11 @@ function project(
       slug?: string;
       webhookSecret?: string;
     };
-    githubFetch?: typeof fetch;
   } = { githubAppCredentials },
 ) {
   return getTeamSetupCapabilities(app.db, scenario.organizationId, {
     now: () => observedAt,
     ...options,
-    ...(probeGithubReview ? { probeGithubReview } : {}),
   });
 }
 
@@ -369,13 +361,6 @@ describe("Team setup capabilities", () => {
       contextTree: {
         binding: { state: "unbound" },
         blockers: [],
-        automaticReview: {
-          adoption: "unavailable",
-          health: "not_observed",
-          reviewerAgent: null,
-          blockers: [],
-          observedAt: observedAt.toISOString(),
-        },
       },
     });
   });
@@ -431,441 +416,70 @@ describe("Team setup capabilities", () => {
     });
   });
 
-  it("projects GitHub active, suspended, permission, coverage, and probe-failure states", async () => {
+  it("projects GitHub repository automation states and ignores leftover Context Reviewer rows", async () => {
     const app = getApp();
 
+    // Every scenario keeps a retired `context_tree_features` row with an
+    // enabled Reviewer: it must not add an automatic-review projection.
     const ready = await createScenario(app);
-    const readyReviewer = await createReviewer(app, ready);
-    await seedGithubReview(app, ready, { reviewer: readyReviewer });
-    const readyProjection = await project(app, ready, async () => "ready");
+    await seedGithubReview(app, ready, { reviewer: await createReviewer(app, ready) });
+    const readyProjection = await project(app, ready);
     expect(readyProjection.repositoryAutomation.providers[0]).toMatchObject({
       provider: "github",
       adoption: "enabled",
       health: "ready",
       blockers: [],
     });
-    expect(readyProjection).toMatchObject({
-      contextTree: {
-        binding: { state: "bound", provider: "github" },
-        automaticReview: {
-          adoption: "enabled",
-          health: "ready",
-          reviewerAgent: readyReviewer,
-          blockers: [],
-        },
+    expect(readyProjection.contextTree).toEqual({
+      binding: {
+        state: "bound",
+        provider: "github",
+        repo: expect.any(String),
+        branch: expect.any(String),
       },
+      blockers: [],
     });
 
     const suspended = await createScenario(app);
-    const suspendedReviewer = await createReviewer(app, suspended);
-    await seedGithubReview(app, suspended, { reviewer: suspendedReviewer, suspended: true });
-    const suspendedProbe = vi.fn(async () => "ready" as const);
-    const suspendedProjection = await project(app, suspended, suspendedProbe);
-    expect(suspendedProjection.repositoryAutomation.providers[0]).toMatchObject({
+    await seedGithubReview(app, suspended, { reviewer: await createReviewer(app, suspended), suspended: true });
+    expect((await project(app, suspended)).repositoryAutomation.providers[0]).toMatchObject({
       provider: "github",
       adoption: "enabled",
       health: "unavailable",
       blockers: [{ code: "github_app_suspended" }],
     });
-    expect(suspendedProjection).toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [{ code: "github_app_suspended" }],
-        },
-      },
-    });
-    expect(suspendedProbe).not.toHaveBeenCalled();
 
     const missingApp = await createScenario(app);
-    const missingAppReviewer = await createReviewer(app, missingApp);
-    await seedGithubReview(app, missingApp, { reviewer: missingAppReviewer });
-    const missingAppProbe = vi.fn(async () => "ready" as const);
-    const missingAppProjection = await project(app, missingApp, missingAppProbe, {
-      githubAppCredentials: undefined,
-    });
-    expect(missingAppProjection.repositoryAutomation.providers[0]).toMatchObject({
+    await seedGithubReview(app, missingApp, { reviewer: await createReviewer(app, missingApp) });
+    expect(
+      (await project(app, missingApp, { githubAppCredentials: undefined })).repositoryAutomation.providers[0],
+    ).toMatchObject({
       provider: "github",
       adoption: "enabled",
       health: "unavailable",
-      blockers: [
-        {
-          code: "github_app_not_configured",
-          resolutionOwner: "operator",
-          actionKind: null,
-        },
-      ],
+      blockers: [{ code: "github_app_not_configured", resolutionOwner: "operator", actionKind: null }],
     });
-    expect(missingAppProjection).toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [
-            {
-              code: "github_app_not_configured",
-              resolutionOwner: "operator",
-              actionKind: null,
-            },
-          ],
-        },
-      },
-    });
-    expect(missingAppProbe).not.toHaveBeenCalled();
-
-    const permission = await createScenario(app);
-    const permissionReviewer = await createReviewer(app, permission);
-    await seedGithubReview(app, permission, { reviewer: permissionReviewer, pullRequests: "read" });
-    const permissionProbe = vi.fn(async () => "ready" as const);
-    await expect(project(app, permission, permissionProbe)).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [{ code: "github_pull_requests_permission_required" }],
-        },
-      },
-    });
-    expect(permissionProbe).not.toHaveBeenCalled();
 
     const missingEvents = await createScenario(app);
-    const missingEventsReviewer = await createReviewer(app, missingEvents);
-    await seedGithubReview(app, missingEvents, { reviewer: missingEventsReviewer, events: [] });
-    const missingEventsProbe = vi.fn(async () => "ready" as const);
-    const missingEventsProjection = await project(app, missingEvents, missingEventsProbe);
-    expect(missingEventsProjection.repositoryAutomation.providers[0]).toMatchObject({
+    await seedGithubReview(app, missingEvents, { reviewer: await createReviewer(app, missingEvents), events: [] });
+    expect((await project(app, missingEvents)).repositoryAutomation.providers[0]).toMatchObject({
       provider: "github",
       adoption: "enabled",
       health: "unavailable",
-      blockers: [
-        {
-          code: "github_webhook_events_missing",
-          resolutionOwner: "operator",
-          actionKind: null,
-        },
-      ],
+      blockers: [{ code: "github_webhook_events_missing", resolutionOwner: "operator", actionKind: null }],
     });
-    expect(missingEventsProjection).toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [
-            {
-              code: "github_webhook_events_missing",
-              resolutionOwner: "operator",
-              actionKind: null,
-            },
-          ],
-        },
-      },
-    });
-    expect(missingEventsProbe).not.toHaveBeenCalled();
 
-    const missingCommentEvents = await createScenario(app);
-    const missingCommentEventsReviewer = await createReviewer(app, missingCommentEvents);
-    await seedGithubReview(app, missingCommentEvents, {
-      reviewer: missingCommentEventsReviewer,
+    const pullRequestOnly = await createScenario(app);
+    await seedGithubReview(app, pullRequestOnly, {
+      reviewer: await createReviewer(app, pullRequestOnly),
       events: ["pull_request"],
     });
-    const missingCommentEventsProbe = vi.fn(async () => "ready" as const);
-    const missingCommentEventsProjection = await project(app, missingCommentEvents, missingCommentEventsProbe);
-    expect(missingCommentEventsProjection.repositoryAutomation.providers[0]).toMatchObject({
+    expect((await project(app, pullRequestOnly)).repositoryAutomation.providers[0]).toMatchObject({
       provider: "github",
       adoption: "enabled",
       health: "ready",
       blockers: [],
     });
-    expect(missingCommentEventsProjection).toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [
-            {
-              code: "github_webhook_events_missing",
-              resolutionOwner: "operator",
-              actionKind: null,
-            },
-          ],
-        },
-      },
-    });
-    expect(missingCommentEventsProbe).not.toHaveBeenCalled();
-
-    const uncovered = await createScenario(app);
-    const uncoveredReviewer = await createReviewer(app, uncovered);
-    await seedGithubReview(app, uncovered, { reviewer: uncoveredReviewer });
-    await expect(project(app, uncovered, async () => "repo_not_covered")).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [{ code: "github_tree_repo_not_covered" }],
-        },
-      },
-    });
-
-    const failed = await createScenario(app);
-    const failedReviewer = await createReviewer(app, failed);
-    await seedGithubReview(app, failed, { reviewer: failedReviewer });
-    await expect(
-      project(app, failed, async () => {
-        throw new Error("GitHub unavailable");
-      }),
-    ).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "pending_verification",
-          blockers: [{ code: "provider_probe_failed", resolutionOwner: "operator", actionKind: null }],
-        },
-      },
-    });
-  });
-
-  it("uses a bounded exact-repo GitHub token preflight and maps live failures", async () => {
-    const app = getApp();
-    const response = (
-      status: number,
-      permissions: Record<string, "read" | "write" | "admin"> = {
-        metadata: "read",
-        pull_requests: "write",
-      },
-      repositorySelection: "all" | "selected" = "selected",
-    ) =>
-      new Response(
-        JSON.stringify({
-          token: "setup-token",
-          expires_at: "2026-07-23T09:00:00.000Z",
-          permissions,
-          repository_selection: repositorySelection,
-        }),
-        { status, headers: { "content-type": "application/json" } },
-      );
-
-    const ready = await createScenario(app);
-    const readyReviewer = await createReviewer(app, ready);
-    await seedGithubReview(app, ready, { reviewer: readyReviewer });
-    const readyFetch = vi.fn<typeof fetch>(async () => response(201));
-    await expect(
-      project(app, ready, undefined, { githubAppCredentials, githubFetch: readyFetch }),
-    ).resolves.toMatchObject({
-      contextTree: { automaticReview: { health: "ready", blockers: [] } },
-    });
-    expect(readyFetch).toHaveBeenCalledTimes(1);
-    const [, readyRequest] = readyFetch.mock.calls[0] ?? [];
-    expect(readyRequest?.signal).toBeInstanceOf(AbortSignal);
-    expect(JSON.parse(String(readyRequest?.body))).toEqual({
-      repositories: ["setup-context-tree"],
-      permissions: { metadata: "read", pull_requests: "write" },
-    });
-
-    const wrongOwner = await createScenario(app);
-    const wrongOwnerReviewer = await createReviewer(app, wrongOwner);
-    await seedGithubReview(app, wrongOwner, {
-      reviewer: wrongOwnerReviewer,
-      accountLogin: "different-owner",
-    });
-    const wrongOwnerFetch = vi.fn<typeof fetch>(async () => response(201));
-    await expect(
-      project(app, wrongOwner, undefined, { githubAppCredentials, githubFetch: wrongOwnerFetch }),
-    ).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [{ code: "github_tree_repo_not_covered" }],
-        },
-      },
-    });
-    expect(wrongOwnerFetch).not.toHaveBeenCalled();
-
-    const missingSlug = await createScenario(app);
-    const missingSlugReviewer = await createReviewer(app, missingSlug);
-    await seedGithubReview(app, missingSlug, { reviewer: missingSlugReviewer });
-    const missingSlugFetch = vi.fn<typeof fetch>(async () => response(201));
-    await expect(
-      project(app, missingSlug, undefined, {
-        githubAppCredentials: githubAppCredentialsWithoutSlug,
-        githubFetch: missingSlugFetch,
-      }),
-    ).resolves.toMatchObject({
-      repositoryAutomation: {
-        providers: [
-          {
-            provider: "github",
-            adoption: "enabled",
-            health: "ready",
-            blockers: [],
-          },
-          expect.any(Object),
-        ],
-      },
-      contextTree: {
-        automaticReview: {
-          health: "ready",
-          blockers: [],
-        },
-      },
-    });
-    expect(missingSlugFetch).toHaveBeenCalledTimes(1);
-
-    const permission = await createScenario(app);
-    const permissionReviewer = await createReviewer(app, permission);
-    await seedGithubReview(app, permission, { reviewer: permissionReviewer });
-    const permissionFetch = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(response(403))
-      .mockResolvedValueOnce(response(201, { metadata: "read", pull_requests: "read" }));
-    await expect(
-      project(app, permission, undefined, { githubAppCredentials, githubFetch: permissionFetch }),
-    ).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [{ code: "github_pull_requests_permission_required" }],
-        },
-      },
-    });
-    expect(permissionFetch).toHaveBeenCalledTimes(2);
-
-    const uncovered = await createScenario(app);
-    const uncoveredReviewer = await createReviewer(app, uncovered);
-    await seedGithubReview(app, uncovered, { reviewer: uncoveredReviewer });
-    const uncoveredFetch = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(response(422))
-      .mockResolvedValueOnce(response(201))
-      .mockResolvedValueOnce(response(404));
-    await expect(
-      project(app, uncovered, undefined, { githubAppCredentials, githubFetch: uncoveredFetch }),
-    ).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [{ code: "github_tree_repo_not_covered" }],
-        },
-      },
-    });
-    expect(uncoveredFetch).toHaveBeenCalledTimes(3);
-    const uncoveredSignals = uncoveredFetch.mock.calls.map(([, request]) => request?.signal);
-    expect(uncoveredSignals.every((signal) => signal === uncoveredSignals[0])).toBe(true);
-
-    const ambiguous = await createScenario(app);
-    const ambiguousReviewer = await createReviewer(app, ambiguous);
-    await seedGithubReview(app, ambiguous, { reviewer: ambiguousReviewer });
-    const ambiguousFetch = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(response(404))
-      .mockResolvedValueOnce(response(201, { metadata: "read", pull_requests: "write" }, "all"));
-    await expect(
-      project(app, ambiguous, undefined, { githubAppCredentials, githubFetch: ambiguousFetch }),
-    ).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "pending_verification",
-          blockers: [{ code: "provider_probe_failed", resolutionOwner: "operator", actionKind: null }],
-        },
-      },
-    });
-
-    const failed = await createScenario(app);
-    const failedReviewer = await createReviewer(app, failed);
-    await seedGithubReview(app, failed, { reviewer: failedReviewer });
-    const failedFetch = vi.fn<typeof fetch>(async () => response(503));
-    await expect(
-      project(app, failed, undefined, { githubAppCredentials, githubFetch: failedFetch }),
-    ).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "pending_verification",
-          blockers: [{ code: "provider_probe_failed", resolutionOwner: "operator", actionKind: null }],
-        },
-      },
-    });
-  });
-
-  it("does not run GitHub live coverage until the App and saved Reviewer are stable", async () => {
-    const app = getApp();
-    const missingInstallation = await createScenario(app);
-    const missingInstallationReviewer = await createReviewer(app, missingInstallation);
-    await seedGithubReview(app, missingInstallation, { reviewer: missingInstallationReviewer });
-    await app.db
-      .delete(githubAppInstallations)
-      .where(eq(githubAppInstallations.hubOrganizationId, missingInstallation.organizationId));
-    const missingInstallationProbe = vi.fn(async () => "ready" as const);
-    await expect(project(app, missingInstallation, missingInstallationProbe)).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [{ code: "context_review_provider_prerequisite_missing", actionKind: "connect_github" }],
-        },
-      },
-    });
-    expect(missingInstallationProbe).not.toHaveBeenCalled();
-
-    await expect(
-      project(app, missingInstallation, missingInstallationProbe, {
-        githubAppCredentials: undefined,
-      }),
-    ).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          blockers: [
-            {
-              code: "github_app_not_configured",
-              resolutionOwner: "operator",
-              actionKind: null,
-            },
-          ],
-        },
-      },
-    });
-    expect(missingInstallationProbe).not.toHaveBeenCalled();
-
-    const missing = await createScenario(app);
-    await seedGithubReview(app, missing);
-    const missingProbe = vi.fn(async () => "ready" as const);
-    await expect(project(app, missing, missingProbe)).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          reviewerAgent: null,
-          blockers: [{ code: "context_review_agent_missing", actionKind: "replace_review_agent" }],
-        },
-      },
-    });
-    expect(missingProbe).not.toHaveBeenCalled();
-
-    const inactive = await createScenario(app);
-    const inactiveReviewer = await createReviewer(app, inactive, "suspended");
-    await seedGithubReview(app, inactive, { reviewer: inactiveReviewer });
-    const inactiveProbe = vi.fn(async () => "ready" as const);
-    await expect(project(app, inactive, inactiveProbe)).resolves.toMatchObject({
-      contextTree: {
-        automaticReview: {
-          health: "unavailable",
-          reviewerAgent: inactiveReviewer,
-          blockers: [{ code: "context_review_agent_inactive", actionKind: "replace_review_agent" }],
-        },
-      },
-    });
-    expect(inactiveProbe).not.toHaveBeenCalled();
-  });
-
-  it("keeps a disabled Reviewer neutral on a valid binding", async () => {
-    const app = getApp();
-    const scenario = await createScenario(app);
-    await seedGithubReview(app, scenario, { enabled: false });
-    const probe = vi.fn(async () => "ready" as const);
-
-    await expect(project(app, scenario, probe)).resolves.toMatchObject({
-      contextTree: {
-        binding: { state: "bound", provider: "github" },
-        automaticReview: {
-          adoption: "disabled",
-          health: "not_observed",
-          reviewerAgent: null,
-          blockers: [],
-        },
-      },
-    });
-    expect(probe).not.toHaveBeenCalled();
   });
 
   it("projects GitLab pending, ready, degraded, simultaneous-provider, and invalid-connection states", async () => {
@@ -888,10 +502,6 @@ describe("Team setup capabilities", () => {
       },
       contextTree: {
         binding: { state: "bound", provider: "gitlab" },
-        automaticReview: {
-          health: "ready",
-          blockers: [],
-        },
       },
     });
 
@@ -951,12 +561,6 @@ describe("Team setup capabilities", () => {
             },
           },
         ],
-      },
-      contextTree: {
-        automaticReview: {
-          health: "ready",
-          blockers: [],
-        },
       },
     });
 
@@ -1032,9 +636,6 @@ describe("Team setup capabilities", () => {
           { provider: "gitlab", adoption: "enabled", health: "ready", blockers: [] },
         ],
       },
-      contextTree: {
-        automaticReview: { adoption: "enabled", health: "ready", blockers: [] },
-      },
     });
 
     const failedWithoutMr = await createScenario(app);
@@ -1055,12 +656,6 @@ describe("Team setup capabilities", () => {
             blockers: [{ code: "gitlab_processing_failed", actionKind: "configure_gitlab_webhook" }],
           },
         ],
-      },
-      contextTree: {
-        automaticReview: {
-          health: "ready",
-          blockers: [],
-        },
       },
     });
 
@@ -1091,12 +686,6 @@ describe("Team setup capabilities", () => {
           },
         ],
       },
-      contextTree: {
-        automaticReview: {
-          health: "ready",
-          blockers: [],
-        },
-      },
     });
 
     const mismatch = await createScenario(app);
@@ -1113,17 +702,6 @@ describe("Team setup capabilities", () => {
       contextTree: {
         binding: { state: "bound", provider: "gitlab" },
         blockers: [],
-        automaticReview: {
-          adoption: "enabled",
-          health: "unavailable",
-          blockers: [
-            {
-              code: "context_tree_connection_mismatch",
-              resolutionOwner: "admin",
-              actionKind: "repair_tree_binding",
-            },
-          ],
-        },
       },
     });
 
@@ -1145,17 +723,6 @@ describe("Team setup capabilities", () => {
       contextTree: {
         binding: { state: "bound", provider: "gitlab" },
         blockers: [],
-        automaticReview: {
-          adoption: "enabled",
-          health: "unavailable",
-          blockers: [
-            {
-              code: "context_review_provider_prerequisite_missing",
-              resolutionOwner: "admin",
-              actionKind: "connect_gitlab",
-            },
-          ],
-        },
       },
     });
   });

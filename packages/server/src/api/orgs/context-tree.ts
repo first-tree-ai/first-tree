@@ -1,20 +1,19 @@
 import { createHash } from "node:crypto";
 import {
   type ContextTreeActiveBinding,
-  type ContextTreeRecoveryAction,
   contextTreeActiveBindingSchema,
-  contextTreeInstallationInfoResponseSchema,
-  contextTreeSeedPreflightRequestSchema,
-  contextTreeSeedPreflightResponseSchema,
-  contextTreeWritePreflightRequestSchema,
-  contextTreeWritePreflightResponseSchema,
   initializeContextTreeRequestSchema,
   initializeContextTreeResponseSchema,
-  treeSetupKickoffSchema,
 } from "@first-tree/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { ConflictError } from "../../errors.js";
-import { requireOrgAdmin, requireOrgMembership } from "../../scope/require-org.js";
+import { requireOrgAdmin } from "../../scope/require-org.js";
+import {
+  contextTreeRootNode,
+  CONTEXT_TREE_ROOT_NODE_PATH as ROOT_NODE_PATH,
+  CONTEXT_TREE_VALIDATE_WORKFLOW_CONTENT as VALIDATE_TREE_WORKFLOW_CONTENT,
+  CONTEXT_TREE_VALIDATE_WORKFLOW_PATH as VALIDATE_TREE_WORKFLOW_PATH,
+} from "../../services/context-tree/bootstrap-files.js";
 import {
   ContextTreeRepoProvisionError,
   contextTreeRepoName,
@@ -22,242 +21,19 @@ import {
 } from "../../services/context-tree/repo-provisioner.js";
 import {
   findOrgBoundToContextTreeRepo,
-  getOrgContextReviewRuntime,
-  getOrgContextTreeBinding,
   getOrgContextTreeSettingState,
-  isOrgContextTreeBindingRuntimeCurrent,
   putInitializedOrgContextTreeBinding,
 } from "../../services/context-tree/settings.js";
-import {
-  type ContextTreeBinding,
-  getContextTreeSnapshot,
-  isGithubRemoteBinding,
-} from "../../services/context-tree/snapshot.js";
-import {
-  ContextTreeWritePreflightError,
-  preflightContextTreeWriteAuthority,
-} from "../../services/context-tree/write-preflight.js";
-import { notifyRecipients } from "../../services/notifier.js";
-import {
-  adoptSafeLegacyTreeSetupChat,
-  appendTreeSetupRecoveryMessage,
-  kickoffOnboarding,
-  type TreeSetupRecoveryMessage,
-} from "../../services/onboarding-kickoff.js";
 import { createRepoFileWithToken, GithubAppApiError, getRepoFileWithToken } from "../../services/scm/github/app.js";
 import { findInstallationByOrg } from "../../services/scm/github/app-installations.js";
-import {
-  type ContextTreeInstallationTokenResult,
-  mintContextTreeInstallationToken,
-  resolveContextTreeRecoveryAction,
-} from "../../services/scm/github/app-token.js";
+import { mintContextTreeInstallationToken } from "../../services/scm/github/app-token.js";
 import type { GithubCreatedRepo } from "../../services/scm/github/oauth.js";
 import { GithubUserTokenError, getFreshGithubUserToken } from "../../services/scm/github/user-token.js";
 import { getOrganization } from "../../services/team/organization.js";
 
 const BRANCH = "main";
-const ROOT_NODE_PATH = "NODE.md";
-const VALIDATE_TREE_WORKFLOW_PATH = ".github/workflows/validate-tree.yml";
-const VALIDATE_TREE_WORKFLOW_CONTENT = `name: Validate Context Tree
-
-on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Validate Context Tree
-        run: npx -p first-tree first-tree tree verify
-`;
-const TREE_SETUP_TOPIC = "Set up shared context";
-const writePreflightRouteOptions = {
-  // `undefined` intentionally preserves @fastify/rate-limit's global shared
-  // bucket while exposing that policy to CodeQL's Fastify route model.
-  config: { rateLimit: undefined },
-};
-const TREE_SETUP_BOOTSTRAP = [
-  "Let's build or finish our team's Context Tree.",
-  "",
-  "Please inspect the actual tree state, then read .first-tree/workspace.json before choosing sources. A non-empty source manifest is authoritative: every declared clone must exist and be readable; report a missing declared clone as a blocking half-provisioned workspace instead of bypassing it with another source. Only when the manifest is empty or absent may you ask me for one local project folder path or GitHub repository URL. Once you have readable code, propose the initial top- and second-level domain structure for my review before writing it. Use this same chat to continue after approval; never restart a populated tree.",
-].join("\n");
 
 export async function orgContextTreeRoutes(app: FastifyInstance): Promise<void> {
-  app.post<{ Params: { orgId: string }; Body: unknown }>("/setup-chat", async (request, reply) => {
-    const scope = await requireOrgAdmin(request, app.db);
-    const body = treeSetupKickoffSchema.parse(request.body);
-    const binding: ContextTreeBinding = (await getOrgContextTreeBinding(app.db, scope.organizationId)) ?? {};
-    const recovery = await resolveTreeSetupRecoveryMessage(app, scope.organizationId, binding);
-    await adoptSafeLegacyTreeSetupChat(app.db, {
-      humanAgentId: scope.humanAgentId,
-      organizationId: scope.organizationId,
-      targetAgentId: body.agentUuid,
-    });
-    const result = await kickoffOnboarding(app.db, {
-      memberId: scope.memberId,
-      humanAgentId: scope.humanAgentId,
-      organizationId: scope.organizationId,
-      targetAgentId: body.agentUuid,
-      bootstrap: recovery?.content ?? TREE_SETUP_BOOTSTRAP,
-      ...(recovery ? { bootstrapMetadata: { contextTreeRecoveryFingerprint: recovery.fingerprint } } : {}),
-      topic: TREE_SETUP_TOPIC,
-      // A setup chat is an ordinary private task chat, so its stable identity
-      // must stay inside the initiating human + selected private-agent ACL.
-      // Org-level status still recognizes any completed setup bootstrap below.
-      kickoffKey: `${scope.humanAgentId}:${body.agentUuid}:tree-setup`,
-      stamp: "none",
-    });
-    if (result.sent) {
-      notifyRecipients(app.notifier, result.sent.recipients, result.sent.messageId);
-      app.log.info(
-        { event: "context_tree.setup_chat", userId: scope.userId, chatId: result.chatId },
-        "context tree: setup chat kickoff",
-      );
-    }
-    if (recovery && !result.sent) {
-      const sent = await appendTreeSetupRecoveryMessage(app.db, {
-        chatId: result.chatId,
-        humanAgentId: scope.humanAgentId,
-        targetAgentId: body.agentUuid,
-        recovery,
-      });
-      if (sent) {
-        notifyRecipients(app.notifier, sent.recipients, sent.messageId);
-        app.log.info(
-          {
-            event: "context_tree.setup_chat_recovery",
-            userId: scope.userId,
-            chatId: result.chatId,
-            repo: binding.repo ?? null,
-            branch: binding.branch ?? null,
-          },
-          "context tree: setup chat recovery turn",
-        );
-      }
-    }
-    return reply.status(200).send({ chatId: result.chatId });
-  });
-
-  // Read-only routing view of the team's bound GitHub App installation. The
-  // agent-driven `first-tree tree init` flow calls this before creating the tree
-  // repo with local `gh` to select its owner and later build the "add this repo
-  // to your installation" guidance URL. GitHub auto-attaches a repo only
-  // when the *App* creates it (via its installation token); a repo created by
-  // the *user* (local `gh`) is not auto-covered by a selected-repositories
-  // installation, and the local `gh` token cannot add it (it is not authorized
-  // for this App — `/user/installations/*` returns 403). So the reliable path is
-  // to point the admin at the installation settings page. No token is minted
-  // here — only the non-secret installation id + account are returned.
-  app.get<{ Params: { orgId: string } }>("/installation", async (request, reply) => {
-    const scope = await requireOrgMembership(request, app.db);
-    const installation = await findInstallationByOrg(app.db, scope.organizationId);
-    if (!installation) {
-      return reply.status(404).send({
-        error: "No GitHub App installation is connected for this team yet.",
-        code: "no_installation",
-      });
-    }
-    // Build untyped and validate through the schema: Drizzle widens
-    // `accountType` to `string`, so `.parse()` is what narrows it to the
-    // `User | Organization` union (and rejects a corrupt row at runtime).
-    return reply.status(200).send(
-      contextTreeInstallationInfoResponseSchema.parse({
-        installationId: installation.installationId,
-        accountLogin: installation.accountLogin,
-        accountType: installation.accountType,
-        suspended: installation.suspendedAt !== null,
-      }),
-    );
-  });
-
-  app.post<{ Params: { orgId: string }; Body: unknown }>(
-    "/seed-preflight",
-    writePreflightRouteOptions,
-    async (request, reply) => {
-      contextTreeSeedPreflightRequestSchema.parse(request.body ?? {});
-      const scope = await requireOrgMembership(request, app.db);
-      if (scope.role !== "admin") {
-        return reply.status(403).send({
-          error: "Context Tree Seed requires an active Team Admin.",
-          code: "CONTEXT_TREE_SEED_NEEDS_ADMIN",
-        });
-      }
-
-      const runtime = await getOrgContextReviewRuntime(app.db, scope.organizationId);
-      if (runtime.bindingState === "invalid") {
-        return reply.status(409).send({
-          error: "The Team's Context Tree binding contains invalid historical data and must be repaired.",
-          code: "CONTEXT_TREE_SEED_CONFIGURATION_INVALID",
-        });
-      }
-
-      return reply.status(200).send(
-        contextTreeSeedPreflightResponseSchema.parse({
-          organizationId: scope.organizationId,
-          state:
-            runtime.bindingState === "bound" && runtime.repo && runtime.branch
-              ? {
-                  status: "bound",
-                  binding: {
-                    ...(runtime.provider ? { provider: runtime.provider } : {}),
-                    repo: runtime.repo,
-                    branch: runtime.branch,
-                  },
-                }
-              : { status: "unbound", branch: runtime.branch ?? "main" },
-          gitlabConnection: runtime.gitlabConnection
-            ? {
-                id: runtime.gitlabConnection.id,
-                instanceOrigin: runtime.gitlabConnection.instanceOrigin,
-              }
-            : null,
-        }),
-      );
-    },
-  );
-
-  app.post<{ Params: { orgId: string }; Body: unknown }>(
-    "/write-preflight",
-    writePreflightRouteOptions,
-    async (request, reply) => {
-      const body = contextTreeWritePreflightRequestSchema.parse(request.body ?? {});
-      const scope = await requireOrgMembership(request, app.db);
-
-      try {
-        const authority = await preflightContextTreeWriteAuthority(app.db, {
-          organizationId: scope.organizationId,
-          requester: {
-            userId: scope.userId,
-            memberId: scope.memberId,
-            humanAgentUuid: scope.humanAgentId,
-          },
-          requesterGithubLogin: body.requesterGithubLogin,
-          reviewerStaleSeconds: app.config.runtime.presenceCleanupSeconds,
-        });
-        return reply.status(200).send(
-          contextTreeWritePreflightResponseSchema.parse({
-            organizationId: scope.organizationId,
-            ...authority,
-          }),
-        );
-      } catch (error) {
-        if (error instanceof ContextTreeWritePreflightError) {
-          return reply.status(error.statusCode).send({
-            error: error.message,
-            code: error.code,
-            nextAction: error.nextAction,
-          });
-        }
-        throw error;
-      }
-    },
-  );
-
   app.post<{ Params: { orgId: string }; Body: unknown }>("/initialize", async (request, reply) => {
     initializeContextTreeRequestSchema.parse(request.body ?? {});
     const scope = await requireOrgAdmin(request, app.db);
@@ -411,7 +187,7 @@ export async function orgContextTreeRoutes(app: FastifyInstance): Promise<void> 
     }
     const repoFingerprint = fingerprintGithubRepository(repo.fullName);
 
-    const nodeContent = initialRootNode(teamName, installation.accountLogin);
+    const nodeContent = contextTreeRootNode(teamName);
     try {
       await ensureRepoFile(mint.token, repo, {
         path: ROOT_NODE_PATH,
@@ -537,79 +313,6 @@ export async function orgContextTreeRoutes(app: FastifyInstance): Promise<void> 
 
     return reply.status(201).send({ ...initializedResponse.data, repo: setting.repo });
   });
-}
-
-async function resolveTreeSetupRecoveryMessage(
-  app: FastifyInstance,
-  organizationId: string,
-  binding: ContextTreeBinding,
-): Promise<TreeSetupRecoveryMessage | null> {
-  if (!binding.repo && !binding.localPath) return null;
-
-  let mintResult: ContextTreeInstallationTokenResult | null = null;
-  if (isGithubRemoteBinding(binding)) {
-    const installation = await findInstallationByOrg(app.db, organizationId);
-    mintResult = await mintContextTreeInstallationToken(installation, app.config.oauth?.githubApp);
-  }
-  const reviewRuntime = await getOrgContextReviewRuntime(app.db, organizationId);
-  const snapshot = await getContextTreeSnapshot(
-    {
-      ...binding,
-      ...(mintResult?.ok ? { githubToken: mintResult.token } : {}),
-    },
-    undefined,
-    {
-      gitlabInstanceOrigin: reviewRuntime.gitlabConnection?.instanceOrigin,
-      gitlabEgressAllowlist: app.config.gitlab?.egressAllowlist ?? [],
-      gitlabExecutionGuard:
-        reviewRuntime.provider === "gitlab"
-          ? () => isOrgContextTreeBindingRuntimeCurrent(app.db, organizationId, reviewRuntime)
-          : undefined,
-    },
-  );
-  if (snapshot.snapshotStatus !== "unavailable") return null;
-  const recoveryAction = mintResult ? await resolveContextTreeRecoveryAction(snapshot, binding, mintResult) : null;
-  return treeSetupRecoveryMessage(
-    binding,
-    snapshot.contextStatus.detail ?? "First Tree could not read the configured Context Tree snapshot.",
-    recoveryAction,
-  );
-}
-
-function treeSetupRecoveryMessage(
-  binding: ContextTreeBinding,
-  detail: string,
-  recoveryAction: ContextTreeRecoveryAction | null,
-): TreeSetupRecoveryMessage {
-  const diagnostic = {
-    repo: binding.repo ?? null,
-    branch: binding.branch ?? null,
-    snapshotStatus: "unavailable",
-    detail,
-    recoveryAction,
-  } as const;
-  const fingerprintDiagnostic = {
-    ...diagnostic,
-    // A failed remote clone is cached briefly and the second read prefixes the
-    // same cause with this sentence. Strip only that transport-cache wrapper so
-    // an immediate retry deduplicates while a genuinely different diagnosis
-    // still produces a fresh turn.
-    detail: detail.replace(/Previous Context Tree sync failed recently\.\s*/gu, ""),
-  };
-  const fingerprint = createHash("sha256").update(JSON.stringify(fingerprintDiagnostic)).digest("hex");
-  const content = [
-    TREE_SETUP_BOOTSTRAP,
-    "",
-    "Current server-resolved recovery diagnostic:",
-    `- Configured repository: ${diagnostic.repo ?? "(local workspace binding)"}`,
-    `- Configured branch: ${diagnostic.branch ?? "(repository default)"}`,
-    `- Snapshot status: ${diagnostic.snapshotStatus}`,
-    `- Detail: ${diagnostic.detail}`,
-    `- Structured recovery hint: ${diagnostic.recoveryAction ?? "none"}`,
-    "",
-    "Re-check the current binding, repository, branch, and readable workspace state in this chat before changing anything.",
-  ].join("\n");
-  return { content, fingerprint };
 }
 
 class ContextTreeInitializeError extends Error {
@@ -759,23 +462,6 @@ function mapUpstreamError(err: unknown, message: string): ContextTreeInitializeE
     return err;
   }
   return new ContextTreeInitializeError(502, "upstream", message);
-}
-
-function initialRootNode(teamName: string, githubLogin: string): string {
-  const title = `${teamName} Context Tree`;
-  const description = `Shared context, decisions, ownership, and operating knowledge for ${teamName}.`;
-  return `---
-title: ${yamlDoubleQuote(title)}
-description: ${yamlDoubleQuote(description)}
-owners: [${githubLogin}]
----
-
-# ${teamName}'s Context Tree
-`;
-}
-
-function yamlDoubleQuote(value: string): string {
-  return JSON.stringify(normalizeInlineText(value));
 }
 
 function normalizeInlineText(value: string): string {

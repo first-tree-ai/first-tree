@@ -11,8 +11,6 @@ describe("invalidateDisplayNameQueries", () => {
       ["managed-agents", "member-1"],
       ["agent", "agent-1"],
       ["agents-for-delegate", "member-1"],
-      ["context-build", "managed-agents", "org-1"],
-      ["context-reviewer", "org-agents", "org-1"],
       ["participant-name-cache"],
       ["mobile", "team", "members"],
       ["mobile", "team", "agents", "admin"],

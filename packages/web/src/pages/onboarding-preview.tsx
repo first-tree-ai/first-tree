@@ -187,10 +187,8 @@ const COMPUTER: Record<
   | "detecting"
   | "noRuntime"
   | "ready"
-  | "readyCodex"
   | "readyMulti"
   | "readyMultipleComputers"
-  | "unsupportedByo"
   | "lostWhileReady",
   ComputerConnection
 > = {
@@ -260,20 +258,6 @@ const COMPUTER: Record<
     tokenError: null,
     retry: NOOP,
   },
-  // BYO provider projection with Codex as the only supported local surface.
-  readyCodex: {
-    connectedClients: [HOST],
-    selectedClientId: HOST.id,
-    setSelectedClientId: NOOP,
-    connectedClient: HOST,
-    capabilitiesLoaded: true,
-    okRuntimes: ["codex"],
-    selectedRuntime: "codex",
-    setSelectedRuntime: NOOP,
-    cliCommand: SAMPLE_CLI,
-    tokenError: null,
-    retry: NOOP,
-  },
   // Multiple runtimes → the step renders the single-select runtime list.
   readyMulti: {
     connectedClients: [HOST],
@@ -298,23 +282,6 @@ const COMPUTER: Record<
     capabilitiesLoaded: true,
     okRuntimes: ["codex", "claude-code", "opencode", "pi"],
     selectedRuntime: "codex",
-    setSelectedRuntime: NOOP,
-    cliCommand: SAMPLE_CLI,
-    tokenError: null,
-    retry: NOOP,
-  },
-  // These tools can power First Tree agents, but the optional external Context
-  // handoff supports only Claude Code and Codex. This fixture exercises that
-  // narrower handoff capability without implying the tools themselves are
-  // unsupported by First Tree.
-  unsupportedByo: {
-    connectedClients: [HOST],
-    selectedClientId: HOST.id,
-    setSelectedClientId: NOOP,
-    connectedClient: HOST,
-    capabilitiesLoaded: true,
-    okRuntimes: ["cursor", "kimi-code"],
-    selectedRuntime: null,
     setSelectedRuntime: NOOP,
     cliCommand: SAMPLE_CLI,
     tokenError: null,
@@ -371,7 +338,7 @@ type NetProfile = {
   /** GET /orgs/:id/github-app-installation/exists */
   installExists?: boolean;
   /** GET /orgs/:id/settings/context_tree → { repo } */
-  contextTree?: string | null | "pending" | "error" | "revokedAfterReady";
+  contextTree?: string | null | "pending" | "error";
   /** GET /orgs/:id/resources contains an active Team code repository. */
   hasCodeRepository?: boolean;
   /**
@@ -393,17 +360,12 @@ type NetProfile = {
   orgMembers?: boolean;
   /** Member-readable Team resources used to establish personal Context readiness. */
   activeTeamRepo?: boolean;
-  /** Fresh login bootstrap and exact-Team provider handoff used by the copy action. */
-  personalContextHandoff?: boolean;
-  /** GET /context-enablement/handoff fails after readiness passed. */
-  handoffError?: boolean;
 };
 
 // The active scenario's net profile, read by the shim. Set during render of the
 // main panel (synchronous, before the keyed child subtree mounts and fetches).
 let activeNet: NetProfile = {};
 let activeScenarioNetId = "";
-let contextTreeReadCount = 0;
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 function jsonResponse(data: unknown): Response {
@@ -504,10 +466,6 @@ function handleNet(rawUrl: string): Promise<Response> | Response | null {
     if (activeNet.contextTree === "error") {
       return statusResponse(500, JSON.stringify({ error: "context readiness unavailable" }));
     }
-    if (activeNet.contextTree === "revokedAfterReady") {
-      contextTreeReadCount += 1;
-      return jsonResponse({ repo: contextTreeReadCount === 1 ? TREE_URL : null });
-    }
     return jsonResponse({ repo: activeNet.contextTree ?? null });
   }
   if (p === `/orgs/${ORG_ID}/resources` && (activeNet.activeTeamRepo || activeNet.hasCodeRepository !== undefined)) {
@@ -533,33 +491,6 @@ function handleNet(rawUrl: string): Promise<Response> | Response | null {
           ]
         : [],
     );
-  }
-  if (activeNet.personalContextHandoff && p === "/me/connect-tokens") {
-    return jsonResponse({
-      bootstrapCommand: SAMPLE_CLI,
-      installerUrl: "https://download.first-tree.ai/releases/prod/install.sh",
-      binName: "first-tree",
-    });
-  }
-  if (p === `/orgs/${ORG_ID}/context-enablement/handoff` && activeNet.handoffError) {
-    return statusResponse(500, JSON.stringify({ error: "handoff unavailable" }));
-  }
-  if (
-    p === `/orgs/${ORG_ID}/context-enablement/handoff` &&
-    (activeNet.personalContextHandoff || activeNet.hasCodeRepository)
-  ) {
-    const selectedProvider = rawUrl.includes("provider=codex") ? "codex" : "claude-code";
-    const intent = rawUrl.includes("intent=onboarding") ? "onboarding" : "settings";
-    return jsonResponse({
-      protocolVersion: 1,
-      organizationId: ORG_ID,
-      teamDisplayName: TEAM_NAME,
-      role: "member",
-      provider: selectedProvider,
-      intent,
-      command: `first-tree-dev --json context enable --provider '${selectedProvider}' --team '${ORG_ID}' --plan`,
-      workingDirectoryInstruction: "Run this once from the repository root.",
-    });
   }
   // Managed agents used by start-chat and setup preview branches.
   if (p === "/me/managed-agents") {
@@ -1159,32 +1090,6 @@ export const ONBOARDING_PREVIEW_SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "inv-byo-setup",
-    label: "External Context · one-paste setup",
-    group: "Claude Code / Codex states",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true, computer: COMPUTER.waiting },
-      net: { contextTree: TREE_URL, hasCodeRepository: true },
-      body: <StepGetStarted defaultMode="byo-setup" />,
-    },
-  },
-  // Context readiness is member-readable and read-only. It is checked only
-  // after the member explicitly continues without a personal agent.
-  {
-    id: "inv-choice-checking",
-    label: "Choice · checking Team Context",
-    group: "Continue without states",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true },
-      net: { contextTree: "pending", hasCodeRepository: true },
-      body: <StepGetStarted defaultMode="continue-without" />,
-    },
-  },
-  {
     id: "inv-choice-no-team-agent",
     label: "Choice · no Team agent",
     group: "Continue without states",
@@ -1193,30 +1098,6 @@ export const ONBOARDING_PREVIEW_SCENARIOS: Scenario[] = [
       step: "get-started",
       flow: { offerTeamAgentStart: false },
       net: { orgAgents: [], orgMembers: true, contextTree: TREE_URL, hasCodeRepository: true },
-      body: <StepGetStarted defaultMode="continue-without" />,
-    },
-  },
-  {
-    id: "inv-choice-context-unavailable",
-    label: "Choice · BYO unavailable",
-    group: "Continue without states",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true },
-      net: { contextTree: null, hasCodeRepository: false },
-      body: <StepGetStarted defaultMode="continue-without" />,
-    },
-  },
-  {
-    id: "inv-choice-context-error",
-    label: "Choice · readiness failed",
-    group: "Continue without states",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true },
-      net: { contextTree: "error", hasCodeRepository: true },
       body: <StepGetStarted defaultMode="continue-without" />,
     },
   },
@@ -1267,106 +1148,6 @@ export const ONBOARDING_PREVIEW_SCENARIOS: Scenario[] = [
       flow: { offerTeamAgentStart: true },
       net: { orgAgents: "error", orgMembers: true },
       body: <StepGetStarted defaultMode="continue-without" />,
-    },
-  },
-
-  {
-    id: "inv-byo-unsupported-provider",
-    label: "Provider choice · not inferred from Computer",
-    group: "BYO readiness & recovery",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true, computer: COMPUTER.unsupportedByo },
-      net: { contextTree: TREE_URL, hasCodeRepository: true },
-      body: <StepGetStarted defaultMode="byo-setup" />,
-    },
-  },
-  {
-    id: "inv-byo-codex-only",
-    label: "Provider choice · both remain available",
-    group: "BYO readiness & recovery",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true, computer: COMPUTER.readyCodex },
-      net: { contextTree: TREE_URL, hasCodeRepository: true },
-      body: <StepGetStarted defaultMode="byo-setup" />,
-    },
-  },
-  {
-    id: "inv-byo-computer-disconnected",
-    label: "Connection fallback · available",
-    group: "BYO readiness & recovery",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true, computer: COMPUTER.lostWhileReady },
-      net: { contextTree: TREE_URL, hasCodeRepository: true },
-      body: <StepGetStarted defaultMode="byo-setup" />,
-    },
-  },
-  {
-    id: "inv-byo-context-revoked",
-    label: "Team Context · unavailable",
-    group: "BYO readiness & recovery",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true, computer: COMPUTER.ready },
-      net: { contextTree: null, hasCodeRepository: false },
-      body: <StepGetStarted defaultMode="byo-setup" />,
-    },
-  },
-  {
-    id: "inv-byo-context-error",
-    label: "Team Context · check failed",
-    group: "BYO readiness & recovery",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true, computer: COMPUTER.ready },
-      net: { contextTree: "error", hasCodeRepository: true },
-      body: <StepGetStarted defaultMode="byo-setup" />,
-    },
-  },
-  {
-    id: "inv-byo-handoff-error",
-    label: "Enable handoff · failed",
-    group: "BYO readiness & recovery",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true, computer: COMPUTER.ready },
-      net: { contextTree: TREE_URL, hasCodeRepository: true, handoffError: true },
-      body: <StepGetStarted defaultMode="byo-setup" />,
-    },
-  },
-  {
-    id: "inv-byo-authority-changed",
-    label: "Team Context · changed while waiting",
-    group: "BYO readiness & recovery",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: { offerTeamAgentStart: true, computer: COMPUTER.ready },
-      net: { contextTree: "revokedAfterReady", hasCodeRepository: true },
-      body: <StepGetStarted defaultMode="byo-setup" />,
-    },
-  },
-  {
-    id: "inv-byo-token-error",
-    label: "Connection fallback · unavailable",
-    group: "BYO readiness & recovery",
-    role: "invitee",
-    wizard: {
-      step: "get-started",
-      flow: {
-        offerTeamAgentStart: true,
-        computer: COMPUTER.tokenError,
-      },
-      net: { contextTree: TREE_URL, hasCodeRepository: true },
-      body: <StepGetStarted defaultMode="byo-setup" />,
     },
   },
 
@@ -1569,7 +1350,6 @@ function baseFlow(path: OnboardingPath): OnboardingFlowValue {
     teamDisplayName: TEAM_NAME,
     orgHasOtherMembers: path === "invitee",
     computer: COMPUTER.waiting,
-    prepareByoBootstrap: NOOP,
     agentDisplayName: DEFAULT_AGENT_NAME,
     setAgentDisplayName: NOOP,
     visibility: "organization",
@@ -1835,7 +1615,6 @@ export function OnboardingPreviewPage() {
   // so the shim sees the right profile by the time the step components fetch.
   if (active?.id !== activeScenarioNetId) {
     activeScenarioNetId = active?.id ?? "";
-    contextTreeReadCount = 0;
   }
   activeNet = active?.wizard?.net ?? {};
   // Seed / clear the connect-code post-attempt marker for the matching scenario

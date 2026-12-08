@@ -7,7 +7,10 @@ export {
   findAssembledBriefingFingerprint,
 } from "./agent-briefing-guard.js";
 // -- Canonical Agent Template "use" intent URL --
-export { agentTemplateIntentPath, parseAgentTemplateIntentPath } from "./agent-template-intent.js";
+export {
+  agentTemplateIntentPath,
+  parseAgentTemplateIntentPath,
+} from "./agent-template-intent.js";
 export {
   type CanonicalGitRepoIdentity,
   CONTEXT_TREE_PROVIDERS,
@@ -36,7 +39,6 @@ export {
   materializeConnectBootstrapCommand,
   portableCliExecutable,
 } from "./connect-bootstrap.js";
-export { BYO_CONTEXT_ADDITIONAL_CONTEXT_LIMIT } from "./context-integration-limits.js";
 export {
   type ContextTreeSourceRef,
   contextTreeSourceHref,
@@ -68,7 +70,11 @@ export {
   parseGitlabEntityPath,
 } from "./gitlab-entity-path.js";
 // -- Mention extraction (shared by the server fan-out resolver and other readers) --
-export { type BarePathMatch, scanBareDocPathTokens, stripDocPathLineSuffix } from "./lib/doc-link-scan.js";
+export {
+  type BarePathMatch,
+  scanBareDocPathTokens,
+  stripDocPathLineSuffix,
+} from "./lib/doc-link-scan.js";
 export {
   buildWorkspaceDocKey,
   isCanonicalDocLinkPath,
@@ -77,7 +83,11 @@ export {
   parseWorkspaceDocKey,
 } from "./lib/doc-path.js";
 // -- GitHub-style identicon avatar generator (shared by web Avatar fallback; pure, browser + Node safe) --
-export { type IdenticonSvgOptions, identiconCells, identiconSvg } from "./lib/identicon.js";
+export {
+  type IdenticonSvgOptions,
+  identiconCells,
+  identiconSvg,
+} from "./lib/identicon.js";
 export {
   extractMentions,
   MENTION_REGEX,
@@ -95,7 +105,10 @@ export {
   parseOpenTagEntryPath,
 } from "./opentag-entry.js";
 // -- OAuth-callback open-redirect guard --
-export { DEFAULT_SAFE_REDIRECT, safeRedirectPath } from "./safe-redirect.js";
+export {
+  DEFAULT_SAFE_REDIRECT,
+  safeRedirectPath,
+} from "./safe-redirect.js";
 export {
   type ActiveRuntimeChatIdsResponse,
   activeRuntimeChatIdsResponseSchema,
@@ -531,99 +544,15 @@ export {
   parseExactContextSourceLink,
 } from "./schemas/context-impact-note.js";
 export {
-  CONTEXT_ACTIVATION_SCOPE_KINDS,
-  CONTEXT_INTEGRATION_PROVIDERS,
-  CONTEXT_SKILL_LOADER_NAMES,
-  type ContextActivationScope,
-  type ContextActivationScopeKind,
-  type ContextEnablementHandoff,
-  type ContextEnablementHandoffQuery,
-  type ContextEnablementIntent,
-  type ContextIntegrationConfig,
-  type ContextIntegrationGrant,
-  type ContextIntegrationInstallJournal,
-  type ContextIntegrationInstallManifest,
-  type ContextIntegrationProject,
-  type ContextIntegrationProvider,
-  type ContextIntegrationReleaseManifest,
-  type ContextPersistentActivationScope,
-  type ContextSessionCandidateIssueRequest,
-  type ContextSessionCandidateIssueResponse,
-  type ContextSessionCandidateValidateRequest,
-  type ContextSkillLoaderName,
-  type ContextSkillLoadRequest,
-  type ContextSkillLoadResponse,
-  contextActivationScopeKindSchema,
-  contextActivationScopeSchema,
-  contextDirectoryActivationScopeSchema,
-  contextEnablementHandoffQuerySchema,
-  contextEnablementHandoffSchema,
-  contextEnablementIntentSchema,
-  contextGlobalActivationScopeSchema,
-  contextIntegrationConfigSchema,
-  contextIntegrationGrantSchema,
-  contextIntegrationInstallJournalSchema,
-  contextIntegrationInstallManifestSchema,
-  contextIntegrationPathlessProjectSchema,
-  contextIntegrationPathProjectSchema,
-  contextIntegrationProjectSchema,
-  contextIntegrationProviderSchema,
-  contextIntegrationReleaseManifestSchema,
-  contextPersistentActivationScopeSchema,
-  contextSessionActivationScopeSchema,
-  contextSessionCandidateIssueRequestSchema,
-  contextSessionCandidateIssueResponseSchema,
-  contextSessionCandidateValidateRequestSchema,
-  contextSkillLoaderNameSchema,
-  contextSkillLoadRequestSchema,
-  contextSkillLoadResponseSchema,
-  type LegacyContextIntegrationBinding,
-  type LegacyContextIntegrationConfig,
-  type LegacyV2ContextIntegrationBinding,
-  type LegacyV2ContextIntegrationConfig,
-  legacyContextIntegrationBindingSchema,
-  legacyContextIntegrationConfigSchema,
-  legacyV2ContextIntegrationBindingSchema,
-  legacyV2ContextIntegrationConfigSchema,
-} from "./schemas/context-integration.js";
-export {
-  CONTEXT_REVIEW_BODY_MAX_BYTES,
-  CONTEXT_REVIEW_ERROR_CODES,
   CONTEXT_REVIEW_EVENTS,
-  CONTEXT_REVIEW_RUN_MARKER_PREFIX,
-  type ContextReviewErrorCode,
   type ContextReviewEvent,
   type ContextReviewerRunMessageMetadata,
   type ContextReviewSubmissionState,
-  type ContextReviewSubmitRequest,
-  type ContextReviewSubmitResponse,
-  contextReviewErrorCodeSchema,
   contextReviewEventSchema,
   contextReviewerRunMessageMetadataSchema,
   contextReviewSubmissionStateSchema,
-  contextReviewSubmitRequestSchema,
-  contextReviewSubmitResponseSchema,
 } from "./schemas/context-review.js";
 export {
-  type ContextReviewerAssignmentInput,
-  type ContextReviewerCandidate,
-  type ContextReviewerCandidateRuntime,
-  type ContextReviewerCandidatesOutput,
-  type ContextReviewerEnablementInput,
-  contextReviewerAssignmentInputSchema,
-  contextReviewerCandidateRuntimeSchema,
-  contextReviewerCandidateSchema,
-  contextReviewerCandidatesOutputSchema,
-  contextReviewerEnablementInputSchema,
-} from "./schemas/context-reviewer-settings.js";
-export {
-  type AgentContextTreeIoEvent,
-  type AgentContextTreeIoQuery,
-  type AgentContextTreeIoQueryInput,
-  type AgentContextTreeIoResponse,
-  agentContextTreeIoEventSchema,
-  agentContextTreeIoQuerySchema,
-  agentContextTreeIoResponseSchema,
   CONTEXT_TREE_CHANGE_TYPES,
   CONTEXT_TREE_EDGE_KINDS,
   CONTEXT_TREE_NODE_KINDS,
@@ -638,7 +567,6 @@ export {
   type ContextTreeInfluenceEvent,
   type ContextTreeInfluenceNode,
   type ContextTreeInfluenceSummary,
-  type ContextTreeInstallationInfoResponse,
   type ContextTreeIoAction,
   type ContextTreeIoAgentSummary,
   type ContextTreeIoBucket,
@@ -670,7 +598,6 @@ export {
   contextTreeInfluenceEventSchema,
   contextTreeInfluenceNodeSchema,
   contextTreeInfluenceSummarySchema,
-  contextTreeInstallationInfoResponseSchema,
   contextTreeIoActionSchema,
   contextTreeIoAgentSummarySchema,
   contextTreeIoBucketSchema,
@@ -708,26 +635,6 @@ export {
   credentialFreeRepositoryUrlSchema,
   parseContextTreeScopeMarkdown,
 } from "./schemas/context-tree-scope.js";
-export {
-  CONTEXT_TREE_SEED_PREFLIGHT_ERROR_CODES,
-  type ContextTreeSeedPreflightErrorCode,
-  type ContextTreeSeedPreflightRequest,
-  type ContextTreeSeedPreflightResponse,
-  type ContextTreeSeedPreflightState,
-  contextTreeSeedPreflightErrorCodeSchema,
-  contextTreeSeedPreflightRequestSchema,
-  contextTreeSeedPreflightResponseSchema,
-  contextTreeSeedPreflightStateSchema,
-} from "./schemas/context-tree-seed.js";
-export {
-  CONTEXT_TREE_WRITE_PREFLIGHT_ERROR_CODES,
-  type ContextTreeWritePreflightErrorCode,
-  type ContextTreeWritePreflightRequest,
-  type ContextTreeWritePreflightResponse,
-  contextTreeWritePreflightErrorCodeSchema,
-  contextTreeWritePreflightRequestSchema,
-  contextTreeWritePreflightResponseSchema,
-} from "./schemas/context-tree-write.js";
 export {
   buildCronRunKey,
   CRON_CHAT_MODES,
@@ -1124,8 +1031,6 @@ export {
   orgBriefSchema,
   type PatchOnboarding,
   patchOnboardingSchema,
-  type TreeSetupKickoff,
-  treeSetupKickoffSchema,
 } from "./schemas/me-extras.js";
 export {
   type CreateMember,
@@ -1316,9 +1221,6 @@ export {
   isOrgSettingNamespace,
   ORG_SETTINGS_NAMESPACE_KEYS,
   ORG_SETTINGS_NAMESPACES,
-  type OrgContextTreeFeaturesInput,
-  type OrgContextTreeFeaturesOutput,
-  type OrgContextTreeFeaturesStorage,
   type OrgContextTreeInput,
   type OrgContextTreeOutput,
   type OrgContextTreeStorage,
@@ -1333,9 +1235,6 @@ export {
   type OrgSourceReposInput,
   type OrgSourceReposOutput,
   type OrgSourceReposStorage,
-  orgContextTreeFeaturesInputSchema,
-  orgContextTreeFeaturesOutputSchema,
-  orgContextTreeFeaturesStorageSchema,
   orgContextTreeFinalizeInputSchema,
   orgContextTreeInputSchema,
   orgContextTreeOutputSchema,
@@ -1650,23 +1549,19 @@ export {
 } from "./schemas/session-reconcile.js";
 export {
   type SetupActionKind,
-  type SetupAutomaticReview,
   type SetupBlocker,
   type SetupBlockerCode,
   type SetupCapabilityHealth,
   type SetupContextTreeBinding,
   type SetupRepositoryAutomationProvider,
   type SetupResolutionOwner,
-  type SetupReviewerAgent,
   setupActionKindSchema,
-  setupAutomaticReviewSchema,
   setupBlockerCodeSchema,
   setupBlockerSchema,
   setupCapabilityHealthSchema,
   setupContextTreeBindingSchema,
   setupRepositoryAutomationProviderSchema,
   setupResolutionOwnerSchema,
-  setupReviewerAgentSchema,
   type TeamSetupCapabilities,
   teamSetupCapabilitiesSchema,
 } from "./schemas/setup-capabilities.js";

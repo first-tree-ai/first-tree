@@ -30,7 +30,7 @@ import * as scmCardDelivery from "../services/scm/shared/card-delivery.js";
 import { lockGitlabEntityAttention } from "../services/scm/shared/entity-attention-lock.js";
 import { getTeamSetupCapabilities } from "../services/setup-capabilities.js";
 import { createOrganization } from "../services/team/organization.js";
-import { createTestAdmin, createTestAgent, seedHealthyAgentRuntime, useTestApp } from "./helpers.js";
+import { createTestAdmin, createTestAgent, useTestApp } from "./helpers.js";
 
 const {
   declareGitlabEntityFollow: declareGitlabEntityFollowRaw,
@@ -506,13 +506,7 @@ describe("GitLab Stage 2A backend", () => {
       lastProcessingFailureCode: null,
     });
 
-    const reviewer = await createTestAgent(app, { displayName: "GitLab Context Reviewer" });
     const capabilityObservedAt = new Date();
-    await seedHealthyAgentRuntime(app, {
-      agentUuid: reviewer.agent.uuid,
-      clientId: reviewer.clientId,
-      now: capabilityObservedAt,
-    });
     await app.db.insert(organizationSettings).values([
       {
         organizationId: first.admin.organizationId,
@@ -521,18 +515,6 @@ describe("GitLab Stage 2A backend", () => {
           provider: "gitlab",
           repo: "https://gitlab.internal/acme/context-tree.git",
           branch: "main",
-        },
-        version: 1,
-        updatedBy: first.admin.userId,
-      },
-      {
-        organizationId: first.admin.organizationId,
-        namespace: "context_tree_features",
-        value: {
-          contextReviewer: {
-            enabled: true,
-            agentUuid: reviewer.agent.uuid,
-          },
         },
         version: 1,
         updatedBy: first.admin.userId,
@@ -562,19 +544,18 @@ describe("GitLab Stage 2A backend", () => {
     });
     const capabilities = await getTeamSetupCapabilities(app.db, first.admin.organizationId, {
       now: () => capabilityObservedAt,
-      staleSeconds: 60,
     });
     expect(capabilities.repositoryAutomation.providers).toContainEqual(
       expect.objectContaining({ provider: "gitlab", health: "ready", blockers: [] }),
     );
-    expect(capabilities).toMatchObject({
-      contextTree: {
-        automaticReview: {
-          adoption: "enabled",
-          health: "ready",
-          blockers: [],
-        },
+    expect(capabilities.contextTree).toEqual({
+      binding: {
+        state: "bound",
+        provider: "gitlab",
+        repo: "https://gitlab.internal/acme/context-tree.git",
+        branch: "main",
       },
+      blockers: [],
     });
   });
 

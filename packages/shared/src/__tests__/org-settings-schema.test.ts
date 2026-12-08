@@ -6,9 +6,6 @@ import {
   contextTreeBranchSchema,
   contextTreeRepoSchema,
   isOrgSettingNamespace,
-  orgContextTreeFeaturesInputSchema,
-  orgContextTreeFeaturesOutputSchema,
-  orgContextTreeFeaturesStorageSchema,
   orgContextTreeFinalizeInputSchema,
   orgContextTreeInputSchema,
   orgContextTreeStorageSchema,
@@ -354,76 +351,11 @@ describe("org settings schemas", () => {
 
   it("checks setting namespace values", () => {
     expect(orgSettingNamespaceSchema.parse("context_tree")).toBe("context_tree");
-    expect(orgSettingNamespaceSchema.parse("context_tree_features")).toBe("context_tree_features");
     expect(isOrgSettingNamespace("context_tree")).toBe(true);
     expect(isOrgSettingNamespace("source_repos")).toBe(true);
-    expect(isOrgSettingNamespace("context_tree_features")).toBe(true);
+    // Retired with the Context Reviewer; leftover rows are no longer readable.
+    expect(isOrgSettingNamespace("context_tree_features")).toBe(false);
     expect(isOrgSettingNamespace("unknown")).toBe(false);
     expect(isOrgSettingNamespace(null)).toBe(false);
-  });
-
-  it("validates context tree feature settings", () => {
-    expect(orgContextTreeFeaturesStorageSchema.parse({})).toEqual({
-      contextReviewer: { enabled: false, agentUuid: null },
-    });
-    expect(
-      orgContextTreeFeaturesStorageSchema.parse({
-        contextReviewer: { enabled: true, agentUuid: "agent-1" },
-      }),
-    ).toEqual({
-      contextReviewer: { enabled: true, agentUuid: "agent-1" },
-    });
-    expect(() =>
-      orgContextTreeFeaturesStorageSchema.parse({
-        contextReviewer: { enabled: true, agentUuid: null },
-      }),
-    ).toThrow("agentUuid is required");
-    expect(orgContextTreeFeaturesOutputSchema.parse({})).toEqual({
-      contextReviewer: { enabled: false, agentUuid: null, reviewerAgent: null },
-    });
-    expect(
-      orgContextTreeFeaturesOutputSchema.parse({
-        contextReviewer: {
-          enabled: true,
-          agentUuid: "agent-1",
-          reviewerAgent: {
-            uuid: "agent-1",
-            name: "reviewer",
-            displayName: "Context Reviewer",
-            managerHumanAgentId: "human-admin-1",
-            managerActiveAdmin: true,
-          },
-        },
-      }),
-    ).toEqual({
-      contextReviewer: {
-        enabled: true,
-        agentUuid: "agent-1",
-        reviewerAgent: {
-          uuid: "agent-1",
-          name: "reviewer",
-          displayName: "Context Reviewer",
-          managerHumanAgentId: "human-admin-1",
-          managerActiveAdmin: true,
-        },
-      },
-    });
-    expect(
-      orgContextTreeFeaturesInputSchema.parse({
-        contextReviewer: { enabled: true, agentUuid: "agent-1" },
-      }),
-    ).toEqual({
-      contextReviewer: { enabled: true, agentUuid: "agent-1" },
-    });
-    expect(() =>
-      orgContextTreeFeaturesInputSchema.parse({
-        contextReviewer: { enabled: true, agentUuid: null },
-      }),
-    ).toThrow("agentUuid is required");
-    expect(() =>
-      orgContextTreeFeaturesInputSchema.parse({
-        contextReviewer: { enabled: true },
-      }),
-    ).toThrow("agentUuid is required");
   });
 });

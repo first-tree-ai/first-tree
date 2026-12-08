@@ -775,7 +775,6 @@ function createFlowValue(overrides: FlowOverrides = {}): OnboardingFlowValue {
       tokenError: null,
       retry: () => undefined,
     },
-    prepareByoBootstrap: () => undefined,
     agentDisplayName: "Gandy's assistant",
     setAgentDisplayName: () => undefined,
     visibility: "organization",
@@ -1393,7 +1392,6 @@ describe("page SSR smoke coverage", () => {
       "../invite-accept.js"
     );
     const { GithubAppInstallationPanel } = await import("../github-app-installation-panel.js");
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
     const { SettingsLayout } = await import("../settings.js");
 
     const preview = {
@@ -1425,7 +1423,6 @@ describe("page SSR smoke coverage", () => {
       ),
     ).toContain("Join Acme");
     expect(renderPage(<GithubAppInstallationPanel />)).toContain("Connected to");
-    expect(renderPage(<ContextTreeSettingsPanel />)).toContain("Context Tree");
     expect(renderPage(<UserMenu />)).toContain("user-menu");
     expect(() => renderPage(<TeamSetupModal action="create" onClose={() => undefined} />)).not.toThrow();
     expect(renderPage(<SettingsLayout />)).toContain("Settings");

@@ -629,7 +629,7 @@ describe("onboarding hooks and flow", () => {
     expect(expectHookValue(latest.current).activeStep).toBe("get-started");
   });
 
-  it("does not mint a BYO connect code until the member opens that branch", async () => {
+  it("does not mint a connect code on the get-started step", async () => {
     const latest = { current: null as OnboardingFlowValue | null };
     clientMocks.api.post.mockResolvedValue({
       token: "connect-token",
@@ -659,11 +659,8 @@ describe("onboarding hooks and flow", () => {
 
     await renderProbe(<Probe />);
     expect(expectHookValue(latest.current).activeStep).toBe("get-started");
-    expect(clientMocks.api.post).not.toHaveBeenCalled();
-
-    await act(async () => expectHookValue(latest.current).prepareByoBootstrap());
     await flush();
-    expect(clientMocks.api.post).toHaveBeenCalledWith("/me/connect-tokens", {});
+    expect(clientMocks.api.post).not.toHaveBeenCalled();
   });
 
   it("ignores every pre-removal invitee v2 numeric index", async () => {

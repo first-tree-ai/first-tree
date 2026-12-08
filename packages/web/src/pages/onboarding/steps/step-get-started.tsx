@@ -1,20 +1,17 @@
 import type { Agent } from "@first-tree/shared";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, CircleCheck, Copy as CopyIcon, FileText } from "lucide-react";
+import { ArrowLeft, ArrowRight, CircleCheck } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { listAgents } from "../../../api/agents.js";
-import { getContextEnablementHandoff } from "../../../api/context-enablement.js";
 import { listMembers } from "../../../api/members.js";
-import { getContextTreeSetting } from "../../../api/org-settings.js";
 import { Avatar } from "../../../components/avatar.js";
 import { Button } from "../../../components/ui/button.js";
-import { buildByoSetupPrompt } from "../../../lib/byo-setup-prompt.js";
 import { buildTeamAgentStartBootstrap } from "../../workspace/center/onboarding/bootstrap-prose.js";
 import { COPY } from "../copy.js";
 import { FlowHint, StatusRow, StepHeading, WorkingState } from "../flow-ui.js";
 import { useOnboardingFlow } from "../onboarding-flow.js";
 import { startChatErrorMessage } from "../provision-tree.js";
-import { startOnboardingChat } from "../tree-setup-chat.js";
+import { startOnboardingChat } from "../start-chat.js";
 
 /**
  * Every org-visible, addressable, non-human agent — paged through so the
@@ -43,58 +40,20 @@ async function listAllNonHumanAddressableAgents(): Promise<Agent[]> {
 
 /**
  * Progressive member entry. The first screen recommends one standard journey:
- * create a personal First Tree agent and start its first chat. Team-agent and
- * external Context access appear only after the member explicitly continues
- * without their own agent, so alternatives remain discoverable without
- * competing with the product's primary onboarding path.
+ * create a personal First Tree agent and start its first chat. Team-agent
+ * start appears only after the member explicitly continues without their own
+ * agent, so the alternative remains discoverable without competing with the
+ * product's primary onboarding path.
  */
-type GetStartedMode = "recommend" | "continue-without" | "byo-setup";
-type ByoContextState = "checking" | "error" | "ready" | "unavailable";
+type GetStartedMode = "recommend" | "continue-without";
 
 export function StepGetStarted({ defaultMode = "recommend" }: { defaultMode?: GetStartedMode } = {}) {
-  const { organizationId, sequence, goNext, goTo, offerTeamAgentStart, computer, teamDisplayName, finishLater } =
-    useOnboardingFlow();
+  const { sequence, goNext, goTo, offerTeamAgentStart, computer, teamDisplayName } = useOnboardingFlow();
   const [mode, setMode] = useState<GetStartedMode>(defaultMode);
-  const contextQuery = useQuery({
-    queryKey: ["onboarding", "member-byo-readiness", organizationId],
-    queryFn: async () => {
-      const tree = await getContextTreeSetting(organizationId ?? "");
-      return Boolean(tree.repo);
-    },
-    enabled: !!organizationId && mode !== "recommend",
-    // The enable screen is a live authority boundary. Keep checking while it
-    // is open so a Team switch or an Admin-side Context Tree change
-    // disables the setup artifact instead of leaving stale handoff data live.
-    refetchInterval: (query) => (mode === "byo-setup" || !query.state.data ? 5000 : false),
-  });
-  const contextReady = contextQuery.data === true;
   const managedComputerReady = Boolean(computer.connectedClient) && computer.okRuntimes.length > 0;
-  const contextState: ByoContextState = contextQuery.isPending
-    ? "checking"
-    : contextQuery.isError
-      ? "error"
-      : contextReady
-        ? "ready"
-        : "unavailable";
 
   if (mode === "continue-without") {
-    return (
-      <PickTeamAgent
-        onBack={() => setMode("recommend")}
-        canUseTeamAgent={offerTeamAgentStart}
-        contextState={contextState}
-        onByo={() => {
-          if (contextQuery.isError) {
-            void contextQuery.refetch();
-            return;
-          }
-          setMode("byo-setup");
-        }}
-      />
-    );
-  }
-  if (mode === "byo-setup") {
-    return <ByoSetup onBack={() => setMode("continue-without")} contextState={contextState} onFinish={finishLater} />;
+    return <PickTeamAgent onBack={() => setMode("recommend")} canUseTeamAgent={offerTeamAgentStart} />;
   }
   return (
     <RecommendedStart
@@ -168,226 +127,6 @@ function RecommendedStart({
   );
 }
 
-// ── BYO: one paste in the member's existing coding agent ───────────────
-
-function ByoSetup({
-  onBack,
-  contextState,
-  onFinish,
-}: {
-  onBack: () => void;
-  contextState: ByoContextState;
-  onFinish: () => Promise<void>;
-}) {
-  const g = COPY.getStarted;
-  const { organizationId, teamDisplayName, computer, prepareByoBootstrap } = useOnboardingFlow();
-  const { cliCommand, tokenError, retry } = computer;
-
-  useEffect(() => {
-    prepareByoBootstrap();
-  }, [prepareByoBootstrap]);
-
-  const claudeHandoff = useQuery({
-    queryKey: ["onboarding", "member-byo-handoff", organizationId, "claude-code", "onboarding"],
-    queryFn: () => getContextEnablementHandoff(organizationId ?? "", "claude-code", "onboarding"),
-    enabled: Boolean(organizationId) && contextState === "ready",
-  });
-  const codexHandoff = useQuery({
-    queryKey: ["onboarding", "member-byo-handoff", organizationId, "codex", "onboarding"],
-    queryFn: () => getContextEnablementHandoff(organizationId ?? "", "codex", "onboarding"),
-    enabled: Boolean(organizationId) && contextState === "ready",
-  });
-  const handoffReady =
-    !claudeHandoff.isFetching &&
-    !codexHandoff.isFetching &&
-    !claudeHandoff.isError &&
-    !codexHandoff.isError &&
-    Boolean(claudeHandoff.data) &&
-    Boolean(codexHandoff.data);
-  const setupPrompt =
-    contextState === "ready" && claudeHandoff.data && codexHandoff.data && cliCommand && organizationId
-      ? buildByoSetupPrompt({
-          organizationId,
-          bootstrapCommand: cliCommand,
-          handoffs: [claudeHandoff.data, codexHandoff.data],
-          intent: "onboarding",
-        })
-      : null;
-
-  const preparingPrompt = handoffReady && !tokenError && !setupPrompt;
-
-  return (
-    <div className="flex flex-col" style={{ gap: "var(--sp-5)" }}>
-      <BackToChoices onBack={onBack} />
-      <StepHeading title={g.byoSetupTitle} why={g.byoSetupWhy} />
-      <FlowHint>{g.byoBoundary}</FlowHint>
-      {contextState === "checking" ? (
-        <StatusRow state="waiting" label="Checking Team Context…" />
-      ) : contextState === "error" ? (
-        <FlowHint tone="error" role="alert">
-          Couldn't check Team Context just now. Go back and try again.
-        </FlowHint>
-      ) : contextState === "unavailable" ? (
-        <FlowHint role="status">{g.byoUnavailable}</FlowHint>
-      ) : tokenError ? (
-        <div className="flex flex-col" style={{ gap: "var(--sp-3)" }}>
-          <FlowHint tone="error" role="alert">
-            {COPY.connectComputer.tokenErrorTitle}
-          </FlowHint>
-          <div className="flex">
-            <Button type="button" variant="outline" onClick={retry}>
-              {COPY.connectComputer.retry}
-            </Button>
-          </div>
-        </div>
-      ) : organizationId ? (
-        <div className="flex flex-col" style={{ gap: "var(--sp-4)" }}>
-          {claudeHandoff.isError || codexHandoff.isError ? (
-            <div className="flex flex-col" style={{ gap: "var(--sp-3)" }}>
-              <FlowHint tone="error" role="alert">
-                {g.byoHandoffError}
-              </FlowHint>
-              <div className="flex">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    void claudeHandoff.refetch();
-                    void codexHandoff.refetch();
-                  }}
-                >
-                  {g.byoRetryPrompt}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <ByoSetupPromptCard
-              key={setupPrompt ?? "preparing"}
-              provider="Claude Code or Codex"
-              team={claudeHandoff.data?.teamDisplayName ?? teamDisplayName ?? "Your team"}
-              prompt={setupPrompt}
-            />
-          )}
-          {preparingPrompt ? <StatusRow state="waiting" label={g.byoPreparingPrompt} /> : null}
-          {setupPrompt ? (
-            <div className="flex">
-              <Button type="button" variant="outline" onClick={() => void onFinish()}>
-                {g.byoReturnToFirstTree}
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        <StatusRow state="waiting" label="Preparing your Team Context…" />
-      )}
-    </div>
-  );
-}
-
-/**
- * A human-readable task artifact for the member's existing coding agent.
- * The default view explains the outcome; the generated prompt remains fully
- * inspectable on demand and is copied byte-for-byte without making plumbing
- * look like a Terminal step.
- */
-function ByoSetupPromptCard({ provider, team, prompt }: { provider: string; team: string; prompt: string | null }) {
-  const g = COPY.getStarted;
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-  const copied = copyState === "copied";
-
-  const handleCopy = async (): Promise<void> => {
-    if (!prompt) return;
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setCopyState("copied");
-    } catch {
-      setCopyState("failed");
-    }
-  };
-
-  return (
-    <div className="surface-raised flex flex-col" style={{ gap: "var(--sp-3)", padding: "var(--sp-4)" }}>
-      <div className="flex flex-wrap items-start justify-between" style={{ gap: "var(--sp-3)" }}>
-        <div className="flex items-center" style={{ gap: "var(--sp-3)", minWidth: 0 }}>
-          <span
-            className="inline-flex items-center justify-center"
-            aria-hidden="true"
-            style={{
-              width: "var(--sp-8)",
-              height: "var(--sp-8)",
-              flexShrink: 0,
-              borderRadius: "var(--radius-input)",
-              background: "var(--bg-sunken)",
-              color: "var(--fg-2)",
-            }}
-          >
-            <FileText className="h-4 w-4" />
-          </span>
-          <div className="flex flex-col" style={{ gap: "var(--sp-0_5)", minWidth: 0 }}>
-            <p className="text-subtitle font-semibold" style={{ margin: 0, color: "var(--fg)" }}>
-              {g.byoPromptTitle}
-            </p>
-            <p className="text-caption" style={{ margin: 0, color: "var(--fg-3)" }}>
-              {g.byoPromptMeta(provider, team)}
-            </p>
-          </div>
-        </div>
-        <Button type="button" size="sm" onClick={() => void handleCopy()} disabled={!prompt}>
-          {copied ? <Check className="h-3.5 w-3.5" /> : <CopyIcon className="h-3.5 w-3.5" />}
-          {copied ? "Copied" : prompt ? g.byoCopyPrompt : g.byoPreparingPrompt}
-        </Button>
-      </div>
-
-      <p className="text-label" style={{ margin: 0, color: "var(--fg-3)" }}>
-        {g.byoPromptSummary}
-      </p>
-
-      {prompt ? (
-        <details
-          data-clarity-mask="true"
-          className="group"
-          style={{
-            borderTop: "var(--hairline) solid var(--border-faint)",
-            paddingTop: "var(--sp-3)",
-          }}
-        >
-          <summary
-            className="text-caption font-medium cursor-pointer list-none flex items-center justify-between"
-            style={{ color: "var(--fg-3)" }}
-          >
-            <span>{g.byoViewPrompt}</span>
-            <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
-          </summary>
-          <pre
-            className="mono text-label surface-sunken"
-            style={{
-              margin: "var(--sp-3) 0 0",
-              padding: "var(--sp-3)",
-              maxHeight: "var(--sp-75)",
-              overflow: "auto",
-              whiteSpace: "pre-wrap",
-              overflowWrap: "anywhere",
-              color: "var(--fg-2)",
-            }}
-          >
-            {prompt}
-          </pre>
-        </details>
-      ) : null}
-
-      {copied ? (
-        <p className="text-label" role="status" aria-live="polite" style={{ margin: 0, color: "var(--fg-3)" }}>
-          {g.byoPasteToContinue(provider)}
-        </p>
-      ) : copyState === "failed" ? (
-        <p className="text-label" role="alert" style={{ margin: 0, color: "var(--state-needs-you)" }}>
-          {g.byoCopyFailed}
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
 function BackToChoices({ onBack }: { onBack: () => void }) {
   return (
     <div className="flex">
@@ -401,17 +140,7 @@ function BackToChoices({ onBack }: { onBack: () => void }) {
 
 // ── continue without a personal agent ──────────────────────────────────
 
-function PickTeamAgent({
-  onBack,
-  canUseTeamAgent,
-  contextState,
-  onByo,
-}: {
-  onBack: () => void;
-  canUseTeamAgent: boolean;
-  contextState: ByoContextState;
-  onByo: () => void;
-}) {
+function PickTeamAgent({ onBack, canUseTeamAgent }: { onBack: () => void; canUseTeamAgent: boolean }) {
   const g = COPY.getStarted;
   const { organizationId, memberId, completeAndEnterChat, reportStepFailure } = useOnboardingFlow();
   const [phase, setPhase] = useState<"idle" | "starting">("idle");
@@ -519,10 +248,7 @@ function PickTeamAgent({
           </div>
         </div>
       ) : candidates.length === 0 ? (
-        <div className="flex flex-col" style={{ gap: "var(--sp-4)" }}>
-          <FlowHint>{g.pickEmpty}</FlowHint>
-          <ContextAccessAlternative contextState={contextState} onSelect={onByo} />
-        </div>
+        <FlowHint>{g.pickEmpty}</FlowHint>
       ) : (
         <div className="flex flex-col" style={{ gap: "var(--sp-5)" }}>
           <div className="surface-raised flex flex-col overflow-hidden">
@@ -536,35 +262,8 @@ function PickTeamAgent({
               />
             ))}
           </div>
-          <ContextAccessAlternative contextState={contextState} onSelect={onByo} />
         </div>
       )}
-    </div>
-  );
-}
-
-function ContextAccessAlternative({ contextState, onSelect }: { contextState: ByoContextState; onSelect: () => void }) {
-  const g = COPY.getStarted;
-  if (contextState === "unavailable") return null;
-
-  return (
-    <div
-      className="flex flex-col items-start"
-      style={{ gap: "var(--sp-1)", borderTop: "var(--hairline) solid var(--border-faint)", paddingTop: "var(--sp-4)" }}
-    >
-      <Button
-        type="button"
-        variant="link"
-        className="h-auto p-0 text-label"
-        disabled={contextState === "checking"}
-        onClick={onSelect}
-      >
-        {contextState === "checking" ? g.byo.checkingCta : contextState === "error" ? g.byo.retry : g.byo.cta}
-        {contextState === "ready" ? <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" /> : null}
-      </Button>
-      <p className="text-caption" style={{ margin: 0, color: "var(--fg-4)" }}>
-        {contextState === "error" ? g.byo.error : g.byo.description}
-      </p>
     </div>
   );
 }

@@ -11,15 +11,10 @@ const localAgentMocks = vi.hoisted(() => ({
   }),
 }));
 
-const memberMocks = vi.hoisted(() => ({
-  createMemberSdk: vi.fn(),
-}));
-
 vi.mock("../commands/_shared/local-agent.js", () => ({
   createSdk: localAgentMocks.createSdk,
   handleSdkError: localAgentMocks.handleSdkError,
 }));
-vi.mock("../commands/_shared/member.js", () => memberMocks);
 
 class ProcessExit extends Error {
   constructor(readonly exitCode: number) {
@@ -78,81 +73,6 @@ afterEach(() => {
 });
 
 describe("org context-tree CLI", () => {
-  it("prints the live Reviewer assignment and binding without mode fields", async () => {
-    const sdk = {
-      agentId: "reviewer-1",
-      getAgentContextReviewConfig: vi.fn(async () => ({
-        repo: "https://github.com/acme/context-tree.git",
-        branch: "main",
-        providerMatchesRepository: true,
-        gitlabConnection: null,
-        contextReviewer: {
-          enabled: true,
-          agentUuid: "reviewer-1",
-          managerHumanAgentId: "human-admin-1",
-          managerActiveAdmin: true,
-        },
-      })),
-    };
-    localAgentMocks.createSdk.mockReturnValue(sdk);
-
-    await buildProgram().parseAsync(["context-tree", "review-config", "--agent", "reviewer"], { from: "user" });
-
-    expect(localAgentMocks.createSdk).toHaveBeenCalledWith("reviewer");
-    expect(stderr).toContain("Context Review       Assigned");
-    expect(stderr).toContain("Repository           https://github.com/acme/context-tree.git");
-    expect(successEnvelope()).toEqual({
-      ok: true,
-      data: {
-        provider: "github",
-        repo: "https://github.com/acme/context-tree.git",
-        branch: "main",
-        providerMatchesRepository: true,
-        gitlabConnection: null,
-        enabled: true,
-        assigned: true,
-        agentUuid: "reviewer-1",
-        managerHumanAgentId: "human-admin-1",
-        managerActiveAdmin: true,
-      },
-    });
-  });
-
-  it("reads Reviewer configuration as the signed-in member without a running Client Runtime or local Agent", async () => {
-    memberMocks.createMemberSdk.mockReturnValue({
-      getMemberProfile: vi.fn(async () => ({
-        memberships: [{ organizationId: "org-a" }, { organizationId: "org-b" }],
-        defaultOrganizationId: "org-b",
-      })),
-      getMemberContextTreeSetting: vi.fn(async () => ({
-        repo: "https://github.com/acme/context-tree.git",
-        branch: "main",
-      })),
-      getMemberContextTreeFeatures: vi.fn(async () => ({
-        contextReviewer: {
-          enabled: true,
-          agentUuid: "private-reviewer",
-          reviewerAgent: {
-            uuid: "private-reviewer",
-            name: null,
-            displayName: "Reviewer",
-            managerHumanAgentId: "human-admin-1",
-            managerActiveAdmin: true,
-          },
-        },
-      })),
-    });
-
-    await buildProgram().parseAsync(["context-tree", "review-config", "--as-member"], { from: "user" });
-
-    expect(localAgentMocks.createSdk).not.toHaveBeenCalled();
-    expect(stderr).toContain("Reviewer             private-reviewer");
-    expect(successEnvelope()).toMatchObject({
-      ok: true,
-      data: { enabled: true, assigned: true, agentUuid: "private-reviewer" },
-    });
-  });
-
   it("reads and renders a bound agent-scoped binding with its explicit branch", async () => {
     const sdk = {
       agentId: "agent-1",
@@ -206,7 +126,7 @@ describe("org context-tree CLI", () => {
     });
   });
 
-  it("renders invalid binding state distinctly from unbound Local authorization", async () => {
+  it("renders invalid binding state distinctly from unbound", async () => {
     localAgentMocks.createSdk.mockReturnValue({
       agentId: "agent-1",
       getAgentContextTreeConfig: vi.fn(async () => ({
@@ -220,7 +140,7 @@ describe("org context-tree CLI", () => {
     await buildProgram().parseAsync(["context-tree"], { from: "user" });
 
     expect(stderr).toContain("Context Tree         Invalid");
-    expect(stderr).toContain("Repair the binding before using remote or Local Context");
+    expect(stderr).toContain("Repair the binding before Agents can connect to it");
     expect(stderr).not.toContain("Context Tree         Unbound");
     expect(successEnvelope()).toEqual({
       ok: true,

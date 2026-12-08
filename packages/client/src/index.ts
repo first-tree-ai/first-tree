@@ -10,7 +10,6 @@ export {
 export type {
   AccessTokenProvider,
   AgentContextTreeConfig,
-  ContextReviewRuntimeConfig,
   ContextTreeConfig,
   MemberProfile,
   PaginatedResult,

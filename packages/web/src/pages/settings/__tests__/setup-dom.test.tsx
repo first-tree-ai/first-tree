@@ -1,12 +1,11 @@
 // @vitest-environment happy-dom
 
-import type { OrgContextTreeFeaturesOutput, OrgContextTreeOutput, TeamSetupCapabilities } from "@first-tree/shared";
+import type { OrgContextTreeOutput, TeamSetupCapabilities } from "@first-tree/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../../../api/client.js";
 import { SettingsContextTreePage } from "../context-tree.js";
 import { buildSetupRows, SettingsSetupPage, type SetupFacts, SetupOverview } from "../setup.js";
 
@@ -14,18 +13,12 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const activityMocks = vi.hoisted(() => ({ generateConnectToken: vi.fn(), listClients: vi.fn() }));
 const contextTreeMocks = vi.hoisted(() => ({ getContextTreeSnapshot: vi.fn() }));
-const contextEnablementMocks = vi.hoisted(() => ({ getContextEnablementHandoff: vi.fn() }));
 const onboardingEventMocks = vi.hoisted(() => ({ reportOnboardingEvent: vi.fn() }));
 const orgSettingsMocks = vi.hoisted(() => ({
   getRawContextTreeSetting: vi.fn(),
   putContextTreeSetting: vi.fn(),
 }));
 const resourceMocks = vi.hoisted(() => ({ listTeamResourcesForOrg: vi.fn() }));
-const reviewerMocks = vi.hoisted(() => ({
-  getContextReviewerCandidates: vi.fn(),
-  putContextReviewerAssignment: vi.fn(),
-  putContextReviewerEnablement: vi.fn(),
-}));
 const setupCapabilityMocks = vi.hoisted(() => ({ getTeamSetupCapabilitiesAt: vi.fn() }));
 const authMock = vi.hoisted(() => ({
   value: {
@@ -44,8 +37,6 @@ const authMock = vi.hoisted(() => ({
 
 vi.mock("../../../api/activity.js", () => activityMocks);
 vi.mock("../../../api/context-tree.js", () => contextTreeMocks);
-vi.mock("../../../api/context-enablement.js", () => contextEnablementMocks);
-vi.mock("../../../api/context-reviewer-settings.js", () => reviewerMocks);
 vi.mock("../../../api/onboarding-events.js", () => onboardingEventMocks);
 vi.mock("../../../api/org-settings.js", () => orgSettingsMocks);
 vi.mock("../../../api/resources.js", () => resourceMocks);
@@ -61,8 +52,7 @@ vi.mock("../../../hooks/use-viewport.js", () => ({
 const observedAt = "2026-07-23T00:00:00.000Z";
 type Provider = TeamSetupCapabilities["repositoryAutomation"]["providers"][number];
 type Binding = TeamSetupCapabilities["contextTree"]["binding"];
-type Review = TeamSetupCapabilities["contextTree"]["automaticReview"];
-type Blocker = Review["blockers"][number];
+type Blocker = TeamSetupCapabilities["contextTree"]["blockers"][number];
 
 function capabilityFixture(
   overrides: {
@@ -70,7 +60,6 @@ function capabilityFixture(
     gitlab?: Partial<Provider>;
     binding?: Binding;
     contextTreeBlockers?: Blocker[];
-    review?: Partial<Review>;
   } = {},
 ): TeamSetupCapabilities {
   const github: Provider = {
@@ -89,15 +78,6 @@ function capabilityFixture(
     observedAt,
     ...overrides.gitlab,
   };
-  const review: Review = {
-    adoption: "enabled",
-    health: "ready",
-    reviewerAgent: { uuid: "reviewer-1", displayName: "Context Reviewer" },
-    blockers: [],
-    observedAt,
-    ...overrides.review,
-  };
-
   return {
     organizationId: "org-1",
     repositoryAutomation: { providers: [github, gitlab] },
@@ -111,7 +91,6 @@ function capabilityFixture(
           branch: "main",
         } satisfies Binding),
       blockers: overrides.contextTreeBlockers ?? [],
-      automaticReview: review,
     },
   };
 }
@@ -246,8 +225,7 @@ async function openContextTreeControls(view: Awaited<ReturnType<typeof renderSet
   await act(async () => manage?.click());
   const page = await waitForSelector<HTMLElement>(view.host, '[data-context-tree-settings="admin"]');
   const controls = await waitForSelector<HTMLElement>(page, '[data-setup-owner-controls="context-tree"]');
-  const reviewerControls = await waitForSelector<HTMLElement>(page, '[data-setup-owner-controls="automatic-review"]');
-  return { tree, manage, page, controls, reviewerControls };
+  return { tree, manage, page, controls };
 }
 
 beforeEach(() => {
@@ -273,46 +251,10 @@ beforeEach(() => {
     branch: "release",
     provider: "github",
   });
-  reviewerMocks.getContextReviewerCandidates.mockResolvedValue({
-    items: [
-      {
-        uuid: "reviewer-1",
-        name: "context-reviewer",
-        displayName: "Context Reviewer",
-        visibility: "organization",
-        runtime: { health: "ready", blockers: [] },
-      },
-    ],
-    blockers: [],
-  });
-  reviewerMocks.putContextReviewerAssignment.mockResolvedValue({
-    contextReviewer: {
-      enabled: false,
-      agentUuid: "reviewer-1",
-      reviewerAgent: { uuid: "reviewer-1", name: "context-reviewer", displayName: "Context Reviewer" },
-    },
-  });
-  reviewerMocks.putContextReviewerEnablement.mockResolvedValue({
-    contextReviewer: {
-      enabled: true,
-      agentUuid: "reviewer-1",
-      reviewerAgent: { uuid: "reviewer-1", name: "context-reviewer", displayName: "Context Reviewer" },
-    },
-  });
   setupCapabilityMocks.getTeamSetupCapabilitiesAt.mockResolvedValue(capabilityFixture());
   contextTreeMocks.getContextTreeSnapshot.mockResolvedValue({
     snapshotStatus: "active",
     contextStatus: { severity: "ok", label: "Available", detail: null },
-  });
-  contextEnablementMocks.getContextEnablementHandoff.mockResolvedValue({
-    protocolVersion: 1,
-    organizationId: "org-1",
-    teamDisplayName: "Acme",
-    role: "admin",
-    provider: "claude-code",
-    intent: "settings",
-    command: "first-tree-dev --json context enable --provider claude-code --team org-1 --plan",
-    workingDirectoryInstruction: "Run this from the target repository.",
   });
   authMock.value = {
     role: "admin",
@@ -370,11 +312,6 @@ describe("Settings Setup overview", () => {
         health: "pending_verification",
         blockers: [],
       },
-      review: {
-        adoption: "enabled",
-        health: "degraded",
-        blockers: [{ code: "provider_probe_failed", resolutionOwner: "operator", actionKind: null }],
-      },
     });
     const view = await renderSetup(
       facts({
@@ -393,7 +330,7 @@ describe("Settings Setup overview", () => {
       ["agent", "attention", "circle-alert", "--state-needs-you"],
       ["repositories", "unknown", "circle-question-mark", "--fg-3"],
       ["repository-automation", "pending", "clock-3", "--state-idle"],
-      ["context-tree", "neutral", "circle-alert", "--fg-3"],
+      ["context-tree", "pending", "clock-3", "--state-idle"],
     ] as const;
 
     for (const [key, kind, glyph, token] of expectation) {
@@ -432,11 +369,6 @@ describe("Settings Setup overview", () => {
         state: "ready",
         value: capabilityFixture({
           binding: { state: "unbound" },
-          review: {
-            adoption: "unavailable",
-            health: "not_observed",
-            reviewerAgent: null,
-          },
         }),
       },
       contextTreeSnapshot: { state: "ready", value: null },
@@ -594,21 +526,10 @@ describe("Settings Setup overview", () => {
     expect(admin.status.detail).not.toContain("System Hook waiting");
   });
 
-  it("routes GitLab processing recovery for both adopted capabilities to the owner surface", () => {
+  it("routes GitLab processing recovery to the owner surface", () => {
     const capabilities = capabilityFixture({
       github: { adoption: "available", health: "not_observed" },
       gitlab: {
-        adoption: "enabled",
-        health: "degraded",
-        blockers: [
-          {
-            code: "gitlab_processing_failed",
-            resolutionOwner: "admin",
-            actionKind: "configure_gitlab_webhook",
-          },
-        ],
-      },
-      review: {
         adoption: "enabled",
         health: "degraded",
         blockers: [
@@ -628,8 +549,8 @@ describe("Settings Setup overview", () => {
       to: "/settings/integrations/gitlab",
     });
     expect(rowFor("context-tree", adminFacts).status).toMatchObject({
-      label: "Review degraded",
-      kind: "attention",
+      label: "Available",
+      kind: "ready",
     });
     expect(rowFor("repository-automation", memberFacts).action).toBeUndefined();
     expect(rowFor("context-tree", memberFacts).action).toEqual({
@@ -684,8 +605,8 @@ describe("Settings Setup overview", () => {
   });
 
   it.each([
-    ["active", "Available", "ready", "Manage", "acme/context-tree · Review on"],
-    ["stale", "Available · update delayed", "pending", "Manage", "acme/context-tree · Review on"],
+    ["active", "Available", "ready", "Manage", "acme/context-tree · main branch · GitHub"],
+    ["stale", "Available · update delayed", "pending", "Manage", "acme/context-tree · main branch · GitHub"],
     ["unavailable", "Needs recovery", "attention", "Recover", "acme/context-tree · main branch · GitHub"],
   ] as const)("maps bound Context Tree snapshot %s without equating binding to health", (value, label, kind, action, detail) => {
     const row = rowFor(
@@ -742,7 +663,7 @@ describe("Settings Setup overview", () => {
       expect(row.status).toEqual({
         label: "Connected",
         kind: "ready",
-        detail: "acme/context-tree · Review on",
+        detail: "acme/context-tree · main branch · GitLab",
       });
     }
     expect(admin.action?.label).toBe("Manage");
@@ -755,7 +676,6 @@ describe("Settings Setup overview", () => {
   it("keeps unbound optional and invalid role-aware", () => {
     const unboundCapabilities = capabilityFixture({
       binding: { state: "unbound" },
-      review: { adoption: "unavailable", health: "not_observed", reviewerAgent: null },
     });
     const invalidCapabilities = capabilityFixture({
       binding: { state: "invalid" },
@@ -766,7 +686,6 @@ describe("Settings Setup overview", () => {
           actionKind: "repair_tree_binding",
         },
       ],
-      review: { adoption: "unavailable", health: "not_observed", reviewerAgent: null },
     });
     const unbound = rowFor(
       "context-tree",
@@ -817,7 +736,7 @@ describe("Settings Setup overview", () => {
     expect(invalidMember.action).toEqual({ label: "View", to: "/settings/context" });
   });
 
-  it("keeps Team recovery read-only while preserving Member personal Context access", () => {
+  it("keeps Team recovery read-only for Members", () => {
     const row = rowFor(
       "context-tree",
       facts({
@@ -844,107 +763,6 @@ describe("Settings Setup overview", () => {
     });
   });
 
-  it.each([
-    ["enabled", capabilityFixture(), "Available", "ready", "acme/context-tree · Review on"],
-    [
-      "disabled with a retained Reviewer",
-      capabilityFixture({
-        review: {
-          adoption: "disabled",
-          health: "not_observed",
-          reviewerAgent: { uuid: "reviewer-1", displayName: "Context Reviewer" },
-        },
-      }),
-      "Available",
-      "ready",
-      "acme/context-tree · Review off",
-    ],
-    [
-      "degraded",
-      capabilityFixture({
-        review: {
-          adoption: "enabled",
-          health: "degraded",
-          blockers: [
-            {
-              code: "gitlab_processing_failed",
-              resolutionOwner: "admin",
-              actionKind: "configure_gitlab_webhook",
-            },
-          ],
-        },
-      }),
-      "Review degraded",
-      "attention",
-      "Recent GitLab webhook processing failed. · acme/context-tree · Context Tree available",
-    ],
-    [
-      "pending verification",
-      capabilityFixture({
-        review: {
-          adoption: "enabled",
-          health: "pending_verification",
-          blockers: [{ code: "provider_probe_failed", resolutionOwner: "operator", actionKind: null }],
-        },
-      }),
-      "Review verification pending",
-      "pending",
-      "First Tree could not verify provider readiness. · acme/context-tree · Context Tree available",
-    ],
-    [
-      "disabled with an actionless Reviewer diagnostic",
-      capabilityFixture({
-        review: {
-          adoption: "disabled",
-          health: "degraded",
-          reviewerAgent: { uuid: "reviewer-1", displayName: "Context Reviewer" },
-          blockers: [{ code: "provider_probe_failed", resolutionOwner: "operator", actionKind: null }],
-        },
-      }),
-      "Available",
-      "ready",
-      "Review off · Reviewer degraded · First Tree could not verify provider readiness. · acme/context-tree",
-    ],
-  ] as const)("summarizes Automatic review %s in the Context Tree row", (_name, capabilities, label, kind, detail) => {
-    const input = facts({ capabilities: { state: "ready", value: capabilities } });
-    const contextTree = rowFor("context-tree", input);
-
-    expect(contextTree.status).toMatchObject({ label, kind, detail });
-    expect(contextTree.action?.label).toBe("Manage");
-    expect(rowFor("work-access", input).status.label).toBe("Can work now");
-  });
-
-  it("keeps reviewer replacement admin-only while preserving the same Team fact", () => {
-    const shared = capabilityFixture({
-      review: {
-        adoption: "enabled",
-        health: "unavailable",
-        reviewerAgent: null,
-        blockers: [
-          {
-            code: "context_review_agent_missing",
-            resolutionOwner: "admin",
-            actionKind: "replace_review_agent",
-          },
-        ],
-      },
-    });
-    const admin = rowFor("context-tree", facts({ role: "admin", capabilities: { state: "ready", value: shared } }));
-    const member = rowFor("context-tree", facts({ role: "member", capabilities: { state: "ready", value: shared } }));
-
-    expect(admin.status).toMatchObject({ label: "Review needs attention", kind: "attention" });
-    expect(admin.status.detail).toContain("The configured reviewer is missing.");
-    expect(admin.status.detail).toContain("Context Tree available");
-    expect(admin.action?.label).toBe("Manage");
-    expect(member.status).toMatchObject({ label: "Review service unavailable", kind: "blocked" });
-    expect(member.status.detail).toContain("Ask an admin to resolve this: The configured reviewer is missing.");
-    expect(member.status.detail).toContain("Context Tree available");
-    expect(member.action).toEqual({
-      label: "View",
-      to: "/context",
-    });
-  });
-
   it("uses the Team projection and only asks the snapshot owner endpoint for a bound tree", async () => {
     const view = await renderSettingsSetupPage();
     const automation = await waitForRowText(view.host, "repository-automation", "GitHub ready");
@@ -963,143 +781,31 @@ describe("Settings Setup overview", () => {
     const manage = tree.querySelector<HTMLAnchorElement>('a[href="/settings/context"]');
 
     expect(tree.querySelector("[data-setup-owner-controls]")).toBeNull();
-    const { controls, reviewerControls } = await openContextTreeControls(view);
+    const { controls, page } = await openContextTreeControls(view);
     expect(view.host.querySelector("[data-location]")?.textContent).toBe("/settings/context");
     expect(controls.textContent).toContain("acme/context-tree · main branch · GitHub");
     expect(orgSettingsMocks.getRawContextTreeSetting).toHaveBeenCalledWith("org-1");
-    await waitForSelector(reviewerControls, '[aria-label="Automatic review Agent"]');
-    expect(reviewerControls.textContent).toContain("Context Reviewer");
-    expect(reviewerControls.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
-    expect(reviewerMocks.getContextReviewerCandidates).toHaveBeenCalledWith("org-1");
+    expect(page.querySelector('[data-setup-owner-controls="automatic-review"]')).toBeNull();
+    expect(page.querySelector("[data-setup-personal-access]")).toBeNull();
 
     expect(manage?.textContent).toBe("Manage");
 
     await act(async () => view.root.unmount());
   });
 
-  it("nests optional personal coding-agent access under a bound Context Tree without assuming this browser's Computer", async () => {
-    resourceMocks.listTeamResourcesForOrg.mockResolvedValue([]);
-    contextEnablementMocks.getContextEnablementHandoff.mockImplementation(
-      async (_organizationId: string, provider: "claude-code" | "codex") => ({
-        organizationId: "org-1",
-        teamDisplayName: "Acme",
-        role: "admin",
-        provider,
-        command: `first-tree-dev --json context enable --provider ${provider} --team org-1 --plan`,
-        workingDirectoryInstruction: "Run this from the target repository.",
-      }),
-    );
-
-    const view = await renderSettingsSetupPage();
-    expect(view.host.querySelector("#context-access")).toBeNull();
-    const { page } = await openContextTreeControls(view);
-    const personalAccess = await waitForSelector<HTMLElement>(page, "[data-setup-personal-access]");
-
-    expect(personalAccess.textContent).toContain("Setup prompt");
-    expect(personalAccess.textContent).toContain(
-      "Open your project in Claude Code or Codex, then paste this prompt into the conversation.",
-    );
-    expect(personalAccess.textContent).toContain("View setup prompt");
-    expect(personalAccess.textContent).not.toContain("Copy setup prompt");
-    expect(personalAccess.textContent).not.toContain("Preview prompt");
-    expect(personalAccess.textContent).not.toContain("context enable --provider");
-    expect(contextEnablementMocks.getContextEnablementHandoff).not.toHaveBeenCalled();
-
-    const preview = [...personalAccess.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "View setup prompt",
-    );
-    await act(async () => preview?.click());
-    await flush();
-
-    expect(activityMocks.generateConnectToken).toHaveBeenCalledTimes(1);
-    expect(contextEnablementMocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "claude-code");
-    expect(contextEnablementMocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "codex");
-    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
-    expect(document.body.querySelector<HTMLTextAreaElement>("[data-byo-setup-prompt-preview]")?.value).toContain(
-      "first-tree-dev login short-lived-code",
-    );
-
-    const copy = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "Copy prompt",
-    );
-    await act(async () => copy?.click());
-    await flush();
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-      expect.stringContaining("first-tree-dev login short-lived-code"),
-    );
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining("exact `applyCommand`"));
-    expect(document.body.querySelector("[data-byo-setup-prompt-preview]")).not.toBeNull();
-    expect(document.body.textContent).toContain("Copied");
-
-    await act(async () => view.root.unmount());
-  });
-
-  it("lets a Member use personal Context access without loading Admin Tree or Reviewer controls", async () => {
+  it("shows Members the Team binding read-only without owner controls", async () => {
     authMock.value = { ...authMock.value, role: "member" };
-    resourceMocks.listTeamResourcesForOrg.mockResolvedValue([]);
-    contextEnablementMocks.getContextEnablementHandoff.mockImplementation(
-      async (_organizationId: string, provider: "claude-code" | "codex") => ({
-        organizationId: "org-1",
-        teamDisplayName: "Acme",
-        role: "member",
-        provider,
-        command: `first-tree-dev --json context enable --provider ${provider} --team org-1 --plan`,
-        workingDirectoryInstruction: "Run this from the target repository.",
-      }),
-    );
 
     const view = await renderSettingsSetupPage("/settings/context");
     const page = await waitForSelector<HTMLElement>(view.host, '[data-context-tree-settings="member"]');
-    const personalAccess = await waitForSelector<HTMLElement>(page, "[data-setup-personal-access]");
-    expect(personalAccess.textContent).toContain("Setup prompt");
-    expect(personalAccess.textContent).toContain("View setup prompt");
-    expect(personalAccess.textContent).not.toContain("Copy setup prompt");
-    expect(personalAccess.textContent).not.toContain("Preview prompt");
+    await waitForText(page, "Connected");
     expect(page.querySelector<HTMLAnchorElement>('a[href="/context"]')?.textContent).toContain("Open Context");
     expect(page.querySelector("[data-setup-owner-controls]")).toBeNull();
+    expect(page.querySelector("[data-setup-personal-access]")).toBeNull();
     expect(page.querySelector('[role="switch"]')).toBeNull();
-    expect(reviewerMocks.getContextReviewerCandidates).not.toHaveBeenCalled();
     expect(orgSettingsMocks.getRawContextTreeSetting).not.toHaveBeenCalled();
 
-    const viewPrompt = [...personalAccess.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "View setup prompt",
-    );
-    await act(async () => viewPrompt?.click());
-    await flush();
-    const copy = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "Copy prompt",
-    );
-    await act(async () => copy?.click());
-    await flush();
-    expect(contextEnablementMocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "claude-code");
-    expect(contextEnablementMocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "codex");
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-      expect.stringContaining("first-tree-dev login short-lived-code"),
-    );
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining("exact `applyCommand`"));
-    expect(document.body.querySelector("[data-byo-setup-prompt-preview]")).not.toBeNull();
-    expect(document.body.textContent).toContain("Copied");
-
     await act(async () => view.root.unmount());
-  });
-
-  it("does not offer Personal access when the Context Tree binding is incomplete", () => {
-    const input = facts({
-      repositories: { state: "ready", value: 0 },
-      capabilities: {
-        state: "ready",
-        value: capabilityFixture({
-          binding: { state: "unbound" },
-        }),
-      },
-      contextTreeSnapshot: { state: "ready", value: null },
-    });
-
-    expect(rowFor("context-tree", input).action).toEqual({
-      label: "Set up",
-      to: "/settings/context#binding",
-    });
-    expect(contextEnablementMocks.getContextEnablementHandoff).not.toHaveBeenCalled();
   });
 
   it("keeps the binding editor open and reflects the saved Server response immediately", async () => {
@@ -1133,9 +839,6 @@ describe("Settings Setup overview", () => {
           provider: "gitlab",
           repo: "https://gitlab.com/beta/context-tree.git",
           branch: "stable",
-        },
-        review: {
-          reviewerAgent: { uuid: "reviewer-2", displayName: "Beta Reviewer" },
         },
       }),
       organizationId: "org-2",
@@ -1212,89 +915,6 @@ describe("Settings Setup overview", () => {
     await act(async () => view.root.unmount());
   });
 
-  it("keeps a cached Team's Reviewer projection when the previous Team mutation settles late", async () => {
-    const teamACapabilities = capabilityFixture();
-    const teamBCapabilities: TeamSetupCapabilities = {
-      ...capabilityFixture({
-        review: {
-          adoption: "enabled",
-          health: "ready",
-          reviewerAgent: { uuid: "reviewer-2", displayName: "Beta Reviewer" },
-        },
-      }),
-      organizationId: "org-2",
-    };
-    setupCapabilityMocks.getTeamSetupCapabilitiesAt.mockImplementation(async (organizationId: string) =>
-      organizationId === "org-2" ? teamBCapabilities : teamACapabilities,
-    );
-    reviewerMocks.getContextReviewerCandidates.mockImplementation(async (organizationId: string) => ({
-      items: [
-        {
-          uuid: organizationId === "org-2" ? "reviewer-2" : "reviewer-1",
-          name: organizationId === "org-2" ? "beta-reviewer" : "context-reviewer",
-          displayName: organizationId === "org-2" ? "Beta Reviewer" : "Context Reviewer",
-          visibility: "organization",
-          runtime: { health: "ready", blockers: [] },
-        },
-      ],
-      blockers: [],
-    }));
-    let resolveTeamAEnablement!: (value: OrgContextTreeFeaturesOutput) => void;
-    reviewerMocks.putContextReviewerEnablement.mockImplementationOnce(
-      () =>
-        new Promise<OrgContextTreeFeaturesOutput>((resolve) => {
-          resolveTeamAEnablement = resolve;
-        }),
-    );
-
-    const view = await renderSettingsSetupPage("/settings/context");
-    const teamAReviewer = await waitForSelector<HTMLElement>(
-      view.host,
-      '[data-context-tree-settings="admin"] [data-setup-owner-controls="automatic-review"]',
-    );
-    const teamASwitch = teamAReviewer.querySelector<HTMLButtonElement>('[role="switch"]');
-    await act(async () => teamASwitch?.click());
-    await flush();
-    expect(reviewerMocks.putContextReviewerEnablement).toHaveBeenCalledWith("org-1", false);
-
-    view.queryClient.setQueryData(["setup-capabilities", "org-2"], teamBCapabilities);
-    authMock.value = {
-      ...authMock.value,
-      organizationId: "org-2",
-      teamDisplayName: "Beta",
-    };
-    await view.rerender();
-
-    const teamBReviewer = await waitForSelector<HTMLElement>(
-      view.host,
-      '[data-context-tree-settings="admin"] [data-setup-owner-controls="automatic-review"]',
-    );
-    await waitForText(teamBReviewer, "Beta Reviewer");
-    expect(teamBReviewer.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
-
-    await act(async () => {
-      resolveTeamAEnablement({
-        contextReviewer: {
-          enabled: false,
-          agentUuid: "reviewer-1",
-          reviewerAgent: {
-            uuid: "reviewer-1",
-            name: "context-reviewer",
-            displayName: "Context Reviewer",
-            managerHumanAgentId: "human-admin",
-            managerActiveAdmin: true,
-          },
-        },
-      });
-    });
-    await flush();
-
-    expect(teamBReviewer.textContent).toContain("Beta Reviewer");
-    expect(teamBReviewer.textContent).not.toContain("Context Reviewer");
-    expect(teamBReviewer.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
-    await act(async () => view.root.unmount());
-  });
-
   it.each([
     [
       "GitHub to GitLab",
@@ -1362,7 +982,6 @@ describe("Settings Setup overview", () => {
 
   it.each([
     ["#context-tree", "/settings/context#binding", "binding"],
-    ["#automatic-review", "/settings/context#automatic-review", "automatic-review"],
   ] as const)("redirects legacy hash %s to and focuses %s", async (hash, destination, targetId) => {
     const view = await renderSettingsSetupPage(`/settings/setup${hash}`);
     await waitForText(view.host, destination);
@@ -1384,233 +1003,15 @@ describe("Settings Setup overview", () => {
 
   it("keeps Member Setup read-only without loading owner-only settings", async () => {
     authMock.value = { ...authMock.value, role: "member" };
-    const view = await renderSettingsSetupPage("/settings/setup#automatic-review");
-    await waitForText(view.host, "/settings/context#automatic-review");
+    const view = await renderSettingsSetupPage("/settings/setup#context-tree");
+    await waitForText(view.host, "/settings/context#binding");
     const page = await waitForSelector<HTMLElement>(view.host, '[data-context-tree-settings="member"]');
 
-    expect(view.host.querySelector("[data-location]")?.textContent).toBe("/settings/context#automatic-review");
-    expect(page.textContent).toContain("Context Reviewer");
+    expect(view.host.querySelector("[data-location]")?.textContent).toBe("/settings/context#binding");
+    expect(page.textContent).toContain("Connected");
     expect(page.querySelector("[data-setup-owner-controls]")).toBeNull();
     expect(page.querySelector('[role="switch"]')).toBeNull();
-    expect(reviewerMocks.getContextReviewerCandidates).not.toHaveBeenCalled();
     expect(orgSettingsMocks.getRawContextTreeSetting).not.toHaveBeenCalled();
-    await act(async () => view.root.unmount());
-  });
-
-  it("keeps provider recovery secondary to the initial degraded Reviewer editor", async () => {
-    setupCapabilityMocks.getTeamSetupCapabilitiesAt.mockResolvedValue(
-      capabilityFixture({
-        review: {
-          adoption: "disabled",
-          health: "degraded",
-          blockers: [
-            {
-              code: "context_review_agent_runtime_unavailable",
-              resolutionOwner: "admin",
-              actionKind: "open_agent_owner_flow",
-            },
-          ],
-        },
-      }),
-    );
-    const view = await renderSettingsSetupPage();
-    const { reviewerControls } = await openContextTreeControls(view);
-    expect(reviewerControls.querySelector('[role="switch"]')).not.toBeNull();
-    expect([...reviewerControls.querySelectorAll("a")].some((link) => link.textContent === "Manage Team Agents")).toBe(
-      true,
-    );
-    expect(reviewerControls.textContent).toContain("The configured reviewer's runtime is currently unavailable.");
-    await act(async () => view.root.unmount());
-  });
-
-  it("enables Automatic Review without rewriting its retained assignment", async () => {
-    setupCapabilityMocks.getTeamSetupCapabilitiesAt.mockResolvedValue(
-      capabilityFixture({
-        review: {
-          adoption: "disabled",
-          health: "not_observed",
-          reviewerAgent: { uuid: "reviewer-1", displayName: "Context Reviewer" },
-        },
-      }),
-    );
-    const view = await renderSettingsSetupPage();
-    const { reviewerControls } = await openContextTreeControls(view);
-    const enablement = reviewerControls.querySelector<HTMLButtonElement>('[role="switch"]');
-    expect(enablement?.getAttribute("aria-checked")).toBe("false");
-    await waitForSelector(reviewerControls, '[aria-label="Automatic review Agent"]');
-    expect(reviewerControls.textContent).toContain("Reviewer selection retained while Automatic review is off.");
-
-    await act(async () => enablement?.click());
-    await flush();
-
-    expect(reviewerMocks.putContextReviewerEnablement).toHaveBeenCalledWith("org-1", true);
-    expect(reviewerMocks.putContextReviewerAssignment).not.toHaveBeenCalled();
-    expect(reviewerControls.textContent).toContain(
-      "Reviews eligible Context Tree pull requests and merge requests as webhook events arrive.",
-    );
-    expect(reviewerControls.querySelector('[role="alert"]')).toBeNull();
-    await act(async () => view.root.unmount());
-  });
-
-  it("preserves precise mutation details for state changes and unknown blocker codes", async () => {
-    setupCapabilityMocks.getTeamSetupCapabilitiesAt.mockResolvedValue(
-      capabilityFixture({
-        review: {
-          adoption: "disabled",
-          health: "ready",
-          reviewerAgent: { uuid: "reviewer-1", displayName: "Context Reviewer" },
-        },
-      }),
-    );
-    reviewerMocks.putContextReviewerEnablement
-      .mockRejectedValueOnce(
-        new ApiError(
-          409,
-          "Reviewer ownership or Computer binding changed; retry with current Team state",
-          undefined,
-          "context_review_state_changed",
-        ),
-      )
-      .mockRejectedValueOnce(new ApiError(409, "Precise future blocker detail", undefined, "future_blocker_code"));
-    const view = await renderSettingsSetupPage();
-    const { reviewerControls } = await openContextTreeControls(view);
-    const enablement = reviewerControls.querySelector<HTMLButtonElement>('[role="switch"]');
-
-    await act(async () => enablement?.click());
-    await waitForSelector(reviewerControls, '[role="alert"]');
-    expect(reviewerControls.textContent).toContain(
-      "Reviewer ownership or Computer binding changed; retry with current Team state",
-    );
-
-    await act(async () => enablement?.click());
-    await flush();
-    expect(reviewerControls.textContent).toContain("Precise future blocker detail");
-    expect(reviewerControls.textContent).not.toContain("Provider or Agent recovery is still required");
-    await act(async () => view.root.unmount());
-  });
-
-  it("changes assignment through its split endpoint and keeps an offline candidate selectable", async () => {
-    setupCapabilityMocks.getTeamSetupCapabilitiesAt
-      .mockResolvedValueOnce(capabilityFixture())
-      .mockResolvedValueOnce(capabilityFixture())
-      .mockResolvedValue(
-        capabilityFixture({
-          review: {
-            adoption: "disabled",
-            health: "degraded",
-            reviewerAgent: { uuid: "reviewer-2", displayName: "Offline Reviewer" },
-          },
-        }),
-      );
-    reviewerMocks.getContextReviewerCandidates.mockResolvedValue({
-      items: [
-        {
-          uuid: "reviewer-1",
-          name: "context-reviewer",
-          displayName: "Context Reviewer",
-          visibility: "organization",
-          runtime: { health: "ready", blockers: [] },
-        },
-        {
-          uuid: "reviewer-2",
-          name: "offline-reviewer",
-          displayName: "Offline Reviewer",
-          visibility: "organization",
-          runtime: {
-            health: "degraded",
-            blockers: [{ code: "context_review_agent_inactive", resolutionOwner: "operator", actionKind: null }],
-          },
-        },
-      ],
-      blockers: [],
-    });
-    reviewerMocks.putContextReviewerAssignment.mockResolvedValue({
-      contextReviewer: {
-        enabled: false,
-        agentUuid: "reviewer-2",
-        reviewerAgent: { uuid: "reviewer-2", name: "offline-reviewer", displayName: "Offline Reviewer" },
-      },
-    });
-    const view = await renderSettingsSetupPage();
-    const { reviewerControls } = await openContextTreeControls(view);
-    const agentSelect = await waitForSelector<HTMLButtonElement>(
-      reviewerControls,
-      '[aria-label="Automatic review Agent"]',
-    );
-    await act(async () => agentSelect?.click());
-    await waitForSelector(document.body, '[role="listbox"][aria-label="Automatic review Agent"]');
-    const offlineOption = [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((option) =>
-      option.textContent?.includes("Offline Reviewer"),
-    );
-
-    expect(offlineOption?.disabled).toBe(false);
-    expect(offlineOption?.textContent).toContain("Runtime currently unavailable");
-    await act(async () => offlineOption?.click());
-    await flush();
-
-    expect(reviewerMocks.putContextReviewerAssignment).toHaveBeenCalledWith("org-1", "reviewer-2");
-    expect(reviewerMocks.putContextReviewerEnablement).not.toHaveBeenCalled();
-    expect(reviewerControls.textContent).toContain("Offline Reviewer");
-    expect(reviewerControls.textContent).toContain("Reviewer selection retained while Automatic review is off.");
-    expect(reviewerControls.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("false");
-    await act(async () => view.root.unmount());
-  });
-
-  it("keeps an empty eligible-candidate result in Setup without a create escape hatch", async () => {
-    reviewerMocks.getContextReviewerCandidates.mockResolvedValue({ items: [], blockers: [] });
-    setupCapabilityMocks.getTeamSetupCapabilitiesAt.mockResolvedValue(
-      capabilityFixture({
-        review: {
-          adoption: "disabled",
-          health: "not_observed",
-          reviewerAgent: null,
-        },
-      }),
-    );
-    const view = await renderSettingsSetupPage();
-    const { reviewerControls } = await openContextTreeControls(view);
-    await waitForSelector<HTMLAnchorElement>(reviewerControls, 'a[href="/team"]');
-
-    expect(reviewerControls.querySelector('[aria-label="Automatic review Agent"]')).toBeNull();
-    expect(reviewerControls.querySelector<HTMLAnchorElement>('a[href="/team"]')?.textContent).toBe(
-      "Manage Team Agents",
-    );
-    expect(reviewerControls.textContent).toContain("No eligible organization-visible managed Agent");
-    expect(reviewerControls.textContent).not.toContain("Create Agent");
-    await act(async () => view.root.unmount());
-  });
-
-  it("keeps the projected Reviewer visible when eligible candidates fail to load", async () => {
-    reviewerMocks.getContextReviewerCandidates.mockRejectedValue(new Error("candidate lookup failed"));
-    const view = await renderSettingsSetupPage();
-    const { reviewerControls } = await openContextTreeControls(view);
-    await waitForSelector(reviewerControls, '[role="alert"]');
-
-    expect(reviewerControls.textContent).toContain("Reviewer · Context Reviewer");
-    expect(reviewerControls.textContent).toContain("candidate lookup failed");
-    expect(reviewerControls.querySelector('[aria-label="Automatic review Agent"]')).toBeNull();
-    await act(async () => view.root.unmount());
-  });
-
-  it("allows an Admin to clear the retained Reviewer assignment", async () => {
-    reviewerMocks.putContextReviewerAssignment.mockResolvedValue({
-      contextReviewer: { enabled: false, agentUuid: null, reviewerAgent: null },
-    });
-    const view = await renderSettingsSetupPage();
-    const { reviewerControls } = await openContextTreeControls(view);
-    const agentSelect = await waitForSelector<HTMLButtonElement>(
-      reviewerControls,
-      '[aria-label="Automatic review Agent"]',
-    );
-    await act(async () => agentSelect.click());
-    const clearOption = [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
-      (option) => option.textContent === "No Reviewer selected",
-    );
-    await act(async () => clearOption?.click());
-    await flush();
-
-    expect(reviewerMocks.putContextReviewerAssignment).toHaveBeenCalledWith("org-1", null);
-    expect(reviewerControls.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("false");
     await act(async () => view.root.unmount());
   });
 
@@ -1625,7 +1026,6 @@ describe("Settings Setup overview", () => {
             actionKind: "repair_tree_binding",
           },
         ],
-        review: { adoption: "unavailable", health: "not_observed", reviewerAgent: null },
       }),
     );
     const view = await renderSettingsSetupPage();
@@ -1637,7 +1037,7 @@ describe("Settings Setup overview", () => {
       view.host,
       '[data-context-tree-settings="admin"] [data-setup-owner-controls="context-tree"]',
     );
-    expect(controls.textContent).toContain("Bind it manually");
+    expect(controls.textContent).toContain("Bind a Context Tree repository");
     expect(controls.textContent).not.toContain("Build your Context Tree");
     await act(async () => view.root.unmount());
   });
@@ -1662,7 +1062,7 @@ describe("Settings Setup overview", () => {
     await act(async () => view.root.unmount());
   });
 
-  it("suppresses non-actionable GitLab recovery chat while keeping independent review controls", async () => {
+  it("suppresses non-actionable GitLab recovery chat", async () => {
     setupCapabilityMocks.getTeamSetupCapabilitiesAt.mockResolvedValue(
       capabilityFixture({
         binding: {
@@ -1698,9 +1098,7 @@ describe("Settings Setup overview", () => {
     await act(async () => manage?.click());
     const page = await waitForSelector<HTMLElement>(view.host, '[data-context-tree-settings="admin"]');
     const controls = await waitForSelector<HTMLElement>(page, '[data-setup-owner-controls="context-tree"]');
-    const reviewerControls = await waitForSelector<HTMLElement>(page, '[data-setup-owner-controls="automatic-review"]');
     expect(controls.textContent).not.toContain("Open Context");
-    expect(reviewerControls.textContent).toContain("Enable automatic review");
     expect(controls.textContent).not.toContain("Work on this in chat");
     await act(async () => view.root.unmount());
   });

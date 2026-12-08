@@ -1,6 +1,6 @@
 import type { Organization, OrgBrief } from "@first-tree/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, ChevronDown, Loader2, LogOut, Pencil, Plus, UserPlus } from "lucide-react";
+import { ChevronDown, Loader2, LogOut, Pencil, Plus, UserPlus } from "lucide-react";
 import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api } from "../api/client.js";
@@ -431,24 +431,6 @@ export function TeamSwitcher({
               >
                 <UserPlus className="h-3.5 w-3.5" />
                 <span>Invite teammates</span>
-              </button>
-              {/* TeamSwitcher preserves the active-Team context; Settings owns
-                  the actual external-agent Context Tree configuration. */}
-              <button
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                disabled={askAgentNavLocked}
-                onClick={() => {
-                  if (isAskAgentNavLocked()) return;
-                  setOpen(false);
-                  navigate("/settings/context#coding-agent-access");
-                }}
-                className={MENU_ROW_CLASS}
-                style={{ color: "var(--fg)", opacity: askAgentNavLocked ? 0.5 : undefined }}
-              >
-                <Bot className="h-3.5 w-3.5" />
-                <span>Use your own agent</span>
               </button>
               <button
                 type="button"

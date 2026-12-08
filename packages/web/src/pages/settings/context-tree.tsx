@@ -1,4 +1,4 @@
-import type { SetupAutomaticReview, SetupContextTreeBinding } from "@first-tree/shared";
+import type { SetupContextTreeBinding } from "@first-tree/shared";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -9,13 +9,9 @@ import { useAuth } from "../../auth/auth-context.js";
 import { Button } from "../../components/ui/button.js";
 import { Section } from "../../components/ui/section.js";
 import { isTeamNonActionableGitlabWebContext } from "../context-tree-availability.js";
-import { ContextPersonalAccess } from "./context-enablement.js";
 import { SetupContextTreeControls } from "./setup-context-tree-controls.js";
-import { SetupReviewerControls } from "./setup-reviewer-controls.js";
 
 const BINDING_HASH = "#binding";
-const AUTOMATIC_REVIEW_HASH = "#automatic-review";
-const CODING_AGENT_ACCESS_HASH = "#coding-agent-access";
 
 type ContextTreeAvailability = "active" | "stale" | "unavailable" | "checking" | "unknown" | null;
 
@@ -23,20 +19,13 @@ type ContextTreeAvailability = "active" | "stale" | "unavailable" | "checking" |
  * Canonical Context Tree configuration surface.
  *
  * The top-level `/context` page stays read-only and explains freshness and
- * usage. This page owns the selected Team's binding, automatic-review
- * assignment, and personal coding-agent handoff. Members see the same Team
- * facts without receiving admin mutation controls.
+ * usage. This page owns the selected Team's binding. Members see the same
+ * Team facts without receiving admin mutation controls.
  */
-export function SettingsContextTreePage({
-  preparePrompt,
-}: {
-  preparePrompt?: (organizationId: string) => Promise<string>;
-} = {}) {
+export function SettingsContextTreePage() {
   const { organizationId, role } = useAuth();
   const location = useLocation();
   const bindingRef = useRef<HTMLElement>(null);
-  const automaticReviewRef = useRef<HTMLElement>(null);
-  const codingAgentAccessRef = useRef<HTMLElement>(null);
   const isAdmin = role === "admin";
 
   const capabilitiesQuery = useQuery({
@@ -63,14 +52,7 @@ export function SettingsContextTreePage({
   const teamNonActionableGitlabWebContext = isTeamNonActionableGitlabWebContext(snapshotQuery.data);
   useEffect(() => {
     if (role === null || !capabilitiesQuery.isSuccess) return;
-    const target =
-      location.hash === BINDING_HASH || location.hash === "#context-tree"
-        ? bindingRef.current
-        : location.hash === AUTOMATIC_REVIEW_HASH
-          ? automaticReviewRef.current
-          : location.hash === CODING_AGENT_ACCESS_HASH
-            ? codingAgentAccessRef.current
-            : null;
+    const target = location.hash === BINDING_HASH || location.hash === "#context-tree" ? bindingRef.current : null;
     if (!target) return;
     target.scrollIntoView({ block: "start" });
     target.focus({ preventScroll: true });
@@ -93,8 +75,6 @@ export function SettingsContextTreePage({
       </PageState>
     );
   }
-
-  const review = capabilitiesQuery.data.contextTree.automaticReview;
 
   return (
     <div
@@ -121,56 +101,6 @@ export function SettingsContextTreePage({
               />
             ) : (
               <ReadOnlyBinding binding={binding} />
-            )}
-          </div>
-        </Section>
-      </section>
-
-      <section
-        ref={automaticReviewRef}
-        id={AUTOMATIC_REVIEW_HASH.slice(1)}
-        tabIndex={-1}
-        aria-label="Automatic Context Tree review"
-        style={{ scrollMarginTop: "var(--sp-4)" }}
-      >
-        <Section
-          title="Automatic review"
-          description="Choose the Agent that reviews eligible Context Tree pull requests and merge requests."
-        >
-          <div style={{ padding: "var(--sp-3) 0" }}>
-            {review.adoption === "unavailable" ? (
-              <p className="text-body" style={{ margin: 0, color: "var(--fg-3)" }}>
-                Available once this Team has a valid Context Tree binding.
-              </p>
-            ) : isAdmin ? (
-              <SetupReviewerControls
-                key={`automatic-review-${organizationId}`}
-                review={review}
-                embedded
-                label="Enable automatic review"
-              />
-            ) : (
-              <ReadOnlyReview review={review} />
-            )}
-          </div>
-        </Section>
-      </section>
-
-      <section
-        ref={codingAgentAccessRef}
-        id={CODING_AGENT_ACCESS_HASH.slice(1)}
-        tabIndex={-1}
-        aria-label="Coding agent setup"
-        style={{ scrollMarginTop: "var(--sp-4)" }}
-      >
-        <Section title="Coding agent setup" description="Use this Team's Context Tree in Claude Code or Codex.">
-          <div style={{ padding: "var(--sp-3) 0" }}>
-            {contextBound ? (
-              <ContextPersonalAccess organizationId={organizationId} preparePrompt={preparePrompt} />
-            ) : (
-              <p className="text-body" style={{ margin: 0, color: "var(--fg-3)" }}>
-                Available once this Team has a valid Context Tree binding.
-              </p>
             )}
           </div>
         </Section>
@@ -225,38 +155,6 @@ function ReadOnlyBinding({ binding }: { binding: SetupContextTreeBinding }) {
           <ArrowRight className="h-4 w-4" aria-hidden />
         </Link>
       </Button>
-    </div>
-  );
-}
-
-function ReadOnlyReview({ review }: { review: SetupAutomaticReview }) {
-  const enabled = review.adoption === "enabled";
-  const status =
-    review.adoption === "disabled"
-      ? "Off"
-      : review.health === "ready"
-        ? "On"
-        : review.health === "pending_verification"
-          ? "Verification pending"
-          : review.health === "degraded"
-            ? "Degraded"
-            : "Unavailable";
-  const detail = review.reviewerAgent
-    ? `Reviewer · ${review.reviewerAgent.displayName}`
-    : enabled
-      ? "No reviewer is currently visible."
-      : "Optional";
-  return (
-    <div>
-      <div
-        className="text-body font-medium"
-        style={{ color: enabled && review.health === "ready" ? "var(--success)" : "var(--fg-2)" }}
-      >
-        {status}
-      </div>
-      <div className="text-label" style={{ marginTop: "var(--sp-0_5)", color: "var(--fg-3)" }}>
-        {detail}
-      </div>
     </div>
   );
 }

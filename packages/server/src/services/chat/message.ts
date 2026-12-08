@@ -73,10 +73,10 @@ function stripUntrustedMetadataKeys(
   const contextReviewKey = Object.keys(meta).find(
     (key) => key === "contextTreeReviewer" || key.startsWith("contextReview"),
   );
-  if (contextReviewKey && !options.allowContextReviewRun) {
-    throw new BadRequestError(
-      `Metadata key "${contextReviewKey}" is reserved for server-authored Context Reviewer runs.`,
-    );
+  // The retired Context Reviewer wrote this namespace. Keep it reserved so
+  // no caller can mint a message that renders as one of its historical runs.
+  if (contextReviewKey) {
+    throw new BadRequestError(`Metadata key "${contextReviewKey}" is reserved and cannot be set.`);
   }
   const githubTaskKey = Object.keys(meta).find(
     (key) => key === "teamAgentTask" || key === "githubTaskRun" || key.startsWith("githubTask"),
@@ -555,13 +555,6 @@ export type SendMessageOptions = {
    * alongside each provider card's conjunctive UI trust gate.
    */
   allowSystemSender?: boolean;
-  /**
-   * Trusted-internal capability for creating a Context Reviewer run message.
-   * The `contextTreeReviewer` and `contextReview*` metadata namespace carries
-   * publication authority and is rejected at every ordinary message boundary.
-   * Only the GitHub App Context Reviewer webhook dispatcher may set this option.
-   */
-  allowContextReviewRun?: boolean;
   /**
    * Trusted-internal capability for creating an automatically routed GitHub
    * task run. The `teamAgentTask` marker and `githubTask*` metadata namespace

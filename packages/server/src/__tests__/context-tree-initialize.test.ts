@@ -6,11 +6,11 @@ import { authIdentities } from "../db/schema/auth-identities.js";
 import { members } from "../db/schema/members.js";
 import { organizationSettings } from "../db/schema/organization-settings.js";
 import { organizations } from "../db/schema/organizations.js";
+import { CONTEXT_TREE_VALIDATE_WORKFLOW_CONTENT as VALIDATE_TREE_WORKFLOW_CONTENT } from "../services/context-tree/bootstrap-files.js";
 import { contextTreeRepoName } from "../services/context-tree/repo-provisioner.js";
 import { getOrgContextTreeBinding } from "../services/context-tree/settings.js";
 import { encryptValue } from "../services/crypto.js";
 import { bindInstallationToOrg, upsertInstallationFromMetadata } from "../services/scm/github/app-installations.js";
-import { createGitlabConnection } from "../services/scm/gitlab/connections.js";
 import { getOrgSetting, putOrgSetting } from "../services/settings/organization.js";
 import { uuidv7 } from "../uuid.js";
 import { createTestAdmin, useTestApp } from "./helpers.js";
@@ -34,23 +34,6 @@ const USER_GITHUB_ID = 4242;
 let USER_REPO_CLONE_URL = "";
 const ROOT_NODE_PATH = "NODE.md";
 const VALIDATE_TREE_WORKFLOW_PATH = ".github/workflows/validate-tree.yml";
-const VALIDATE_TREE_WORKFLOW_CONTENT = `name: Validate Context Tree
-
-on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Validate Context Tree
-        run: npx -p first-tree first-tree tree verify
-`;
 
 const { privateKey: githubAppPrivateKeyPem } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -138,13 +121,21 @@ describe("POST /orgs/:orgId/context-tree/initialize", () => {
     });
     const nodeContent = readBase64Content(createRootNodePayload);
     expect(nodeContent).toBe(`---
+schemaVersion: 1
 title: "Acme Labs Context Tree"
 description: "Shared context, decisions, ownership, and operating knowledge for Acme Labs."
-owners: [${ACCOUNT_LOGIN}]
 ---
 
-# Acme Labs's Context Tree
+# Acme Labs Context Tree
+
+Shared context, decisions, ownership, and operating knowledge for Acme Labs.
+
+Ask an Agent connected to this tree to use the \`context-tree-write\` Skill to record decisions here, and \`context-tree-read\` to look them up.
 `);
+    expect(nodeContent).not.toContain("owners:");
+    expect(readBase64Content(createWorkflowPayload)).toContain(
+      "run: npx -y @first-tree-ai/context-tree verify --tree-path .",
+    );
     expect(createWorkflowPayload).toMatchObject({
       branch: "main",
       message: "Initialize Context Tree validation workflow",
@@ -1242,163 +1233,12 @@ owners: [${ACCOUNT_LOGIN}]
   });
 });
 
-describe("POST /orgs/:orgId/context-tree/seed-preflight", () => {
-  const getApp = useTestApp({ githubAppPrivateKeyPem });
-
-  it("uses only the authenticated explicit Team and returns stable Needs Admin after a live role change", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const outsideOrganizationId = await createOrganization(app, `outside-seed-${uuidv7().slice(0, 8)}`);
-    const outsideBinding = {
-      repo: "https://github.com/outside/private-context-tree.git",
-      branch: "outside",
-    };
-    await putOrgSetting(app.db, outsideOrganizationId, "context_tree", outsideBinding, { updatedBy: admin.userId });
-
-    const selected = await seedPreflight(app, admin.organizationId, admin.accessToken);
-    expect(selected.statusCode).toBe(200);
-    expect(selected.json()).toEqual({
-      organizationId: admin.organizationId,
-      state: { status: "unbound", branch: "main" },
-      gitlabConnection: null,
-    });
-
-    const outside = await seedPreflight(app, outsideOrganizationId, admin.accessToken);
-    expect(outside.statusCode).toBe(403);
-    expect(outside.body).not.toContain(outsideBinding.repo);
-
-    await app.db.update(members).set({ role: "member" }).where(eq(members.id, admin.memberId));
-    const demoted = await seedPreflight(app, admin.organizationId, admin.accessToken);
-    expect(demoted.statusCode).toBe(403);
-    expect(demoted.json()).toEqual({
-      error: "Context Tree Seed requires an active Team Admin.",
-      code: "CONTEXT_TREE_SEED_NEEDS_ADMIN",
-    });
-  });
-});
-
-describe("POST /orgs/:orgId/context-tree/seed-preflight GitLab authority", () => {
-  const getApp = useTestApp({ githubAppPrivateKeyPem });
-
-  it("returns the current exact GitLab connection without accepting a caller-selected target", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const connection = await createGitlabConnection(app.db, {
-      organizationId: admin.organizationId,
-      memberId: admin.memberId,
-      displayName: "GitLab",
-      instanceOrigin: "https://gitlab.example:8443",
-    });
-
-    const current = await seedPreflight(app, admin.organizationId, admin.accessToken);
-    expect(current.statusCode).toBe(200);
-    expect(current.json()).toEqual({
-      organizationId: admin.organizationId,
-      state: { status: "unbound", branch: "main" },
-      gitlabConnection: {
-        id: connection.connectionId,
-        instanceOrigin: "https://gitlab.example:8443",
-      },
-    });
-
-    const inventedTarget = await seedPreflight(app, admin.organizationId, admin.accessToken, {
-      target: {
-        provider: "gitlab",
-        repo: "https://gitlab.example:8443/platform/context-tree.git",
-        branch: "main",
-      },
-    });
-    expect(inventedTarget.statusCode).toBe(400);
-  });
-});
-
-describe("GET /orgs/:orgId/context-tree/installation", () => {
-  const getApp = useTestApp({ githubAppPrivateKeyPem });
-
-  it("returns the bound installation's routing info without minting a token or calling GitHub", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const installationId = await seedInstallation(app, admin.organizationId);
-    const fetchSpy = mockFetch(async () => new Response("unexpected", { status: 500 }));
-
-    const res = await getInstallation(app, admin);
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({
-      installationId,
-      accountLogin: ACCOUNT_LOGIN,
-      accountType: "Organization",
-      suspended: false,
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  it("allows a non-admin member (the read is membership-gated, unlike /initialize)", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    await seedInstallation(app, admin.organizationId);
-    const member = await createTestAdmin(app);
-    await app.db
-      .update(members)
-      .set({ organizationId: admin.organizationId, role: "member" })
-      .where(eq(members.id, member.memberId));
-
-    const res = await getInstallation(app, { ...admin, accessToken: member.accessToken });
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ accountLogin: ACCOUNT_LOGIN });
-  });
-
-  it("returns 404 no_installation when no installation is bound", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-
-    const res = await getInstallation(app, admin);
-
-    expect(res.statusCode).toBe(404);
-    expect(res.json()).toMatchObject({ code: "no_installation" });
-  });
-
-  it("reports a suspended installation so the CLI warns instead of silently failing coverage", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    await seedInstallation(app, admin.organizationId, { suspendedAt: "2026-05-11T10:00:00Z" });
-
-    const res = await getInstallation(app, admin);
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ suspended: true });
-  });
-});
-
 async function initialize(app: FastifyInstance, admin: Pick<TestAdmin, "organizationId" | "accessToken">) {
   return app.inject({
     method: "POST",
     url: `/api/v1/orgs/${admin.organizationId}/context-tree/initialize`,
     headers: { authorization: `Bearer ${admin.accessToken}` },
     payload: {},
-  });
-}
-
-async function seedPreflight(
-  app: FastifyInstance,
-  organizationId: string,
-  accessToken: string,
-  payload: Record<string, unknown> = {},
-) {
-  return app.inject({
-    method: "POST",
-    url: `/api/v1/orgs/${organizationId}/context-tree/seed-preflight`,
-    headers: { authorization: `Bearer ${accessToken}` },
-    payload,
-  });
-}
-
-async function getInstallation(app: FastifyInstance, admin: Pick<TestAdmin, "organizationId" | "accessToken">) {
-  return app.inject({
-    method: "GET",
-    url: `/api/v1/orgs/${admin.organizationId}/context-tree/installation`,
-    headers: { authorization: `Bearer ${admin.accessToken}` },
   });
 }
 

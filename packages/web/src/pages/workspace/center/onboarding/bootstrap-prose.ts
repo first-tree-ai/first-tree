@@ -1,12 +1,10 @@
 /**
  * Start-chat bootstrap prose for onboarding-created chats. Prose, not shell
- * recipes: the agent's workspace has the shipped First Tree skills
- * (`first-tree-welcome`, `first-tree-write`, `first-tree-read`,
- * `first-tree-seed`), and those skills own the concrete flow.
+ * recipes: the agent's workspace has the shipped skills (`first-tree-welcome`
+ * and, when a Context Tree is connected, the `context-tree-*` Skills), and
+ * those skills own the concrete flow.
  *
- * Work/intro chats are value-first. The dedicated Context Tree setup endpoint
- * owns its canonical bootstrap so browser versions cannot race to persist
- * different setup semantics under the same idempotency key.
+ * Work/intro chats are value-first.
  *
  * Single source of truth: only the start-chat step sends these. If a future surface
  * needs the same prompts, hoist these builders to `packages/shared`.

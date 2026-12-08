@@ -18,7 +18,7 @@
   },
   "scripts": {
     "dev": "FIRST_TREE_DEV_CALLBACK_ENABLED=1 tsx watch --env-file=../../.env src/index.ts",
-    "build": "tsdown src/index.ts src/app.ts src/observability/index.ts --format esm --no-dts && node ../../scripts/copy-server-prompts.mjs",
+    "build": "tsdown src/index.ts src/app.ts src/observability/index.ts --format esm --no-dts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
@@ -41,7 +41,6 @@
     "bcrypt": "^6.0.0",
     "croner": "10.0.1",
     "drizzle-orm": "^0.44.0",
-    "ejs": "^6.0.1",
     "fastify": "^5.3.0",
     "fflate": "^0.8.3",
     "gray-matter": "^4.0.3",
@@ -54,12 +53,12 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@first-tree-ai/context-tree": "2.1.1",
     "@first-tree/client": "workspace:*",
     "@opentelemetry/context-async-hooks": "^2.7.0",
     "@opentelemetry/sdk-trace-base": "^2.7.0",
     "@testcontainers/postgresql": "^11.13.0",
     "@types/bcrypt": "^5.0.0",
-    "@types/ejs": "^3.1.5",
     "@types/node": "^22.16.0",
     "@types/semver": "^7.7.1",
     "@types/ws": "^8.18.1",

@@ -13,9 +13,7 @@ import postgres from "postgres";
 import { ZodError } from "zod";
 import { agentChatRoutes } from "./api/agent/chats.js";
 import { agentConfigRoutes as agentRuntimeConfigRoutes } from "./api/agent/config.js";
-import { agentContextReviewRunRoutes } from "./api/agent/context-review-runs.js";
 import { agentContextTreeInfoRoutes } from "./api/agent/context-tree-info.js";
-import { agentContextTreeIoRoutes } from "./api/agent/context-tree-io.js";
 import { agentCronJobRoutes } from "./api/agent/cron-jobs.js";
 import { agentDocumentRoutes } from "./api/agent/documents.js";
 import { agentFeishuRoutes } from "./api/agent/feishu.js";
@@ -39,8 +37,6 @@ import { authRoutes } from "./api/auth.js";
 import { bootstrapConfigRoutes } from "./api/bootstrap/config.js";
 import { chatRoutes } from "./api/chats.js";
 import { clientRoutes } from "./api/clients.js";
-import { contextTreeInfoRoutes } from "./api/context-tree-info.js";
-import { contextTreeSnapshotRoutes } from "./api/context-tree-snapshot.js";
 import { chatCronJobRoutes, cronJobRoutes } from "./api/cron-jobs.js";
 import { documentCommentRoutes, documentRoutes } from "./api/documents.js";
 import { gitlabConnectionRoutes } from "./api/gitlab-connections.js";
@@ -59,9 +55,6 @@ import { orgAgentRoutes } from "./api/orgs/agents.js";
 import { orgAttachmentRoutes } from "./api/orgs/attachments.js";
 import { orgChatRoutes } from "./api/orgs/chats.js";
 import { orgClientRoutes } from "./api/orgs/clients.js";
-import { orgContextActivationRoutes } from "./api/orgs/context-activation.js";
-import { orgContextEnablementRoutes } from "./api/orgs/context-enablement.js";
-import { orgContextReviewerRoutes } from "./api/orgs/context-reviewer.js";
 import { orgContextTreeRoutes } from "./api/orgs/context-tree.js";
 import { orgContextTreeSnapshotRoutes } from "./api/orgs/context-tree-snapshot.js";
 import { orgDocumentRoutes } from "./api/orgs/documents.js";
@@ -570,14 +563,6 @@ export async function buildApp(config: Config, options: BuildAppOptions = {}) {
 
       // ── Class A — `/me`, `/auth` (user-scoped) ──────────────────────────
       await api.register(
-        userScope("contextTreeScope", async (scope) => {
-          await scope.register(contextTreeInfoRoutes);
-          await scope.register(contextTreeSnapshotRoutes);
-        }),
-        { prefix: "/context-tree" },
-      );
-
-      await api.register(
         userScope("meRoutesScope", async (scope) => {
           await scope.register(meRoutes);
           await scope.register(meAuthProviderRoutes);
@@ -626,8 +611,6 @@ export async function buildApp(config: Config, options: BuildAppOptions = {}) {
           await scope.register(orgUsageRoutes, { prefix: "/usage" });
           await scope.register(orgSessionRoutes, { prefix: "/sessions" });
           await scope.register(orgClientRoutes, { prefix: "/clients" });
-          await scope.register(orgContextActivationRoutes, { prefix: "/context-activation" });
-          await scope.register(orgContextEnablementRoutes, { prefix: "/context-enablement" });
           await scope.register(orgInvitationRoutes, { prefix: "/invitations" });
           await scope.register(orgMemberRoutes, { prefix: "/members" });
           await scope.register(orgSettingsRoutes, { prefix: "/settings" });
@@ -635,7 +618,6 @@ export async function buildApp(config: Config, options: BuildAppOptions = {}) {
           await scope.register(orgGithubAppRoutes, { prefix: "/github-app-installation" });
           await scope.register(orgGitlabConnectionRoutes, { prefix: "/gitlab-connections" });
           await scope.register(orgGitlabIdentityLinkRoutes, { prefix: "/gitlab-identity-links" });
-          await scope.register(orgContextReviewerRoutes, { prefix: "/context-reviewer" });
           await scope.register(orgTeamAgentRoutes, { prefix: "/team-agent" });
           await scope.register(orgContextTreeRoutes, { prefix: "/context-tree" });
           await scope.register(orgContextTreeSnapshotRoutes, { prefix: "/context-tree" });
@@ -681,7 +663,6 @@ export async function buildApp(config: Config, options: BuildAppOptions = {}) {
         agentScope("agentRuntimeScope", async (scope) => {
           await scope.register(agentMeRoutes);
           await scope.register(agentChatRoutes, { prefix: "/chats" });
-          await scope.register(agentContextReviewRunRoutes, { prefix: "/chats" });
           await scope.register(agentGithubTaskRunRoutes, { prefix: "/chats" });
           await scope.register(agentMessageRoutes, { prefix: "/chats" });
           await scope.register(agentCronJobRoutes, { prefix: "/chats" });
@@ -689,7 +670,6 @@ export async function buildApp(config: Config, options: BuildAppOptions = {}) {
           await scope.register(agentRuntimeConfigRoutes);
           await scope.register(agentFeishuRoutes);
           await scope.register(agentContextTreeInfoRoutes);
-          await scope.register(agentContextTreeIoRoutes);
           if (config.docs.enabled) {
             await scope.register(agentDocumentRoutes);
           }
