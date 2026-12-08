@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ProviderCommandRunner } from "../core/context-integration/provider-driver.js";
 import { OpenCodeContextIntegrationDriver } from "../core/context-integration/providers/opencode.js";
@@ -308,5 +308,75 @@ describe("OpenCode install lifecycle", () => {
     const config = readConfig(configDir);
     expect(config.instructions).toEqual(["notes/review,].md"]);
     expect(config.model).toBe("anthropic/claude-sonnet-4");
+  });
+
+  it("preserves user-owned entry when payload changes and uninstall leaves it intact", () => {
+    const configDir = temporaryDir("first-tree-opencode-payload-switch-user-entry-");
+    const marketplaceRootA = buildMarketplace();
+    const marketplaceRootB = buildMarketplace();
+    const specA = join(marketplaceRootA, "plugins", PLUGIN_NAME);
+    const userEntryA = [specA, { customOption: true }];
+    writeConfig(configDir, { model: "anthropic/claude-sonnet-4", plugin: [userEntryA] });
+
+    // Install against A (user already owned [A, options])
+    installInto(configDir, marketplaceRootA);
+
+    // Install against B
+    installInto(configDir, marketplaceRootB);
+
+    // Entry A should still exist because it was user-owned
+    const specB = resolve(join(marketplaceRootB, "plugins", PLUGIN_NAME));
+    expect(pluginList(configDir)).toEqual([userEntryA, specB]);
+
+    // Uninstall should only remove B, leaving userEntryA
+    uninstallFrom(configDir);
+    expect(pluginList(configDir)).toEqual([userEntryA]);
+  });
+
+  it("does not transfer ownership to manually added entry B and preserves it on uninstall", () => {
+    const configDir = temporaryDir("first-tree-opencode-manual-b-entry-");
+    const marketplaceRootA = buildMarketplace();
+    const marketplaceRootB = buildMarketplace();
+    const specA = resolve(join(marketplaceRootA, "plugins", PLUGIN_NAME));
+    const specB = resolve(join(marketplaceRootB, "plugins", PLUGIN_NAME));
+    writeConfig(configDir, { model: "anthropic/claude-sonnet-4" });
+
+    // Install against A (First Tree-owned A)
+    installInto(configDir, marketplaceRootA);
+    expect(pluginList(configDir)).toEqual([specA]);
+
+    // User manually adds [B, options]
+    const userEntryB = [specB, { timeout: 5000 }];
+    writeConfig(configDir, { model: "anthropic/claude-sonnet-4", plugin: [specA, userEntryB] });
+
+    // Now install against B
+    installInto(configDir, marketplaceRootB);
+
+    // A was owned, so switching to B dropped A. userEntryB was user-created so it was not owned by First Tree.
+    // The list should retain userEntryB
+    expect(pluginList(configDir)).toEqual([userEntryB]);
+
+    // Uninstalling should leave userEntryB intact
+    uninstallFrom(configDir);
+    expect(pluginList(configDir)).toEqual([userEntryB]);
+  });
+
+  it("preserves entry when user customizes installed string into tuple with options", () => {
+    const configDir = temporaryDir("first-tree-opencode-user-customized-tuple-");
+    const marketplaceRoot = buildMarketplace();
+    const spec = resolve(join(marketplaceRoot, "plugins", PLUGIN_NAME));
+    writeConfig(configDir, { model: "anthropic/claude-sonnet-4" });
+
+    // Install
+    installInto(configDir, marketplaceRoot);
+    expect(pluginList(configDir)).toEqual([spec]);
+
+    // User edits entry to include custom options
+    const customizedEntry = [spec, { retries: 3 }];
+    writeConfig(configDir, { model: "anthropic/claude-sonnet-4", plugin: [customizedEntry] });
+
+    // Uninstall should recognize the entry was customized by the user and preserve it
+    uninstallFrom(configDir);
+    expect(pluginList(configDir)).toEqual([customizedEntry]);
   });
 });
