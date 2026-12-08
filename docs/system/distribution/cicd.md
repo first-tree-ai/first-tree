@@ -145,10 +145,10 @@ migration indexes and still merge cleanly. The migration guard checks that:
   `origin/main`.
 
 The legacy-name guard prevents regressions to retired CLI, environment variable,
-and product naming. It blocks old `first-tree-hub` command syntax,
-`FIRST_TREE_HUB_*` environment variable references, broad `first-tree-hub`
-literals outside documented allow-lists, and the retired three-word product
-name outside the migration documentation exceptions.
+and product naming. It blocks the retired hub-era command syntax, its
+environment variable prefix, the retired package name outside documented
+allow-lists, and the retired three-word product name outside the migration
+documentation exceptions.
 
 ## Docker: Build, Publish, and Deploy
 

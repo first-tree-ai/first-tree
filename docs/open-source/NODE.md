@@ -49,7 +49,6 @@ Tree under `docs/`), and shipped agent-facing assets.
 | Repo or reference | Current role | User action | npm |
 |---|---|---|---|
 | `first-tree` | Primary repo: CLI, server, web workspace, shared packages, Docker, CI/CD, npm release automation, docs, templates, and skills. | Install the CLI, use the hosted service, inspect the source, or contribute. | [first-tree](https://www.npmjs.com/package/first-tree), [first-tree-staging](https://www.npmjs.com/package/first-tree-staging) |
-| `first-tree-hub` | Historical name reference. It is not the current repository boundary unless a new repository decision updates this node. | Use only when reading older references or legacy naming guards. | Historical package references only. |
 
 ### Why this shape
 
