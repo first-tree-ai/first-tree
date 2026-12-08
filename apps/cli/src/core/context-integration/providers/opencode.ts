@@ -65,6 +65,11 @@ type OpenCodeInstallManifest = {
   /** Exact plugin spec entry this install appended to the singular `plugin` array. */
   pluginSpec: string;
   /**
+   * Exact entry representation First Tree wrote (e.g. string vs tuple with options).
+   * Used to ensure uninstall only removes the entry if it hasn't been modified by user.
+   */
+  writtenEntry?: unknown;
+  /**
    * Whether this install actually added the `plugin` entry. A user entry that
    * already registered the same spec is theirs, and uninstall must keep it.
    */
@@ -182,17 +187,34 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
     const pluginEntries = readPluginEntries(existing.config, configPath);
     const manifestPath = join(configDir, OPENCODE_MANIFEST_RELATIVE_PATH);
     const previousManifest = readInstallManifest(manifestPath);
-    const alreadyRegistered = pluginEntries.some((entry) => {
+    const matchingTargetEntry = pluginEntries.find((entry) => {
       const identity = pluginSpecIdentity(entry);
       return identity !== null && normalizePluginSpec(identity, configDir) === pluginRoot;
     });
-    // A re-install from a different payload must not leave the previous
-    // registration behind. Only the entry this install recorded is dropped —
-    // by exact path, never by name.
-    const withoutPrevious = previousManifest
+    const alreadyRegistered = matchingTargetEntry !== undefined;
+    // Determine ownership for target entry:
+    // If target was already registered before this install:
+    // It is ONLY owned if previousManifest was installed against the same pluginRoot AND recorded it as owned AND the entry hasn't been edited into something else.
+    const isTargetSameAsPreviousOwned =
+      previousManifest?.pluginEntryOwned === true &&
+      resolve(previousManifest.pluginSpec) === pluginRoot &&
+      (previousManifest.writtenEntry === undefined || isEntryIdentical(matchingTargetEntry, previousManifest.writtenEntry));
+    const targetEntryOwned = alreadyRegistered ? isTargetSameAsPreviousOwned : true;
+
+    // A re-install from a different payload must only remove the previous entry
+    // IF the previous install actually owned it AND it still matches what was written.
+    const shouldRemovePrevious =
+      previousManifest !== null &&
+      previousManifest.pluginEntryOwned &&
+      resolve(previousManifest.pluginSpec) !== pluginRoot;
+
+    const withoutPrevious = shouldRemovePrevious
       ? pluginEntries.filter(
           (entry) =>
-            normalizePluginSpec(pluginSpecIdentity(entry) ?? "", configDir) !== resolve(previousManifest.pluginSpec),
+            !(
+              normalizePluginSpec(pluginSpecIdentity(entry) ?? "", configDir) === resolve(previousManifest.pluginSpec) &&
+              (previousManifest.writtenEntry === undefined || isEntryIdentical(entry, previousManifest.writtenEntry))
+            ),
         )
       : pluginEntries;
     const planned = OPENCODE_SKILL_NAMES.map((skill) => planSkill(pluginRoot, configDir, skill, previousManifest));
@@ -204,10 +226,10 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
       pluginName: request.pluginName,
       marketplaceName: request.marketplaceName,
       pluginSpec: pluginRoot,
+      writtenEntry: pluginRoot,
       // An entry we found already registered belongs to the user unless an
-      // earlier install of ours recorded it as ours — carrying that forward is
-      // what keeps a re-install of our own entry removable by uninstall.
-      pluginEntryOwned: alreadyRegistered ? previousManifest?.pluginEntryOwned === true : true,
+      // earlier install of ours recorded it as ours for this exact spec/entry.
+      pluginEntryOwned: targetEntryOwned,
       configPath,
       // Keep the ORIGINAL pre-install flags across re-installs, so uninstall
       // still restores the profile to its true starting state.
@@ -222,8 +244,9 @@ export class OpenCodeContextIntegrationDriver implements ContextIntegrationProvi
       // overwrite it, and uninstall will leave it in place.
       if (!entry.keepExisting) writeFileSync(entry.skill.file, entry.content, "utf8");
     }
-    if (!alreadyRegistered) {
-      writeOpenCodeConfig(configPath, { ...existing.config, plugin: [...withoutPrevious, pluginRoot] });
+    if (withoutPrevious.length !== pluginEntries.length || !alreadyRegistered) {
+      const nextPlugin = alreadyRegistered ? withoutPrevious : [...withoutPrevious, pluginRoot];
+      writeOpenCodeConfig(configPath, { ...existing.config, plugin: nextPlugin });
     }
 
     const result = this.probe(request.marketplaceName, request.pluginName);
@@ -380,10 +403,36 @@ function isOwnedEntry(
   const identity = pluginSpecIdentity(entry);
   if (identity === null) return false;
   const normalized = normalizePluginSpec(identity, configDir);
-  if (manifest !== null) return manifest.pluginEntryOwned && normalized === resolve(manifest.pluginSpec);
+  if (manifest !== null) {
+    if (!manifest.pluginEntryOwned || normalized !== resolve(manifest.pluginSpec)) {
+      return false;
+    }
+    // If manifest recorded the exact written entry, verify that entry hasn't been edited
+    // (e.g. user changed string to tuple with options, or changed options).
+    if (manifest.writtenEntry !== undefined && !isEntryIdentical(entry, manifest.writtenEntry)) {
+      return false;
+    }
+    return true;
+  }
   // Legacy install with no manifest: fall back to a whole-path-component match
   // (`.../plugins/first-tree-context`), still never a substring of the spec.
   return basename(normalized) === pluginName && basename(dirname(normalized)) === "plugins";
+}
+
+function isEntryIdentical(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== typeof b) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    return a.every((item, i) => isEntryIdentical(item, b[i]));
+  }
+  if (typeof a === "object" && a !== null && typeof b === "object" && b !== null) {
+    const keysA = Object.keys(a as Record<string, unknown>);
+    const keysB = Object.keys(b as Record<string, unknown>);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((k) => isEntryIdentical((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+  }
+  return false;
 }
 
 function planSkill(
@@ -493,6 +542,7 @@ function readInstallManifest(manifestPath: string): OpenCodeInstallManifest | nu
     pluginName: typeof parsed.pluginName === "string" ? parsed.pluginName : "",
     marketplaceName: typeof parsed.marketplaceName === "string" ? parsed.marketplaceName : "",
     pluginSpec: parsed.pluginSpec,
+    writtenEntry: parsed.writtenEntry,
     pluginEntryOwned: parsed.pluginEntryOwned === true,
     configPath: parsed.configPath,
     configFileExisted: parsed.configFileExisted === true,
