@@ -133,7 +133,6 @@ describe("FirstTreeHubSDK public surface", () => {
 
   it("covers member and agent JSON endpoints", async () => {
     const responses = [
-      jsonResponse({ repo: "https://example.com/tree.git", branch: "main" }),
       jsonResponse({ agentId: "agent-1", version: 3, payload: { gitRepos: [] } }),
       jsonResponse([{ agentId: "agent-1", clientId: "client-1", runtimeProvider: "codex", status: "suspended" }]),
       jsonResponse({ items: [{ id: "chat-1" }], nextCursor: "next" }),
@@ -146,19 +145,11 @@ describe("FirstTreeHubSDK public surface", () => {
         repo: null,
         branch: "main",
         provider: null,
-        contextReviewer: { enabled: false, agentUuid: null },
-      }),
-      jsonResponse({
-        provider: "github",
-        repo: "https://github.com/acme/context-tree.git",
-        branch: "main",
-        contextReviewer: { enabled: true, agentUuid: "agent-1" },
       }),
     ];
     const fetchMock = makeFetchMock(responses);
     const sdk = makeSdk();
 
-    await expect(sdk.getContextTreeConfig()).resolves.toEqual({ repo: "https://example.com/tree.git", branch: "main" });
     await expect(sdk.fetchAgentConfig()).resolves.toMatchObject({ agentId: "agent-1", version: 3 });
     await expect(sdk.listMyAgents()).resolves.toEqual([
       { agentId: "agent-1", clientId: "client-1", runtimeProvider: "codex", status: "suspended" },
@@ -174,15 +165,8 @@ describe("FirstTreeHubSDK public surface", () => {
       branch: "main",
       provider: null,
     });
-    await expect(sdk.getAgentContextReviewConfig()).resolves.toEqual({
-      provider: "github",
-      repo: "https://github.com/acme/context-tree.git",
-      branch: "main",
-      contextReviewer: { enabled: true, agentUuid: "agent-1" },
-    });
 
     expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
-      "https://first-tree.example/api/v1/context-tree/info",
       "https://first-tree.example/api/v1/agent/config",
       "https://first-tree.example/api/v1/me/pinned-agents",
       "https://first-tree.example/api/v1/agent/chats?limit=20&cursor=abc",
@@ -190,7 +174,6 @@ describe("FirstTreeHubSDK public surface", () => {
       "https://first-tree.example/api/v1/agent/chats/chat-1/messages?limit=10&cursor=m0",
       "https://first-tree.example/api/v1/agent/chats/chat-1/participants",
       "https://first-tree.example/api/v1/agent/chats/chat-1/participants",
-      "https://first-tree.example/api/v1/agent/context-tree/info",
       "https://first-tree.example/api/v1/agent/context-tree/info",
     ]);
   });

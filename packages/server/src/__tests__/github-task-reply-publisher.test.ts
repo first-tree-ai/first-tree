@@ -217,16 +217,13 @@ describe("GitHub App task reply publisher", () => {
     expect(githubCommentPosts(fetcher)).toHaveLength(1);
   });
 
-  it("lets the Context Reviewer use only the ordinary comment publisher for a bound-repo App task", async () => {
+  it("refuses a historical task run in the bound Context Tree repo, even for the Team Agent", async () => {
     const fixture = await createRunFixture(getApp(), { entityType: "pull_request", contextRepository: true });
     const fetcher = successfulGithubFetcher(fixture.runId, "pull_requests");
-    await expect(
-      submitGithubTaskReply(publishInput(fixture, fetcher, "Ordinary task outcome.")),
-    ).resolves.toMatchObject({
-      commentId: 901,
-    });
-    expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/reviews"))).toBe(false);
-    expect(githubCommentPosts(fetcher)).toHaveLength(1);
+    await expect(submitGithubTaskReply(publishInput(fixture, fetcher, "Ordinary task outcome."))).rejects.toMatchObject(
+      { code: "GITHUB_TASK_REPLY_RUN_FORBIDDEN" },
+    );
+    expect(githubCommentPosts(fetcher)).toHaveLength(0);
   });
 
   it("requires the exact Agent, active runtime proof, and original chat route", async () => {
@@ -586,19 +583,11 @@ async function createRunFixture(
       { provider: "github", repo: "https://github.com/owner/repo.git", branch: "main" },
       { updatedBy: admin.userId },
     );
-    await putOrgSetting(
-      app.db,
-      admin.organizationId,
-      "context_tree_features",
-      { contextReviewer: { enabled: true, agentUuid: agent.uuid } },
-      { updatedBy: admin.userId, memberId: admin.memberId },
-    );
-  } else {
-    await putTeamAgentAssignment(app.db, admin.organizationId, agent.uuid, {
-      updatedBy: admin.userId,
-      appSlug: "test-app-slug",
-    });
   }
+  await putTeamAgentAssignment(app.db, admin.organizationId, agent.uuid, {
+    updatedBy: admin.userId,
+    appSlug: "test-app-slug",
+  });
   const chat = await createChat(app.db, admin.humanAgentUuid, {
     type: "group",
     participantIds: [agent.uuid],

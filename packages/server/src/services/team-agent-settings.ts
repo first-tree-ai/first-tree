@@ -10,9 +10,8 @@ import type { Database } from "../db/connection.js";
 import { organizationSettings } from "../db/schema/organization-settings.js";
 import { organizations } from "../db/schema/organizations.js";
 import { ConflictError, NotFoundError } from "../errors.js";
-import { loadValidContextReviewerAgent } from "./context-tree/reviewer/common.js";
-import { listContextReviewerCandidates } from "./context-tree/reviewer/readiness.js";
 import { findInstallationByOrg, type InstallationRow } from "./scm/github/app-installations.js";
+import { listEligibleTaskAgents, loadValidTaskAgent } from "./scm/github/task-agent-eligibility.js";
 import { getOrgSetting } from "./settings/organization.js";
 
 export class TeamAgentSettingsError extends ConflictError {
@@ -55,20 +54,6 @@ async function readStorage(db: Database, organizationId: string): Promise<OrgGit
     )
     .limit(1);
   return ORG_SETTINGS_NAMESPACES.github_features.storage.parse(row?.value ?? {});
-}
-
-async function readContextReviewerAgentUuid(db: Database, organizationId: string): Promise<string | null> {
-  const [row] = await db
-    .select({ value: organizationSettings.value })
-    .from(organizationSettings)
-    .where(
-      and(
-        eq(organizationSettings.organizationId, organizationId),
-        eq(organizationSettings.namespace, "context_tree_features"),
-      ),
-    )
-    .limit(1);
-  return ORG_SETTINGS_NAMESPACES.context_tree_features.storage.parse(row?.value ?? {}).contextReviewer.agentUuid;
 }
 
 function taskReplyInstallationBlocker(installation: InstallationRow | null): SetupBlocker | null {
@@ -127,19 +112,13 @@ export async function listTeamAgentCandidates(
       blockers: [blocker("github_app_slug_missing", null, "operator")],
     };
   }
-  const [candidates, reviewerAgentUuid, installation] = await Promise.all([
-    listContextReviewerCandidates(db, input),
-    readContextReviewerAgentUuid(db, input.organizationId),
+  const [candidates, installation] = await Promise.all([
+    listEligibleTaskAgents(db, input),
     findInstallationByOrg(db, input.organizationId),
   ]);
   const installationBlocker = taskReplyInstallationBlocker(installation);
   if (installationBlocker) return { items: [], blockers: [installationBlocker] };
-  return {
-    items: candidates.items.filter((candidate) => candidate.uuid !== reviewerAgentUuid),
-    blockers: candidates.items.some((candidate) => candidate.uuid !== reviewerAgentUuid)
-      ? []
-      : [blocker("context_review_no_eligible_agent", "open_agent_owner_flow")],
-  };
+  return candidates;
 }
 
 export async function putTeamAgentAssignment(
@@ -168,17 +147,7 @@ export async function putTeamAgentAssignment(
           "The GitHub App installation is not ready to publish App-authored task replies",
         );
       }
-      const reviewerAgentUuid = await readContextReviewerAgentUuid(tx, organizationId);
-      if (reviewerAgentUuid === agentUuid) {
-        throw new TeamAgentSettingsError(
-          blocker("team_agent_conflicts_context_reviewer", "select_team_agent"),
-          "Context Reviewer and GitHub Task Agent must be different Agents",
-        );
-      }
-      const agent = await loadValidContextReviewerAgent(tx, {
-        organizationId,
-        reviewerAgentUuid: agentUuid,
-      });
+      const agent = await loadValidTaskAgent(tx, { organizationId, agentUuid });
       if (!agent) {
         throw new TeamAgentSettingsError(
           blocker("context_review_agent_missing", "select_team_agent"),

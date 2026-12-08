@@ -6,7 +6,6 @@ import { agents } from "../db/schema/agents.js";
 import { chats } from "../db/schema/chats.js";
 import { githubEntityChatMappings } from "../db/schema/github-entity-chat-mappings.js";
 import { organizationSettings } from "../db/schema/organization-settings.js";
-import { putContextReviewerAssignment } from "../services/context-tree/reviewer/settings.js";
 import { isGithubAppTargetLogin } from "../services/scm/github/app-self-output.js";
 import {
   type GithubProviderTaskContext,
@@ -117,21 +116,6 @@ async function configureTeamAgent(app: App, admin: Awaited<ReturnType<typeof cre
   await putTeamAgentAssignment(app.db, admin.organizationId, agentUuid, {
     updatedBy: admin.userId,
     appSlug: "test-app-slug",
-  });
-  return agentUuid;
-}
-
-async function configureContextReviewer(app: App, admin: Awaited<ReturnType<typeof createTestAdmin>>): Promise<string> {
-  const clientId = await seedClient(app, admin.userId, admin.organizationId);
-  const agentUuid = await seedAgent(app, {
-    orgId: admin.organizationId,
-    memberId: admin.memberId,
-    name: `context-reviewer-${randomUUID().slice(0, 6)}`,
-    clientId,
-    visibility: "organization",
-  });
-  await putContextReviewerAssignment(app.db, admin.organizationId, agentUuid, {
-    updatedBy: admin.userId,
   });
   return agentUuid;
 }
@@ -376,12 +360,6 @@ describe("isGithubProviderTaskEventEligible", () => {
   const taskAgent = {
     uuid: "task-agent",
     managerHumanAgentId: "manager",
-    role: "github_task_agent" as const,
-  };
-  const contextReviewer = {
-    uuid: "reviewer",
-    managerHumanAgentId: "manager",
-    role: "context_reviewer" as const,
   };
 
   it("keeps every pull_request semantic event eligible", () => {
@@ -420,17 +398,6 @@ describe("isGithubProviderTaskEventEligible", () => {
     expect(isGithubProviderTaskEventEligible(opened, [], taskAgent)).toBe(false);
     expect(isGithubProviderTaskEventEligible(opened, [ownerLine], taskAgent)).toBe(true);
     expect(isGithubProviderTaskEventEligible(commented, [], taskAgent)).toBe(true);
-  });
-
-  it("keeps every supported Issue semantic event eligible for Context Reviewer", () => {
-    const opened = makeEvent({
-      orgId: "org",
-      entityType: "issue",
-      entityKey: "owner/context-tree#1",
-      actorLogin: "alice",
-      kind: "opened",
-    });
-    expect(isGithubProviderTaskEventEligible(opened, [], contextReviewer)).toBe(true);
   });
 });
 
@@ -1048,11 +1015,10 @@ describe("resolveAudience", () => {
     expect(resolution.appTaskBlocker).toBeNull();
   });
 
-  it("routes the bound GitHub Context Tree repo to the Context Reviewer and other repos to the GitHub Task Agent", async () => {
+  it("gives the bound GitHub Context Tree repo no automatic task and other repos the GitHub Task Agent", async () => {
     const app = getApp();
     const admin = await createTestAdmin(app);
     const teamAgentUuid = await configureTeamAgent(app, admin);
-    const reviewerUuid = await configureContextReviewer(app, admin);
     await putOrgSetting(
       app.db,
       admin.organizationId,
@@ -1086,12 +1052,8 @@ describe("resolveAudience", () => {
     };
 
     await expect(resolveAutomaticEvent("OWNER/CONTEXT-TREE")).resolves.toMatchObject({
-      targets: [
-        expect.objectContaining({
-          delegateAgentId: reviewerUuid,
-          teamAgentTask: { agentUuid: reviewerUuid },
-        }),
-      ],
+      targets: [],
+      appTaskBlocker: null,
     });
     await expect(resolveAutomaticEvent("owner/code")).resolves.toMatchObject({
       targets: [
@@ -1103,11 +1065,10 @@ describe("resolveAudience", () => {
     });
   });
 
-  it("still routes bound Context Tree issues.opened to Context Reviewer while ordinary issues.opened waits for first comment", async () => {
+  it("gives bound Context Tree issues.opened no automatic task while ordinary issues.opened waits for first comment", async () => {
     const app = getApp();
     const admin = await createTestAdmin(app);
-    const teamAgentUuid = await configureTeamAgent(app, admin);
-    const reviewerUuid = await configureContextReviewer(app, admin);
+    await configureTeamAgent(app, admin);
     await putOrgSetting(
       app.db,
       admin.organizationId,
@@ -1137,21 +1098,14 @@ describe("resolveAudience", () => {
       return projectAudienceTargets(resolution.targets);
     };
 
-    await expect(resolveOpened("OWNER/CONTEXT-TREE")).resolves.toEqual([
-      expect.objectContaining({
-        delegateAgentId: reviewerUuid,
-        teamAgentTask: { agentUuid: reviewerUuid },
-      }),
-    ]);
+    await expect(resolveOpened("OWNER/CONTEXT-TREE")).resolves.toEqual([]);
     await expect(resolveOpened("owner/code")).resolves.toEqual([]);
-    expect(teamAgentUuid).not.toBe(reviewerUuid);
   });
 
   it("does not treat a GitLab Context Tree binding as a GitHub context repo", async () => {
     const app = getApp();
     const admin = await createTestAdmin(app);
     const teamAgentUuid = await configureTeamAgent(app, admin);
-    const reviewerUuid = await configureContextReviewer(app, admin);
     await app.db.insert(organizationSettings).values({
       organizationId: admin.organizationId,
       namespace: "context_tree",
@@ -1185,9 +1139,6 @@ describe("resolveAudience", () => {
         delegateAgentId: teamAgentUuid,
         teamAgentTask: { agentUuid: teamAgentUuid },
       }),
-    ]);
-    expect(projectAudienceTargets(resolution.targets)).not.toEqual([
-      expect.objectContaining({ delegateAgentId: reviewerUuid }),
     ]);
   });
 

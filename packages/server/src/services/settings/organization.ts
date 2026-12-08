@@ -4,7 +4,6 @@ import {
   contextTreeBranchSchema,
   isOrgSettingNamespace,
   ORG_SETTINGS_NAMESPACES,
-  type OrgContextTreeFeaturesInput,
   type OrgContextTreeStorage,
   type OrgSettingInput,
   type OrgSettingNamespace,
@@ -17,10 +16,8 @@ import { agents } from "../../db/schema/agents.js";
 import { organizationSettings } from "../../db/schema/organization-settings.js";
 import { BadRequestError } from "../../errors.js";
 import {
-  assertContextReviewerAgentAllowed,
   assertContextTreeBindingTargetAuthorized,
   getRawOrgContextTreeSetting,
-  resolveContextReviewerAgentSummary,
   resolveStoredContextTreeProvider,
 } from "../context-tree/settings.js";
 import { getRawOrgSettingValue, lockOrganizationForSettingsMutation } from "./store.js";
@@ -79,20 +76,6 @@ function applyInputDelta<K extends OrgSettingNamespace>(
     };
     return next as OrgSettingStorage<K>;
   }
-  if (namespace === "context_tree_features") {
-    const cur = current as OrgSettingStorage<"context_tree_features">;
-    const inp = input as OrgSettingInput<"context_tree_features">;
-    const agentUuid = inp.contextReviewer.enabled
-      ? inp.contextReviewer.agentUuid
-      : (inp.contextReviewer.agentUuid ?? cur.contextReviewer.agentUuid);
-    const next: OrgSettingStorage<"context_tree_features"> = {
-      contextReviewer: {
-        enabled: inp.contextReviewer.enabled,
-        agentUuid,
-      },
-    };
-    return next as OrgSettingStorage<K>;
-  }
   if (namespace === "github_features") {
     const inp = input as OrgSettingInput<"github_features">;
     const next: OrgSettingStorage<"github_features"> = {
@@ -145,18 +128,6 @@ async function toOutput<K extends OrgSettingNamespace>(
   if (namespace === "source_repos") {
     const s = storage as OrgSettingStorage<"source_repos">;
     const out: OrgSettingOutput<"source_repos"> = { repos: s.repos };
-    return out as OrgSettingOutput<K>;
-  }
-  if (namespace === "context_tree_features") {
-    const s = storage as OrgSettingStorage<"context_tree_features">;
-    const reviewerAgent = await resolveContextReviewerAgentSummary(db, orgId, s.contextReviewer.agentUuid);
-    const out: OrgSettingOutput<"context_tree_features"> = {
-      contextReviewer: {
-        enabled: s.contextReviewer.enabled,
-        agentUuid: reviewerAgent?.uuid ?? null,
-        reviewerAgent,
-      },
-    };
     return out as OrgSettingOutput<K>;
   }
   if (namespace === "github_features") {
@@ -226,9 +197,6 @@ export async function putOrgSetting<K extends OrgSettingNamespace>(
         contextTreeInput,
       )) as OrgSettingStorage<K>;
       await assertContextTreeBindingTargetAuthorized(txDb, orgId, merged as OrgSettingStorage<"context_tree">);
-    }
-    if (namespace === "context_tree_features") {
-      await assertContextReviewerAgentAllowed(txDb, orgId, input as OrgContextTreeFeaturesInput, options.memberId);
     }
 
     const storageSchema = ORG_SETTINGS_NAMESPACES[namespace].storage;

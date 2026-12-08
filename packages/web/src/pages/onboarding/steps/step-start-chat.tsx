@@ -22,8 +22,8 @@ import { FlowHint } from "../flow-ui.js";
 import { type TreeBindingPlan, useOnboardingFlow } from "../onboarding-flow.js";
 import { startChatErrorMessage } from "../provision-tree.js";
 import { resolveOnboardingAgent } from "../resolve-agent.js";
+import { ensureStartChatRepos, type StartChatAgent, startOnboardingChat } from "../start-chat.js";
 import { resolveInviteeStartChatState } from "../steps.js";
-import { ensureStartChatRepos, type StartChatAgent, startOnboardingChat } from "../tree-setup-chat.js";
 
 /** Shared "create chat + send start-chat bootstrap + finish" sequence for single-chat paths. */
 async function runStartChat(args: {
@@ -343,8 +343,7 @@ function InviteeStartChat({ agent }: { agent: StartChatAgent }) {
   const [phase, setPhase] = useState<"idle" | "starting">("idle");
   const [error, setError] = useState<string | null>(null);
   // This is the member's already-selected managed-agent path. Readiness here
-  // controls only the first First Tree chat; optional external Context access
-  // is not part of this managed-agent path.
+  // controls only the first First Tree chat.
   //
   // We use the dedicated /github-app-installation/exists endpoint here (returns
   // `{ exists: boolean }`, member-readable) rather than the full installation

@@ -7,10 +7,6 @@ import {
 import type { FastifyInstance } from "fastify";
 import { BadRequestError, UnauthorizedError } from "../../errors.js";
 import { createLogger } from "../../observability/index.js";
-import {
-  handleContextReviewerPrEvent,
-  isContextReviewerCandidateEvent,
-} from "../../services/context-tree/reviewer/github/pr.js";
 import type { AppInstallation } from "../../services/scm/github/app.js";
 import {
   deleteInstallationByGithubId,
@@ -254,8 +250,8 @@ export async function githubAppWebhookRoutes(app: FastifyInstance): Promise<void
     };
 
     const rawAction = isRecord(payload) ? readString(payload.action) : null;
-    // One canonical self-output verdict for the whole delivery, so automatic
-    // task routing and trusted Context Review cannot drift into two loop rules.
+    // One canonical self-output verdict for the whole delivery, used by
+    // automatic task routing to avoid answering the App's own output.
     const appSelfOutput = isGithubAppSelfOutput({
       appSlug: appConfig.slug,
       eventType,
@@ -263,8 +259,7 @@ export async function githubAppWebhookRoutes(app: FastifyInstance): Promise<void
       payload,
     });
     const normalized = normalizeGithubWebhook(eventType, payload, ingress);
-    const shouldRunContextReviewer = isContextReviewerCandidateEvent(eventType, rawAction, payload);
-    if (!normalized.event && !shouldRunContextReviewer && !normalized.observation) {
+    if (!normalized.event && !normalized.observation) {
       log.debug({ eventType, action: rawAction }, "Stage 1 returned null");
       return reply.status(200).send({ ok: true, event: eventType, handled: false });
     }
@@ -293,16 +288,7 @@ export async function githubAppWebhookRoutes(app: FastifyInstance): Promise<void
           });
         }
       },
-      runProviderWork: () =>
-        shouldRunContextReviewer
-          ? handleContextReviewerPrEvent(app, {
-              eventType,
-              payload,
-              organizationId,
-              installationId,
-              appSelfOutput,
-            })
-          : Promise.resolve({ handled: false, reason: "unsupported_event" } as const),
+      runProviderWork: async () => null,
       resolveAudience: async (normalizedEvent) => {
         const resolution = await resolveGithubAudience(app.db, normalizedEvent, {
           appSlug: appConfig.slug,
@@ -324,9 +310,7 @@ export async function githubAppWebhookRoutes(app: FastifyInstance): Promise<void
         return reply.status(200).send({ ok: true, event: eventType, deduped: true });
       case "provider_only":
         log.debug({ eventType, action: rawAction }, "Stage 1 returned null");
-        return reply
-          .status(200)
-          .send({ ok: true, event: eventType, handled: false, contextReviewer: result.providerResult });
+        return reply.status(200).send({ ok: true, event: eventType, handled: false });
       case "audience_empty": {
         const reason =
           result.reason === "audience_empty_with_targets"
@@ -338,7 +322,6 @@ export async function githubAppWebhookRoutes(app: FastifyInstance): Promise<void
           audience: 0,
           reason,
           ...(appTaskBlocker ? { appTaskBlocker } : {}),
-          contextReviewer: result.providerResult,
         });
       }
       case "delivered":
@@ -347,7 +330,6 @@ export async function githubAppWebhookRoutes(app: FastifyInstance): Promise<void
           event: eventType,
           ...result.deliveryStats,
           ...(appTaskBlocker ? { appTaskBlocker } : {}),
-          contextReviewer: result.providerResult,
         });
     }
   });

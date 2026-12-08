@@ -49,16 +49,6 @@ export {
   switchLocalClientForLogin,
 } from "./client-switch.js";
 export type {
-  ContextReviewConfigReader,
-  ContextReviewConfigResult,
-  MemberContextReviewConfigReader,
-} from "./context-review-config.js";
-export {
-  normalizeContextReviewConfig,
-  readContextReviewConfig,
-  readMemberContextReviewConfig,
-} from "./context-review-config.js";
-export type {
   ContextTreeBindingResult,
   ContextTreeConfigReader,
   ContextTreeReadLogger,

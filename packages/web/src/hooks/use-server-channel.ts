@@ -106,19 +106,6 @@ export function useServerChannelState(): { channel: ChannelName | null; settled:
   return { channel: config?.channel ?? null, settled };
 }
 
-export function useContextTreeSetupPreviewBootstrapState(): {
-  channel: ChannelName | null;
-  commandTemplate: ConnectBootstrapCommandTemplate | null;
-  settled: boolean;
-} {
-  const { config, settled } = useServerBootstrapConfig();
-  return {
-    channel: config?.channel ?? null,
-    commandTemplate: config?.connectBootstrapCommandTemplate ?? null,
-    settled,
-  };
-}
-
 /**
  * Whether growth landing pages are explicitly enabled by the server. This is
  * independent from release channel: unknown / older servers and fetch errors

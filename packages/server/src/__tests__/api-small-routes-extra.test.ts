@@ -23,7 +23,7 @@ const routeMocks = {
   getMeDocPreview: vi.fn(),
   getOrganization: vi.fn(),
   getOrgContextTreeBinding: vi.fn(),
-  getTeamSafeOrgContextReviewRuntime: vi.fn(),
+  getOrgContextTreeRuntime: vi.fn(),
   generateConnectToken: vi.fn(),
   ensureMembership: vi.fn(),
   findActiveByToken: vi.fn(),
@@ -123,7 +123,7 @@ function mockRouteDependencies(): void {
   }));
   vi.doMock("../services/context-tree/settings.js", () => ({
     getOrgContextTreeBinding: routeMocks.getOrgContextTreeBinding,
-    getTeamSafeOrgContextReviewRuntime: routeMocks.getTeamSafeOrgContextReviewRuntime,
+    getOrgContextTreeRuntime: routeMocks.getOrgContextTreeRuntime,
   }));
   vi.doMock("../services/team/organization.js", () => ({
     getOrganization: routeMocks.getOrganization,
@@ -372,7 +372,7 @@ describe("small API route handlers", () => {
       configService: { getDecrypted: vi.fn().mockResolvedValue({ env: { A: "1" } }) },
       resourcesService: { resolveRuntimeConfig: vi.fn().mockReturnValue({ env: { A: "1" }, resources: [] }) },
     });
-    routeMocks.getTeamSafeOrgContextReviewRuntime
+    routeMocks.getOrgContextTreeRuntime
       .mockResolvedValueOnce({
         bindingState: "bound",
         provider: "gitlab",
@@ -383,7 +383,6 @@ describe("small API route handlers", () => {
           id: "connection-1",
           instanceOrigin: "https://gitlab.example:8443",
         },
-        contextReviewer: { enabled: true, agentUuid: "reviewer-1" },
       })
       .mockResolvedValueOnce({
         bindingState: "bound",
@@ -395,7 +394,6 @@ describe("small API route handlers", () => {
           id: "connection-2",
           instanceOrigin: "https://gitlab.example:9443",
         },
-        contextReviewer: { enabled: true, agentUuid: "reviewer-1" },
       })
       .mockResolvedValueOnce({
         bindingState: "bound",
@@ -404,7 +402,6 @@ describe("small API route handlers", () => {
         repo: "git@gitlab.example:owner/tree.git",
         providerMatchesRepository: false,
         gitlabConnection: null,
-        contextReviewer: { enabled: true, agentUuid: "reviewer-1" },
       });
 
     await agentConfigRoutes(app as never);
@@ -421,7 +418,6 @@ describe("small API route handlers", () => {
         id: "connection-1",
         instanceOrigin: "https://gitlab.example:8443",
       },
-      contextReviewer: { enabled: true, agentUuid: "reviewer-1" },
     });
     await expect(route(routes, "GET", "/context-tree/info").handler({})).resolves.toEqual({
       bindingState: "bound",
@@ -433,7 +429,6 @@ describe("small API route handlers", () => {
         id: "connection-2",
         instanceOrigin: "https://gitlab.example:9443",
       },
-      contextReviewer: { enabled: true, agentUuid: "reviewer-1" },
     });
     await expect(route(routes, "GET", "/context-tree/info").handler({})).resolves.toEqual({
       bindingState: "bound",
@@ -442,7 +437,6 @@ describe("small API route handlers", () => {
       repo: "git@gitlab.example:owner/tree.git",
       providerMatchesRepository: false,
       gitlabConnection: null,
-      contextReviewer: { enabled: true, agentUuid: "reviewer-1" },
     });
   });
 

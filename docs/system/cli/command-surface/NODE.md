@@ -28,7 +28,7 @@ not exhaustive flag documentation.
 | `cron ...` | Scheduled agent jobs bound to the current chat (preview, create, list, show, pause, resume, update, delete). | [scheduled-jobs.md](../../cloud/chat/scheduled-jobs.md) |
 | `github ...` | GitHub entity attention. | [github-webhook-routing.md](../../cloud/automation/github-webhook-routing.md) |
 | `gitlab ...` | GitLab Issue and Merge Request chat attention over the inbound-only local projection. | [gitlab-integration.md](../../cloud/automation/gitlab-integration.md) |
-| `org ...` | Organization-level operations. | [system/cloud/team/](../../cloud/team/NODE.md), [context-tree/binding.md](../../cloud/context-tree/binding.md), and the provider adapters in [context-tree-pr-reviewer.md](../../cloud/github/context-tree-pr-reviewer.md) and [gitlab-integration.md](../../cloud/automation/gitlab-integration.md) for `context-tree review-config` |
+| `org ...` | Organization-level operations. | [system/cloud/team/](../../cloud/team/NODE.md) and [context-tree/binding.md](../../cloud/context-tree/binding.md) |
 | `daemon ...` | Background daemon lifecycle and diagnostics. | [system/cloud/runtime/](../../cloud/runtime/NODE.md) |
 | `config ...` | Read and write this machine's `client.yaml`. | [system/cloud/runtime/](../../cloud/runtime/NODE.md) |
 | `context ...` / `tree ...` | Removed. Hidden stubs exit 1 with a pointer to the `context-tree` CLI and the `context-tree-migrate` Skill. | [system/context-management/](../../context-management/NODE.md) |
@@ -100,13 +100,10 @@ product constraints live on
 [scheduled-jobs.md](../../cloud/chat/scheduled-jobs.md).
 
 `github` registers `follow`, `following`, and `unfollow` for GitHub entity
-attention. The Context Reviewer contract moves publication to
-`tree review` and removes `github context-review submit` without a compatibility
-alias. `gitlab` registers `follow`, `following`, and `unfollow` for Issue and
-Merge Request attention. Its `follow` command accepts `--rebind` to move an
-existing attention line into the current Chat, but GitLab has no Context
-Reviewer publication surface. Provider behavior belongs to the owner nodes
-linked above.
+attention. `gitlab` registers `follow`, `following`, and `unfollow` for Issue
+and Merge Request attention. Its `follow` command accepts `--rebind` to move an
+existing attention line into the current Chat. Provider behavior belongs to the
+owner nodes linked above.
 
 `daemon` registers `start`, `stop`, `restart`, `status`, `doctor`, `probe`,
 `install-codex`, and `install-claude`. `probe` re-detects runtime-provider
@@ -137,9 +134,8 @@ local owner.
 
 `org` registers `bind-tree`, which records an organization's Context Tree
 repository binding. The `context-tree` group reads the current binding at its
-root, exposes public `set` to write or replace the current Agent's organization
-binding, and exposes `review-config` to read the live binding and Reviewer
-assignment through either the Agent or member path.
+root and exposes public `set` to write or replace the current Agent's
+organization binding.
 
 
 ## Compatibility Contract

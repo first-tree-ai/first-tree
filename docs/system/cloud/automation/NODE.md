@@ -17,7 +17,7 @@ or only possession of a Team-configured bearer that does not prove either. The
 domain's scope is deliberately narrow: ingress authority, wire-event
 normalization, entity and personnel routing, shared per-chat card planning, and
 the provider-specific choice of whether routed activity may wake an agent or
-dispatch a trusted Context Reviewer run.
+create a GitHub Task Agent task.
 
 It does **not** own generic background jobs, agent orchestration, chat delivery,
 Inbox semantics, or local runtime execution. Those remain with their functional
@@ -31,7 +31,7 @@ Cloud domains.
   binding, audience, echo, and wake semantics.
 - **[gitlab-integration.md](gitlab-integration.md)** — GitLab Self-Managed
   connection, identity, personnel routing, ingress-time wake authority, and
-  Context Tree Reviewer dispatch boundary.
+  anonymous Context Tree read boundary.
 
 ## Boundaries
 

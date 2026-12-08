@@ -47,16 +47,6 @@ function validCapabilities(): TeamSetupCapabilities {
         branch: "main",
       },
       blockers: [],
-      automaticReview: {
-        adoption: "enabled",
-        health: "ready",
-        reviewerAgent: {
-          uuid: "01900000-0000-7000-8000-000000000001",
-          displayName: "Context Reviewer",
-        },
-        blockers: [],
-        observedAt,
-      },
     },
   };
 }
@@ -70,7 +60,8 @@ describe("TeamSetupCapabilities public contract", () => {
       value.repositoryAutomation.providers[0],
     );
     expect(setupContextTreeBindingSchema.parse(value.contextTree.binding)).toEqual(value.contextTree.binding);
-    expect(setupActionKindSchema.parse("open_tree_setup_chat")).toBe("open_tree_setup_chat");
+    expect(setupActionKindSchema.parse("repair_tree_binding")).toBe("repair_tree_binding");
+    expect(setupActionKindSchema.safeParse("open_tree_setup_chat").success).toBe(false);
     expect(setupBlockerCodeSchema.parse("github_app_not_configured")).toBe("github_app_not_configured");
     expect(setupBlockerCodeSchema.parse("github_webhook_events_missing")).toBe("github_webhook_events_missing");
     expect(setupBlockerCodeSchema.parse("gitlab_merge_request_event_not_seen")).toBe(

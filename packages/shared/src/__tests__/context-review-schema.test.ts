@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  CONTEXT_REVIEW_BODY_MAX_BYTES,
-  CONTEXT_REVIEW_RUN_MARKER_PREFIX,
-  contextReviewerRunMessageMetadataSchema,
-  contextReviewSubmitRequestSchema,
-} from "../schemas/context-review.js";
+import { contextReviewerRunMessageMetadataSchema } from "../schemas/context-review.js";
 
 describe("Context Review schemas", () => {
   it("accepts the complete server-authored run envelope", () => {
@@ -134,38 +129,6 @@ describe("Context Review schemas", () => {
         source: "bitbucket",
         contextTreeReviewer: true,
         contextReviewRunId: "run-1",
-      }).success,
-    ).toBe(false);
-  });
-
-  it("enforces review event and body limits without accepting a caller-provided head", () => {
-    expect(contextReviewSubmitRequestSchema.parse({ event: "APPROVE", body: "Ready to merge." })).toEqual({
-      event: "APPROVE",
-      body: "Ready to merge.",
-    });
-    expect(
-      contextReviewSubmitRequestSchema.safeParse({
-        reviewedHead: "a".repeat(40),
-        event: "APPROVE",
-        body: "Ready.",
-      }).success,
-    ).toBe(false);
-    expect(
-      contextReviewSubmitRequestSchema.safeParse({
-        event: "MERGE",
-        body: "Ready.",
-      }).success,
-    ).toBe(false);
-    expect(
-      contextReviewSubmitRequestSchema.safeParse({
-        event: "COMMENT",
-        body: "x".repeat(CONTEXT_REVIEW_BODY_MAX_BYTES + 1),
-      }).success,
-    ).toBe(false);
-    expect(
-      contextReviewSubmitRequestSchema.safeParse({
-        event: "COMMENT",
-        body: `Review text\n\n${CONTEXT_REVIEW_RUN_MARKER_PREFIX}another-run -->`,
       }).success,
     ).toBe(false);
   });

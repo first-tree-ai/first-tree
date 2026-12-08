@@ -125,9 +125,6 @@ function installFetchMock(): void {
     if (url.includes("/me/organizations")) {
       return jsonResponse([{ id: "real-org", name: "real", displayName: "Real Team", role: "member" }]);
     }
-    if (url.includes("/settings/context_tree_features")) {
-      return jsonResponse({ contextReviewer: { enabled: false, agentUuid: null } });
-    }
     if (url.includes("/settings/context_tree")) return jsonResponse({ repo: null, branch: null });
     if (url.includes("/me/chats")) return jsonResponse({ rows: [], nextCursor: null });
     if (url.includes("/agents")) return jsonResponse({ items: [], nextCursor: null });
@@ -266,21 +263,11 @@ describe("extra preview pages", () => {
 
     expect(admin.container.querySelector('[data-settings-context-tree-preview="admin"]')).not.toBeNull();
     expect(text(admin.container)).toContain("Binding");
-    expect(text(admin.container)).toContain("Automatic review");
-    expect(text(admin.container)).toContain("Coding agent setup");
-    const promptActions = admin.container.querySelector<HTMLElement>("[data-byo-prompt-actions]");
-    const viewPrompt = [...(promptActions?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
-      (button) => button.textContent === "View setup prompt",
-    );
-    expect(promptActions?.querySelectorAll("button")).toHaveLength(1);
-    await act(async () => viewPrompt?.click());
-    await flush();
-    expect(document.body.querySelector<HTMLTextAreaElement>("[data-byo-setup-prompt-preview]")?.value).toContain(
-      "Connect this coding agent to Gandy's team Context Tree.",
-    );
-    expect(text(document.body)).toContain("Copy prompt");
+    expect(text(admin.container)).not.toContain("Automatic review");
+    expect(text(admin.container)).not.toContain("Coding agent setup");
+    expect(admin.container.querySelector("[data-byo-prompt-actions]")).toBeNull();
     expect(admin.container.querySelector('[data-setup-owner-controls="context-tree"]')).not.toBeNull();
-    expect(admin.container.querySelector('[role="switch"]')).not.toBeNull();
+    expect(admin.container.querySelector('[role="switch"]')).toBeNull();
     expect(globalThis.fetch).not.toHaveBeenCalled();
     await cleanupRendered(admin);
 
@@ -290,7 +277,7 @@ describe("extra preview pages", () => {
     );
     expect(member.container.querySelector('[data-settings-context-tree-preview="member"]')).not.toBeNull();
     expect(text(member.container)).toContain("Connected");
-    expect(text(member.container)).toContain("Reviewer · Context Reviewer");
+    expect(text(member.container)).not.toContain("Reviewer");
     expect(member.container.querySelector("[data-setup-owner-controls]")).toBeNull();
     expect(member.container.querySelector('[role="switch"]')).toBeNull();
     expect(globalThis.fetch).not.toHaveBeenCalled();
@@ -371,10 +358,8 @@ describe("extra preview pages", () => {
     expect(text(rendered.container)).toContain("preview");
     expect(text(rendered.container)).toContain("admin, team HAS a tree");
     expect(text(rendered.container)).toContain("member (read-only)");
-    expect(text(rendered.container)).toContain("Automatic PR review");
-    expect(text(rendered.container)).toContain("build · 2 agents");
-    expect(text(rendered.container)).toContain("bound tree recovery");
-    expect(text(rendered.container)).toContain("Work on this in chat");
+    expect(text(rendered.container)).not.toContain("Automatic PR review");
+    expect(text(rendered.container)).not.toContain("Work on this in chat");
 
     await cleanupRendered(rendered);
   });

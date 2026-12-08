@@ -69,8 +69,6 @@ export type CreateTaskChatInput = {
   /** Reconciles live task state inside the locked keyed-Chat reuse transaction. */
   onTaskReuse?: (db: Database, context: TaskChatReuseContext) => Promise<TaskChatReuseActivity | null>;
   initialMessage: SendMessage;
-  /** Trusted internal capability forwarded only for Context Reviewer bootstrap. */
-  allowContextReviewRun?: boolean;
   /** Trusted internal capability forwarded only for first-chat Orientation. */
   allowFirstChatOrientation?: boolean;
   /** Persist the addressed opening message as context without waking its recipient. */
@@ -385,7 +383,6 @@ async function createTaskChat(db: Database, input: CreateTaskChatInput): Promise
     participants: allSpeakerRows,
     requireActive: true,
     allowLandingCampaignTrial: input.allowLandingCampaignTrial,
-    allowContextReviewRun: input.allowContextReviewRun,
   });
 
   const effectiveSender = byId.get(effectiveSenderId);
@@ -420,7 +417,6 @@ async function createTaskChat(db: Database, input: CreateTaskChatInput): Promise
     data: initialMessage,
     options: {
       normalizeMentionsInContent: input.source === "agent",
-      allowContextReviewRun: input.allowContextReviewRun,
       allowFirstChatOrientation: input.allowFirstChatOrientation,
       forceSilentFanOut: input.silentInitialMessage,
     },
@@ -523,7 +519,6 @@ async function createTaskChat(db: Database, input: CreateTaskChatInput): Promise
       const sent = await sendMessage(tx as unknown as Database, activeChat.id, effectiveSenderId, initialMessage, {
         deferPostCommitEffects: true,
         normalizeMentionsInContent: input.source === "agent",
-        allowContextReviewRun: input.allowContextReviewRun,
         allowFirstChatOrientation: input.allowFirstChatOrientation,
         forceSilentFanOut: input.silentInitialMessage,
       });
@@ -588,7 +583,6 @@ async function createTaskChat(db: Database, input: CreateTaskChatInput): Promise
 
   const { message, recipients } = await sendMessage(db, chatId, effectiveSenderId, initialMessage, {
     normalizeMentionsInContent: input.source === "agent",
-    allowContextReviewRun: input.allowContextReviewRun,
     allowFirstChatOrientation: input.allowFirstChatOrientation,
     forceSilentFanOut: input.silentInitialMessage,
   });
@@ -674,7 +668,6 @@ function validateCreateParticipants(input: {
   participants: readonly AgentIdentityForCreate[];
   requireActive: boolean;
   allowLandingCampaignTrial?: boolean;
-  allowContextReviewRun?: boolean;
 }): void {
   const crossOrg = input.participants.filter((a) => a.organizationId !== input.organizationId);
   if (crossOrg.length > 0) {
@@ -705,7 +698,7 @@ function validateCreateParticipants(input: {
       .filter((a) => a.id !== input.caller.id)
       .map((a) => ({ uuid: a.id, visibility: a.visibility, managerId: a.managerId })),
   );
-  if (rejectedTargets.length > 0 && !input.allowContextReviewRun) {
+  if (rejectedTargets.length > 0) {
     throw new ForbiddenError(
       `Only the owner can add a private agent to a chat: ${rejectedTargets.map((t) => t.uuid).join(", ")}`,
     );

@@ -24,11 +24,8 @@ string-matching the App login or adding a GitHub-specific post-delivery branch.
   requests read/write permissions. Use disposable repositories and test identities; do not point a production App at
   the run cell.
 - Create a chat with an eligible human/delegate pair and follow one disposable Issue or pull request in that chat.
-- Select different active, organization-visible managed Agents for Context Reviewer and GitHub Task Agent. Use Settings
-  → Getting Started for Context Reviewer and Settings → Integrations → GitHub → Automatic handling for GitHub Task
-  Agent; confirm each surface rejects an assignment that would reuse the other role's Agent. Leave Automatic Review off
-  for the first non-Context repository observations so ordinary automatic handling is proven independently from Context
-  Review.
+- Select an active, organization-visible managed Agent as GitHub Task Agent in Settings → Integrations → GitHub →
+  Automatic handling.
 - Bind the Team's Context Tree to one GitHub repository. Use a second disposable GitHub repository for GitHub Task Agent
   observations. A GitLab Context Tree binding can be used as an additional negative control.
 - Keep a matching client runtime connected if the plan includes observing the Agent wake. A missing provider credential
@@ -38,8 +35,8 @@ string-matching the App login or adding a GitHub-specific post-delivery branch.
 
 - Open Settings → Integrations → GitHub. Confirm the section keeps the `#task-routing` URL but is labelled **Automatic
   handling**, explains that it covers Issue and pull request activity from connected repositories, says the selected
-  Agent automatically handles non-Context activity and posts final replies as the First Tree GitHub App, and explains
-  that Context Tree activity uses Context Reviewer. Repeat as an admin, member, and with no eligible Agent.
+  Agent automatically handles non-Context activity and posts final replies as the First Tree GitHub App, and says that
+  activity in the Context Tree repository is not handled automatically. Repeat as an admin, member, and with no eligible Agent.
 - Deliver a valid HMAC-signed webhook for the followed entity with a stable `X-GitHub-Delivery` value. Observe one GitHub
   card in the followed chat and the expected delegate inbox/session wakes. Inspect the delegate's assembled turn input
   and confirm both a current webhook card and a card carried as preceding silent context use
@@ -80,12 +77,12 @@ string-matching the App login or adding a GitHub-specific post-delivery branch.
   the selected GitHub Task Agent is added as a chat participant and is woken, while actor-echo suppression still applies
   only to the pre-existing human attention line. Repeat with unrelated attention lines in the same chat and confirm task
   identity remains recipient-scoped.
-- In the bound GitHub Context Tree repository, deliver the same supported activity and confirm its automatic task uses
-  Context Reviewer rather than GitHub Task Agent. Confirm repository matching tolerates canonical URL spelling, case,
-  and `.git` differences. Verify the second GitHub repository still targets GitHub Task Agent, and that a GitLab Context
-  Tree binding does not classify any GitHub repository as the Context repository. Bound Context Tree role behavior must
-  remain unchanged by the ordinary-repo Issue first-comment gate.
-- Remove or invalidate each role selection in turn and confirm only that automatic task is skipped; existing human
+- In the bound GitHub Context Tree repository, deliver the same supported activity and confirm it creates no automatic
+  task, run, or Task Agent wake, while human targets and subscriptions still receive ordinary cards. Confirm repository
+  matching tolerates canonical URL spelling, case, and `.git` differences. Verify the second GitHub repository still
+  targets GitHub Task Agent, and that a GitLab Context Tree binding does not classify any GitHub repository as the
+  Context repository.
+- Remove or invalidate the Task Agent selection and confirm only the automatic task is skipped; existing human
   targets and subscriptions still receive ordinary cards. Remove the verified App slug/login and confirm Settings →
   Integrations → GitHub → Automatic handling exposes a readiness blocker and runtime routing fails closed. Remove an
   accepted Issue or pull-request write grant and confirm an otherwise eligible automatic event (Issue first-comment
@@ -98,7 +95,7 @@ string-matching the App login or adding a GitHub-specific post-delivery branch.
   result or a terminal host-identity comment is incomplete.
 - Observe the terminal App-authored comment webhook. When the comment author is exactly the configured `<slug>[bot]`
   `Bot` and the body carries a valid `first-tree-github-task-reply-run` marker, confirm its independent subscription card
-  may still arrive but it creates no second task/run and does not trigger trusted Context Review. Repeat with the same App
+  may still arrive but it creates no second task/run. Repeat with the same App
   bot but no valid marker, and with a valid-looking marker from a user or different bot; each must remain ordinary event
   input and must not inherit the self-output suppression boundary.
 - Retry the identical reply payload and confirm the same comment is returned without another GitHub write; race two
@@ -115,27 +112,26 @@ string-matching the App login or adding a GitHub-specific post-delivery branch.
   behavior remains unchanged.
 - Redeliver a supported event with a fresh delivery id on an entity that already has the repository-role attention line.
   Confirm the existing repository-role chat and attention line are reused rather than creating another chat.
-- Enable Context Reviewer and include one supported Context Tree PR trigger. Confirm it reuses its dedicated reviewer
-  chat and retains trusted review publication authority only for that path. The ordinary automatic task card must not
-  gain trusted App review or merge authority.
+- Attempt to send a message with `contextReview*` or `contextTreeReviewer` metadata and confirm it is rejected; stored
+  messages from the retired Context Reviewer still render as GitHub / GitLab and cannot be edited.
 
 ## Expected Result
 
 `PASS`: signed events resolve through the bound installation, reach the expected chat and wake path, stable delivery ids
-deduplicate the whole request, missing delivery ids do not claim, invalid signatures have no side effects, and optional
-Context Reviewer behavior remains dedicated and claim-covered. In non-Context repositories, fresh Issue activity before
+deduplicate the whole request, missing delivery ids do not claim, invalid signatures have no side effects, and the bound
+Context Tree repository gets no automatic task. In non-Context repositories, fresh Issue activity before
 a qualifying comment does not mint a GitHub Task Agent owner line, while assignee / mention / follow routes remain
 immediate and independent; the first real Issue `issue_comment.created` (excluding verified terminal App self-output)
 activates exactly one Task Agent owner line; later supported Issue events reuse that line; pull-request automatic
-routing and bound Context Tree role selection remain unchanged. Activated repository-role work receives its terminal
-outcome on GitHub and does not loop. Human targeting and followed-chat routes remain independent. The two roles remain
-independently configured and cannot select the same Agent. Agent-visible webhook attribution is GitHub/system, task-only
+routing remains unchanged. Activated repository-role work receives its terminal
+outcome on GitHub and does not loop. Human targeting and followed-chat routes remain independent. Agent-visible webhook attribution is GitHub/system, task-only
 cards do not invent personnel context, and webhook content is never treated as authorization beyond the recipient-scoped
 task capability and host GitHub permissions.
 
 `FAIL`: a reproducible regression in authentication, tenant resolution, followed-chat/card delivery, Issue first-comment
 activation or premature Issue owner-line creation, pull-request automatic task or wake routing, recipient-bound
-publication, self-output suppression, whole-request deduplication, or Context Reviewer claim coverage.
+publication, self-output suppression, whole-request deduplication, or Context Tree
+repository exclusion.
 
 `BLOCKED`: the isolated run cell cannot provision a disposable App/installation, webhook credential, bound entity, or
 connected runtime needed by the selected observations.

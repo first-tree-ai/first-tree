@@ -46,7 +46,7 @@ command-palette results.
 | `/settings/computers` | connected computers, connect-token dialog, disconnect/retire | [runtime/computer-disconnect.md](runtime/computer-disconnect.md) |
 | `/settings/setup` | permanent selected-team readiness summary for the current member; capability facts are shared across roles while actions link to their owning Settings surfaces | [onboarding.md](onboarding.md) plus the capability owners below |
 | `/settings/repositories` | provider-neutral Team code repository catalog | [agents/resources.md](agents/resources.md) |
-| `/settings/context` | persistent **Context Tree** Settings entry for binding, automatic review, and coding-agent access | [context-tree/binding.md](context-tree/binding.md) |
+| `/settings/context` | persistent **Context Tree** Settings entry for the Team's tree binding | [context-tree/binding.md](context-tree/binding.md) |
 | `/settings/resources` | prompt, skill, and MCP resource catalog | [agents/resources.md](agents/resources.md) |
 | `/settings/integrations/*` shared frame | persistent **GitHub & GitLab** Settings entry with separate provider tabs for webhook, identity, and event routing | [github/github-app.md](github/github-app.md) and [automation/](automation/NODE.md) |
 | `/settings/integrations/github` | GitHub App connection followed by Automatic handling, which sends Issue and pull-request activity to the configured repository-scoped Agent role | [github/github-app.md](github/github-app.md) and [automation/github-webhook-routing.md](automation/github-webhook-routing.md) |
@@ -110,7 +110,7 @@ Use this routing rule for future Web documentation:
 | Workspace conversation layout, composer, source badges, unread state, read cache | [chat/](chat/NODE.md) |
 | Agent detail/profile/settings, naming, visibility, runtime-provider binding | [agents/](agents/NODE.md) and [runtime/](runtime/NODE.md) |
 | Team repository catalog, effective resource membership, and clone-access boundary | [agents/resources.md](agents/resources.md) |
-| Context Tree binding, automatic-review configuration, and coding-agent access | [context-tree/binding.md](context-tree/binding.md) |
+| Context Tree binding | [context-tree/binding.md](context-tree/binding.md) |
 | Team roster, member visibility, roles, invitations | [team/](team/NODE.md) |
 | Computers page, daemon status, disconnect/reconnect, runtime capabilities | [runtime/](runtime/NODE.md) |
 | Context tab snapshot/freshness/usage | [context-tree/](context-tree/NODE.md) |

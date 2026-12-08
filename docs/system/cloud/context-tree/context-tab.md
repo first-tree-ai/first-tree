@@ -56,7 +56,7 @@ Influence lives in `messages`, not a dedicated table. Messages are immutable and
 
 Exposure and influence are never divided into one ratio. A decision is a message and a read is a file open, and the read count also includes navigation opens that the authoring contract explicitly excludes from influence. The two numbers sit beside each other; presenting a percentage would read as a conversion rate while measuring different denominators.
 
-Coverage is managed chats only, and only notes Cloud could read back, and the surface must say so. A BYO session prints its note in the user's own terminal, so those decisions never reach Cloud at all. Left unstated, the number reads as the Tree's total value, and it will understate it further as BYO adoption grows.
+Coverage is managed chats only, and only notes Cloud could read back, and the surface must say so. A coding agent using `@first-tree-ai/context-tree` outside First Tree prints its note in the user's own terminal, so those decisions never reach Cloud at all. Left unstated, the number reads as the Tree's total value.
 
 Closing the historical gap is a bounded one-off repair, not a standing process. Notes written between the note replacing the structured receipt and write-time derivation landing can be converted by a dry-run-first backfill that requires an explicit time window and organization scope, refuses a global run without acknowledgement, and never overwrites a row that already carries a receipt. It exists because the evidence was already in those message bodies; it is not a licence to rewrite message history outside that window.
 
@@ -73,19 +73,12 @@ Closing the historical gap is a bounded one-off repair, not a standing process. 
   gate.**
   No binding and bound-tree snapshot failures that an admin can investigate are
   organization-scoped setup debt. Their action opens the Binding section of
-  Settings → Context Tree, where an admin can inspect the saved pointer, bind a
-  tree manually, or create or reuse the private setup task chat keyed to the
-  initiating human and selected agent. It is not one organization-wide private
-  chat. An older organization-keyed chat may be adopted only when its complete
-  participants are exactly that human and agent. The Context tab does not
-  inspect GitHub App installation state, enumerate an App repo catalog,
-  register source resources, or require a source choice before routing to
-  Settings. Inside the setup chat, a non-empty source manifest is authoritative
-  and every declared clone must be readable; a missing declared clone is a
-  blocking half-provisioned workspace, not permission to substitute another
-  source. Only an empty or absent manifest falls back to asking for a local Git
-  project path or GitHub repository URL. Members see an admin-owned explanation.
-  The tab never edits tree nodes itself.
+  Settings → Context Tree, where an admin can inspect the saved pointer or bind
+  a tree manually; creating a new tree is an agent task through the
+  `context-tree-init` Skill. The Context tab does not inspect GitHub App
+  installation state, enumerate an App repo catalog, register source
+  resources, or require a source choice before routing to Settings. Members see
+  an admin-owned explanation. The tab never edits tree nodes itself.
 - **GitLab authentication and operator-owned network failures are not Team
   setup debt.** Cloud intentionally holds no GitLab repository credential, and
   Team users cannot repair deployment origin authorization, DNS,
@@ -94,11 +87,11 @@ Closing the historical gap is a bounded one-off repair, not a standing process. 
   neutral Web-preview-unavailable result without raw deployment diagnostics or
   a recovery action. Settings does not repeat that consumption-state notice:
   Settings → Context Tree reports a structurally valid binding as connected and
-  keeps binding management and Automatic review controls available. `Connected`
+  keeps binding management controls available. `Connected`
   describes the saved binding, not Cloud snapshot health. Keeping the notice on the
   surface where preview is consumed avoids presenting an operator-owned
-  limitation as Team setup debt, while agent-local repository access and
-  otherwise authorized Context Reviewer automation remain independent.
+  limitation as Team setup debt, while agent-local repository access remains
+  independent.
   Repository or branch availability, forbidden redirects, invalid bindings,
   and ordinary sync failures remain recoverable setup states.
 - **No bound-tree recovery banner from kickoff history.** Once a Context Tree
@@ -206,9 +199,8 @@ a not-found repo probe. An all-repositories installation, ambiguous forbidden
 response, or transient error does not qualify. That diagnosis can support a
 later agent explanation or a capability-specific Settings recovery, but the
 Context tab neither fetches installation management state nor sends the user to
-GitHub. It opens Settings → Context Tree, where an admin may start the same
-setup chat so the agent can inspect the full tree and source situation before
-proposing recovery.
+GitHub. It opens Settings → Context Tree, where an admin may inspect or repair
+the binding.
 
 ---
 
@@ -249,15 +241,8 @@ The boundary exists because Context Tree's trust comes from Git-native review, o
 
 Context Tree authoring remains Git-native: repo changes, pull requests or merge
 requests where the forge supports them, Tree ownership and review routing,
-provider-specific review controls, and `first-tree` tooling. A bound GitHub
-Context Tree with an enabled, valid, routable Context Reviewer and usable App
-coverage uses the App-backed current approval contract. A disabled or
-unconfigured Reviewer leaves the ordinary GitHub forge path in place; a
-configured-but-degraded Reviewer fails closed until recovery instead of using a
-local-user fallback. A bound GitLab Context Tree with an enabled, valid Reviewer
-and a matching current connection uses inbound MR events to start the review
-task, while the Reviewer records and applies the outcome through its
-local `git` and `glab` identity without an App approval or ruleset.
+provider-specific review controls, and `@first-tree-ai/context-tree` tooling.
+Cloud creates no automatic review task for the bound tree repository.
 Repositories may add their own CODEOWNERS policy, but the tab does not make
 that an intrinsic Context Tree requirement. This tab exists to make the tree's
 operational value visible in Hub, not to replace the tree's governance model.

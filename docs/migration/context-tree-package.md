@@ -41,9 +41,23 @@ Your own coding agent outside First Tree (Claude Code, Codex, OpenCode, or
 any other) no longer needs a First Tree integration: install
 `@first-tree-ai/context-tree` and use its Skills and CLI there directly.
 
-On the server, the Team's tree binding stays. A tree created from First Tree
-now starts in the `context-tree` format, with a `validate-tree.yml` workflow
-that runs `npx -y @first-tree-ai/context-tree verify --tree-path .`.
+On the server, the Team's tree binding and the Context page remain. A Team
+admin can still have First Tree create the Team's tree repository through
+`POST /orgs/:orgId/context-tree/initialize` (there is no Settings button for
+it). It now writes a root `NODE.md` in the `context-tree` format and a
+`validate-tree.yml` workflow that runs
+`npx -y @first-tree-ai/context-tree verify --tree-path .`. Otherwise, ask a
+connected Agent to run the `context-tree-init` Skill, or bind an existing
+repository in Settings. These Team features were retired:
+
+- The Context Tree setup chat. Ask a connected Agent to use the
+  `context-tree-*` Skills instead.
+- The Context Reviewer (automatic review of pull requests and merge requests
+  in the tree repository). The tree repository gets no automatic task; the
+  GitHub Task Agent still handles other connected repositories.
+- The "use your own coding agent" (BYO) Context enablement in onboarding and
+  Settings, and its server endpoints. Use `@first-tree-ai/context-tree`
+  directly in your own coding agent, as described above.
 
 ## Converting an existing tree
 

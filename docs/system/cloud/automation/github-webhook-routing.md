@@ -33,24 +33,15 @@ present at creation time. The generated briefing carries the agent decision
 guide, including upstream-dependency follows, the `409` / `--rebind`
 conflict flow, and the error contract.
 
-Context Reviewer dispatch does not change the follow-after-create default. A
-Writer-created Context Tree PR is followed from its originating task Chat like
-another created GitHub entity; that attention line is independent of the App
-webhook's dedicated Reviewer Chat and grants no App publication authority.
-Ordinary follow, mention, assignee, and review-request routing keep their normal
-card and wake behavior.
-
 Except for verified terminal task-reply self-output, normalized GitHub activity
 with a supported reply surface becomes a team-level provider task according to
-repository and entity scope. The bound Context Tree GitHub repository continues
-to target its independently selected **Context Reviewer Agent** for Issue and
-pull-request semantic events. Every other repository targets its independently
+repository and entity scope. The bound Context Tree GitHub repository gets no
+automatic provider task. Every other connected repository targets the Team's
 selected **GitHub Task Agent** for pull-request events and for eligible Issue
 events. A new Issue Task-Agent line is eligible only on a real
 `issue_comment.created`; once that exact role line exists, later supported Issue
 events continue to target it. `issues.opened` and other pre-comment Issue
-activity do not create the role line. The two
-roles may not name the same Agent or substitute for one another. Task creation
+activity do not create the role line. Task creation
 does not inspect free-form text for an App login and does not depend on an App
 mention, assignment, or author association. Human mentions, assignments, and
 review requests remain separate personnel targets and continue through their
@@ -60,9 +51,7 @@ The provider-task capability is independent from the event card's personnel
 context. An automatically assigned event retains its actual event verb; it does
 not claim that the GitHub actor mentioned or assigned the selected Agent. Shared
 SCM may carry the opaque task capability, but only GitHub interprets its reply
-authority. Automatic Review gates only the dedicated trusted Context Review
-path, not the ordinary automatic provider task in the bound repository. The
-ordinary task carries the selected Agent's identity through delivery so only
+authority. The task carries the selected Agent's identity through delivery so only
 that recipient completes it. It also carries a Server-authored reply run bound
 to the recipient, Chat, repository, and originating entity. Only the exact
 recipient's active runtime may use that run to publish one terminal response
@@ -225,24 +214,12 @@ tasks retain their separate compatibility fallback.
   human as its carrier does not make the current delegate's target an existing
   line. Card routing, wake eligibility, actor attribution, and mapping title or
   Chat topic projection therefore remain independent.
-- **Context Review adds a dedicated App-verdict line without overriding
-  generic routing (S12).** Supported events for the bound Context Tree PR create
-  or reuse its Server-reserved Reviewer Chat and may also proceed through the
-  ordinary follow, mention, assignee, and review-request audience rules. Those
-  generic lines keep their normal card and wake behavior. Only a trusted run in
-  the dedicated Reviewer Chat can publish an App review verdict. An ordinary
-  automatic provider task has only its separate recipient-bound terminal-reply
-  capability; another Chat may coordinate or act with its own local GitHub
-  identity but cannot acquire App reply or review authority from routing alone.
-  Occasional duplicate agent work is an accepted tradeoff of preserving one
-  generic routing contract.
 - **Each eligible event targets one repository-scoped role through generic
   routing (S13).** Except for verified terminal task-reply self-output, supported
-  Issue and pull-request activity targets the bound Context Tree repository's
-  Context Reviewer Agent or another repository's GitHub Task Agent, never a
-  guessed human, personal delegate, or the other role's Agent. The Context Tree
-  repository retains its Issue and pull-request event coverage. Other
-  repositories target every supported pull-request event; a new Issue role line
+  Issue and pull-request activity outside the bound Context Tree repository
+  targets the GitHub Task Agent, never a guessed human or personal delegate. The
+  bound Context Tree repository creates no automatic task. Other repositories
+  target every supported pull-request event; a new Issue role line
   starts only from a real `issue_comment.created`, while later supported events
   continue through an exact existing role line. Discussion, commit,
   observation-only, and deliberately filtered provider events do not mint this
@@ -250,8 +227,7 @@ tasks retain their separate compatibility fallback.
   present and otherwise creates that role Agent's line through the same delivery
   plan. Reusing a Chat must also establish the selected Agent as a participant
   and wake target; an existing line under the same carrier human but a different
-  delegate is not sufficient. Automatic Review gates only the trusted Context
-  Review path, so it does not gate the ordinary automatic task. With no verified
+  delegate is not sufficient. With no verified
   App login or valid applicable selection, no provider-task role line is
   produced, while independent human targets and subscriptions continue normally.
   The card keeps a recipient-bound task marker and reply run through delivery so
@@ -263,7 +239,7 @@ tasks retain their separate compatibility fallback.
   again. Its return webhook is self-output only when the comment author is the
   configured `<slug>[bot]` GitHub `Bot` identity and the body carries a valid
   reply-run marker: normal subscription delivery may continue, but it must not
-  mint another ordinary task or trusted Context Review run.
+  mint another task.
 
 ## Rationale
 
@@ -330,13 +306,12 @@ tasks retain their separate compatibility fallback.
   as an exact sibling line in one uniquely safe entity chat, or establish the
   pair's strict attention home. This avoids both losing the current delegate
   and silently turning a carrier field into personnel authority.
-- **App authority has two non-interchangeable caps.** Generic routing answers
-  which Chats should see and wake for GitHub activity. A recipient-bound
-  ordinary task run may publish only its terminal response to the originating
-  entity, while the dedicated Context Reviewer run may publish a commit-bound
-  App review verdict. Keeping those capabilities separate avoids turning task
-  routing into a general App proxy or duplicating credentials, while still
-  making the public task result use the team-level identity.
+- **App authority is capped to one terminal reply.** Generic routing answers
+  which Chats should see and wake for GitHub activity. A recipient-bound task
+  run may publish only its terminal response to the originating entity. This
+  avoids turning task routing into a general App proxy or duplicating
+  credentials, while still making the public task result use the team-level
+  identity.
 - **The configured role is the event-routing opt-in.** Free-form App mentions
   are fragile, unavailable through some native GitHub pickers, and make an
   organization-level automation choice depend on repeated string content.
@@ -351,13 +326,6 @@ tasks retain their separate compatibility fallback.
   remains bounded by its ordinary host permissions. The normalizer's
   semantic/noise boundary and the supported reply surfaces remain the limits;
   raw webhook receipt alone is not executable work.
-- **Repository scope keeps public work and governance accountable.** The bound
-  Context Tree repository addresses its Reviewer for both ordinary automatic
-  tasks and trusted automatic review, while other repositories address a
-  separate GitHub Task Agent. This preserves one attention model without
-  letting general repository work silently inherit the governance executor.
-  The trusted-run boundary still determines which Context Reviewer invocation
-  may publish through the App.
 - **Agent declaration authority comes from the chat.** An active agent speaker
   explicitly following from its current chat is the action author and wake
   target; requiring a unique delegate relationship would incorrectly make a
@@ -392,19 +360,10 @@ tasks retain their separate compatibility fallback.
 
 ## Constraints
 
-- Context Review does not guarantee one agent execution line. It guarantees
-  only that App review-verdict publication requires a Server-authored run in
-  the dedicated Reviewer Chat. Humans and Agents may still act through ordinary
-  routed Chats or independent GitHub credentials; the Reviewer therefore reads
-  the latest live pull request state instead of treating webhook payloads as
-  snapshots.
-- The Context Reviewer Agent and GitHub Task Agent selections are
-  organization-scoped, independently configured, and must name different
-  current active non-human Agents. The former applies only to the bound Context
-  Tree GitHub repository; the latter applies only to other GitHub repositories.
-  Automatic Review enablement and App review-verdict authority remain exclusive
-  to the trusted Context Reviewer path; ordinary task reply authority cannot
-  approve, request changes, or merge.
+- The GitHub Task Agent selection is organization-scoped and must name a
+  current active non-human Agent. It applies to every connected GitHub
+  repository except the bound Context Tree repository. Task reply authority
+  cannot approve, request changes, or merge.
 - A new executable automatic provider task requires a supported terminal-reply
   surface plus live installation coverage and write permission for its exact
   repository. Publication is single-claim and payload-bound. Provider timeout

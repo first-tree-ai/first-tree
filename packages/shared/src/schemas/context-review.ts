@@ -1,9 +1,13 @@
+/**
+ * Metadata of historical Context Reviewer run messages. The Context Reviewer
+ * is retired, but stored run messages still render as GitHub / GitLab
+ * dispatcher messages through `trusted-system-message.ts`, so their metadata
+ * shape stays defined here.
+ */
 import { z } from "zod";
 import { normalizeGitLabWebOrigin } from "../canonical-git-repo-url.js";
-import { CONTEXT_REVIEW_BODY_MAX_BYTES, CONTEXT_REVIEW_RUN_MARKER_PREFIX } from "./context-review-constants.js";
 
 export const CONTEXT_REVIEW_EVENTS = ["APPROVE", "REQUEST_CHANGES", "COMMENT"] as const;
-export { CONTEXT_REVIEW_BODY_MAX_BYTES, CONTEXT_REVIEW_RUN_MARKER_PREFIX } from "./context-review-constants.js";
 
 export const contextReviewEventSchema = z.enum(CONTEXT_REVIEW_EVENTS);
 export type ContextReviewEvent = z.infer<typeof contextReviewEventSchema>;
@@ -121,46 +125,3 @@ export const contextReviewerRunMessageMetadataSchema = z.discriminatedUnion("sou
   gitlabContextReviewerRunMessageMetadataSchema,
 ]);
 export type ContextReviewerRunMessageMetadata = z.infer<typeof contextReviewerRunMessageMetadataSchema>;
-
-export const contextReviewSubmitRequestSchema = z
-  .object({
-    event: contextReviewEventSchema,
-    body: z
-      .string()
-      .refine((value) => value.trim().length > 0, "body must not be empty")
-      .refine(
-        (value) => !value.includes(CONTEXT_REVIEW_RUN_MARKER_PREFIX),
-        "body must not contain the reserved Context Review run marker",
-      )
-      .refine((value) => new TextEncoder().encode(value).byteLength <= CONTEXT_REVIEW_BODY_MAX_BYTES, {
-        message: `body must not exceed ${CONTEXT_REVIEW_BODY_MAX_BYTES} bytes`,
-      }),
-  })
-  .strict();
-export type ContextReviewSubmitRequest = z.infer<typeof contextReviewSubmitRequestSchema>;
-
-export const contextReviewSubmitResponseSchema = z.object({
-  action: contextReviewEventSchema,
-  reviewedHead: z.string().regex(/^[0-9a-f]{40}$/i),
-  reviewId: z.number().int().positive(),
-  reviewUrl: z.string().url(),
-  appActor: z.string().min(1),
-});
-export type ContextReviewSubmitResponse = z.infer<typeof contextReviewSubmitResponseSchema>;
-
-export const CONTEXT_REVIEW_ERROR_CODES = [
-  "CONTEXT_REVIEW_INVALID_REQUEST",
-  "CONTEXT_REVIEW_RUNTIME_SESSION_REQUIRED",
-  "CONTEXT_REVIEW_RUN_NOT_FOUND",
-  "CONTEXT_REVIEW_RUN_FORBIDDEN",
-  "CONTEXT_REVIEW_RUN_ALREADY_SUBMITTED",
-  "CONTEXT_REVIEW_RUN_PAYLOAD_MISMATCH",
-  "CONTEXT_REVIEW_PR_NOT_REVIEWABLE",
-  "CONTEXT_REVIEW_APP_NOT_INSTALLED",
-  "CONTEXT_REVIEW_APP_PERMISSION_REQUIRED",
-  "CONTEXT_REVIEW_REPO_NOT_ACCESSIBLE",
-  "CONTEXT_REVIEW_GITHUB_REJECTED",
-  "CONTEXT_REVIEW_GITHUB_UNKNOWN",
-] as const;
-export const contextReviewErrorCodeSchema = z.enum(CONTEXT_REVIEW_ERROR_CODES);
-export type ContextReviewErrorCode = z.infer<typeof contextReviewErrorCodeSchema>;

@@ -56,12 +56,6 @@ export type UseComputerConnectionOptions = {
    */
   allowBootstrapMint?: boolean;
   /**
-   * Prepare a portable login fallback even when another Client is already
-   * connected. BYO onboarding cannot assume the coding-agent conversation is
-   * running on the same computer represented by the Web's global signal.
-   */
-  prepareBootstrapWhenConnected?: boolean;
-  /**
    * Do not silently choose between multiple connected computers. The one-
    * computer path remains automatic; callers render a picker when this leaves
    * `selectedClientId` null.
@@ -196,7 +190,7 @@ export function useComputerConnection(
   useEffect(() => {
     if (!enabled) return;
     if (options.allowBootstrapMint === false) return;
-    if (connectedClients.length > 0 && !options.prepareBootstrapWhenConnected) return;
+    if (connectedClients.length > 0) return;
     if (connectToken && connectTokenExpiresAt && connectTokenExpiresAt > Date.now()) {
       const refreshAt = Math.max(connectTokenExpiresAt - Date.now(), 0);
       const handle = window.setTimeout(() => {
@@ -242,15 +236,7 @@ export function useComputerConnection(
     return () => {
       cancelled = true;
     };
-  }, [
-    enabled,
-    connectedClients.length,
-    connectToken,
-    connectTokenExpiresAt,
-    options.allowBootstrapMint,
-    options.prepareBootstrapWhenConnected,
-    retryNonce,
-  ]);
+  }, [enabled, connectedClients.length, connectToken, connectTokenExpiresAt, options.allowBootstrapMint, retryNonce]);
 
   // Manual retry from the error UI: clear the error + token so the mint effect
   // re-runs from scratch.

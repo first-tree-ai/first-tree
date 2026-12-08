@@ -47,69 +47,7 @@ describe("agent context tree info route", () => {
       branch: "main",
       providerMatchesRepository: false,
       gitlabConnection: null,
-      contextReviewer: {
-        enabled: false,
-        agentUuid: null,
-        managerHumanAgentId: null,
-        managerActiveAdmin: false,
-      },
     });
-  });
-
-  it("masks a historical private Reviewer UUID from other Team runtimes", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const clientId = await seedClient(app, admin.userId, admin.organizationId);
-    const runtimeAgent = await createAgent(app.db, {
-      name: `agent-ct-runtime-${crypto.randomUUID().slice(0, 8)}`,
-      type: "agent",
-      displayName: "Agent Context Tree Runtime",
-      managerId: admin.memberId,
-      organizationId: admin.organizationId,
-      clientId,
-    });
-    const privateReviewer = await createAgent(app.db, {
-      name: `private-reviewer-${crypto.randomUUID().slice(0, 8)}`,
-      type: "agent",
-      displayName: "Historical Private Reviewer",
-      managerId: admin.memberId,
-      organizationId: admin.organizationId,
-      clientId,
-      visibility: "private",
-    });
-    await app.db.insert(organizationSettings).values({
-      organizationId: admin.organizationId,
-      namespace: "context_tree_features",
-      value: { contextReviewer: { enabled: true, agentUuid: privateReviewer.uuid } },
-      version: 1,
-      updatedBy: admin.userId,
-    });
-    const runtimeSessionToken = await bindAgentRuntimeSession(app.db, runtimeAgent.uuid, clientId);
-
-    await expect(
-      orgSettingsService.getOrgSetting(app.db, admin.organizationId, "context_tree_features"),
-    ).resolves.toEqual({
-      contextReviewer: {
-        enabled: true,
-        agentUuid: null,
-        reviewerAgent: null,
-      },
-    });
-
-    const response = await app.inject({
-      method: "GET",
-      url: "/api/v1/agent/context-tree/info",
-      headers: {
-        authorization: `Bearer ${admin.accessToken}`,
-        "x-agent-id": runtimeAgent.uuid,
-        [AGENT_RUNTIME_SESSION_HEADER]: runtimeSessionToken,
-      },
-    });
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      contextReviewer: { enabled: true, agentUuid: null },
-    });
-    expect(response.body).not.toContain(privateReviewer.uuid);
   });
 
   it("uses the authenticated agent org, not the caller primary org", async () => {
@@ -182,13 +120,6 @@ describe("agent context tree info route", () => {
       { repo: "https://github.com/example/side-context", branch: "side" },
       { updatedBy: admin.userId },
     );
-    await orgSettingsService.putOrgSetting(
-      app.db,
-      sideOrgId,
-      "context_tree_features",
-      { contextReviewer: { enabled: true, agentUuid: sideAgent.uuid } },
-      { updatedBy: admin.userId, memberId: sideMemberId },
-    );
 
     const agentMe = await app.inject({
       method: "GET",
@@ -237,12 +168,6 @@ describe("agent context tree info route", () => {
       branch: "updated-side",
       providerMatchesRepository: true,
       gitlabConnection: null,
-      contextReviewer: {
-        enabled: true,
-        agentUuid: sideAgent.uuid,
-        managerHumanAgentId: expect.any(String),
-        managerActiveAdmin: true,
-      },
     });
 
     await app.db
@@ -268,60 +193,14 @@ describe("agent context tree info route", () => {
       branch: null,
       providerMatchesRepository: false,
       gitlabConnection: null,
-      contextReviewer: {
-        enabled: true,
-        agentUuid: sideAgent.uuid,
-        managerHumanAgentId: expect.any(String),
-        managerActiveAdmin: true,
-      },
     });
 
-    await app.db.update(members).set({ role: "member" }).where(eq(members.id, sideMemberId));
-    const demotedManager = await app.inject({
-      method: "GET",
-      url: "/api/v1/agent/context-tree/info",
-      headers: {
-        authorization: `Bearer ${admin.accessToken}`,
-        "x-agent-id": sideAgent.uuid,
-        [AGENT_RUNTIME_SESSION_HEADER]: runtimeSessionToken,
-      },
-    });
-    expect(demotedManager.statusCode).toBe(200);
-    expect(demotedManager.json()).toMatchObject({
-      contextReviewer: {
-        enabled: true,
-        agentUuid: sideAgent.uuid,
-        managerHumanAgentId: expect.any(String),
-        managerActiveAdmin: false,
-      },
-    });
-
+    // The retired user-scoped `/api/v1/context-tree/info` route is gone.
     const legacyUserScoped = await app.inject({
       method: "GET",
       url: "/api/v1/context-tree/info",
       headers: { authorization: `Bearer ${admin.accessToken}` },
     });
-    expect(legacyUserScoped.statusCode).toBe(200);
-    expect(legacyUserScoped.json()).toEqual({
-      repo: "https://github.com/example/default-context",
-      branch: "main",
-    });
-
-    await app.db
-      .update(organizationSettings)
-      .set({ value: { repo: "http://legacy.example/default-context.git", branch: "bad..branch" } })
-      .where(
-        and(
-          eq(organizationSettings.organizationId, admin.organizationId),
-          eq(organizationSettings.namespace, "context_tree"),
-        ),
-      );
-    const invalidLegacyUserScoped = await app.inject({
-      method: "GET",
-      url: "/api/v1/context-tree/info",
-      headers: { authorization: `Bearer ${admin.accessToken}` },
-    });
-    expect(invalidLegacyUserScoped.statusCode).toBe(200);
-    expect(invalidLegacyUserScoped.json()).toEqual({ repo: null, branch: null });
+    expect(legacyUserScoped.statusCode).toBe(404);
   });
 });

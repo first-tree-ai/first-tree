@@ -1,6 +1,4 @@
 import type {
-  OrgContextTreeFeaturesInput,
-  OrgContextTreeFeaturesOutput,
   OrgContextTreeInput,
   OrgContextTreeOutput,
   OrgGithubFeaturesOutput,
@@ -29,19 +27,8 @@ export function deleteContextTreeSetting(orgId: string): Promise<void> {
   return api.delete<void>(path(orgId, "context_tree"));
 }
 
-export function getContextTreeFeaturesSetting(orgId: string): Promise<OrgContextTreeFeaturesOutput> {
-  return api.get<OrgContextTreeFeaturesOutput>(path(orgId, "context_tree_features"));
-}
-
 export function getGithubFeaturesSetting(orgId: string): Promise<OrgGithubFeaturesOutput> {
   return api.get<OrgGithubFeaturesOutput>(path(orgId, "github_features"));
-}
-
-export function putContextTreeFeaturesSetting(
-  orgId: string,
-  body: OrgContextTreeFeaturesInput,
-): Promise<OrgContextTreeFeaturesOutput> {
-  return api.put<OrgContextTreeFeaturesOutput>(path(orgId, "context_tree_features"), body);
 }
 
 // `getGithubIntegrationSetting` / `putGithubIntegrationSetting` /
