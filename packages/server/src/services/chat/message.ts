@@ -99,6 +99,9 @@ function stripUntrustedMetadataKeys(
   const shouldStripFirstChatOrientationContinuation = FIRST_CHAT_ORIENTATION_CONTINUATION_METADATA_KEY in meta;
   const shouldStripFirstChatOrientation =
     !options.allowFirstChatOrientation && FIRST_CHAT_ORIENTATION_METADATA_KEY in meta;
+  // `metadata.feishu` only exists on historical rows written by the removed
+  // Feishu channel; no caller may author it on a new message.
+  const shouldStripFeishuDeliveryHistory = FEISHU_DELIVERY_HISTORY_METADATA_KEY in meta;
   if (
     !shouldStripSystemSender &&
     !shouldStripAddressedAgentIds &&
@@ -106,7 +109,8 @@ function stripUntrustedMetadataKeys(
     !shouldStripCliBodyOrigin &&
     !shouldStripEditedAt &&
     !shouldStripFirstChatOrientationContinuation &&
-    !shouldStripFirstChatOrientation
+    !shouldStripFirstChatOrientation &&
+    !shouldStripFeishuDeliveryHistory
   ) {
     return meta;
   }
@@ -118,10 +122,30 @@ function stripUntrustedMetadataKeys(
         key !== CLI_BODY_ORIGIN_METADATA_KEY &&
         key !== "editedAt" &&
         key !== FIRST_CHAT_ORIENTATION_CONTINUATION_METADATA_KEY &&
+        key !== FEISHU_DELIVERY_HISTORY_METADATA_KEY &&
         (options.allowFirstChatOrientation || key !== FIRST_CHAT_ORIENTATION_METADATA_KEY) &&
         (options.allowSystemSender || key !== "systemSender"),
     ),
   );
+}
+
+/**
+ * Metadata key under which the removed Feishu channel stored the delivery
+ * record of a bridged message (`direction: "inbound" | "outbound"`).
+ */
+const FEISHU_DELIVERY_HISTORY_METADATA_KEY = "feishu";
+
+/**
+ * Whether a stored message is Feishu delivery history. Such rows mirror what
+ * was actually delivered to or received from Feishu, so they stay immutable
+ * even though the channel is gone. Reads stored metadata only — no binding
+ * table and no provider connection.
+ */
+function isFeishuDeliveryHistory(metadata: Record<string, unknown> | null | undefined): boolean {
+  const record: unknown = metadata?.[FEISHU_DELIVERY_HISTORY_METADATA_KEY];
+  if (typeof record !== "object" || record === null || Array.isArray(record)) return false;
+  const direction: unknown = Reflect.get(record, "direction");
+  return direction === "inbound" || direction === "outbound";
 }
 
 /**
@@ -1589,6 +1613,9 @@ export async function editMessage(
     if (!msg) throw new NotFoundError(`Message "${messageId}" not found`);
     if (msg.chatId !== chatId) throw new NotFoundError(`Message "${messageId}" not found in this chat`);
     if (msg.senderId !== senderId) throw new ForbiddenError("Only the sender can edit a message");
+    if (isFeishuDeliveryHistory(msg.metadata)) {
+      throw new ForbiddenError("Feishu message history cannot be edited");
+    }
     const protectedContextReviewKey = Object.keys(msg.metadata).find(
       (key) => key === "contextTreeReviewer" || key.startsWith("contextReview"),
     );

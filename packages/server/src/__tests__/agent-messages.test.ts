@@ -1,5 +1,8 @@
+import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { describe, expect, it } from "vitest";
+import { messages } from "../db/schema/messages.js";
+import { uuidv7 } from "../uuid.js";
 import { createTestAgent, useTestApp } from "./helpers.js";
 
 describe("Agent Messages API", () => {
@@ -85,6 +88,62 @@ describe("Agent Messages API", () => {
     expect(editRes.statusCode).toBe(200);
     expect(editRes.json().content).toBe("Edited");
     expect(editRes.json().createdAt).toEqual(expect.any(String));
+  });
+
+  it("keeps historical Feishu outbound delivery rows immutable for the sending Agent", async () => {
+    // A row written by the removed Feishu channel mirrors what was delivered
+    // to Feishu. The guard reads only stored metadata, so no binding row or
+    // provider connection is seeded here.
+    const app = getApp();
+    const { a1, a2, chatId } = await setupChat(app);
+    const historicalId = uuidv7();
+    const delivered = "Delivered to Feishu";
+    await app.db.insert(messages).values({
+      id: historicalId,
+      chatId,
+      senderId: a1.agent.uuid,
+      format: "text",
+      content: delivered,
+      metadata: {
+        feishu: {
+          version: 1,
+          direction: "outbound",
+          botBindingId: "historical-binding",
+          intent: {
+            operation: "send",
+            chatId: "oc_historical",
+            chatType: "group",
+            targetMessageId: null,
+            replyInThread: false,
+            idempotencyKey: historicalId,
+            payloadSha256: "0".repeat(64),
+          },
+        },
+      },
+      source: "cli",
+    });
+
+    const blocked = await a1.request("PATCH", `/api/v1/agent/chats/${chatId}/messages/${historicalId}`, {
+      content: "edited after provider delivery",
+    });
+    expect(blocked.statusCode).toBe(403);
+    expect(blocked.json().error).toBe("Feishu message history cannot be edited");
+    const [stored] = await app.db.select().from(messages).where(eq(messages.id, historicalId));
+    expect(stored?.content).toBe(delivered);
+
+    const ordinary = await a1.request("POST", `/api/v1/agent/chats/${chatId}/messages`, {
+      format: "text",
+      content: "Ordinary message",
+      metadata: { mentions: [a2.agent.uuid], feishu: { version: 1, direction: "outbound" } },
+    });
+    expect(ordinary.statusCode).toBe(201);
+    // Callers cannot author delivery history on a new message.
+    expect(ordinary.json().metadata.feishu).toBeUndefined();
+    const edited = await a1.request("PATCH", `/api/v1/agent/chats/${chatId}/messages/${ordinary.json().id}`, {
+      content: "Ordinary message, edited",
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(edited.json().content).toBe("Ordinary message, edited");
   });
 
   it("strips caller-supplied edit timestamps and lets only editMessage create them", async () => {
