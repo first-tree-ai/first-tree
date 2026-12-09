@@ -328,9 +328,7 @@ describe("SettingsGithubPage — automatic handling", () => {
     expect(taskRouting.textContent).toContain(
       "automatically handles Issue and pull request activity outside the Context Tree repository and posts final replies as the First Tree GitHub App",
     );
-    expect(taskRouting.textContent).toContain(
-      "Context Tree activity uses Context Reviewer. These roles must use different Agents.",
-    );
+    expect(taskRouting.textContent).toContain("Activity in the Context Tree repository is not handled automatically.");
     expect(taskRouting.textContent).toContain("Only public Agents with a managed runtime appear here.");
 
     const controls = await waitForSelector<HTMLElement>(taskRouting, '[data-github-task-agent-controls="admin"]');

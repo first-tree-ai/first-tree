@@ -1,15 +1,12 @@
 import type { LandingCampaignActionContext } from "@first-tree/shared";
-import type { QueryClient } from "@tanstack/react-query";
 import type { ManagedAgent } from "../../api/agents.js";
-import { postOnboardingStartChat, postTreeSetupStartChat, reportOnboardingEvent } from "../../api/onboarding-events.js";
+import { postOnboardingStartChat, reportOnboardingEvent } from "../../api/onboarding-events.js";
 import type { TreeBindingPlan } from "./onboarding-flow.js";
 import { ensureSourceReposRegistered } from "./provision-tree.js";
 
 /**
- * Shared Context Tree setup-chat plumbing. Extracted from the onboarding
- * start-chat step so the build entry on the Context tab can reuse the
- * exact same "register repos → provision the binding → start the tree setup
- * chat" sequence — there is one build path, not a wizard-page copy of it.
+ * Shared onboarding start-chat plumbing: register the selected source repos,
+ * then create-or-reuse the first chat through the server kickoff endpoint.
  */
 
 export type StartChatAgent = ManagedAgent;
@@ -70,27 +67,5 @@ export async function startOnboardingChat(args: {
     startChatType: args.startChatType ?? (args.joinPath === "invite" ? "team-onboarding" : "onboarding"),
     ...(args.joinPath ? { joinPath: args.joinPath } : {}),
   });
-  return chatId;
-}
-
-export async function startTreeSetupChat(args: {
-  agent: StartChatAgent;
-  organizationId: string;
-  queryClient: QueryClient;
-}): Promise<string> {
-  args.queryClient.removeQueries({ queryKey: ["org-setting", args.organizationId, "context_tree"] });
-  args.queryClient.removeQueries({ queryKey: ["onboarding", "context-tree", args.organizationId] });
-  args.queryClient.removeQueries({ queryKey: ["me", "onboarding", "tree-setup-status", args.organizationId] });
-  const { chatId } = await postTreeSetupStartChat({
-    organizationId: args.organizationId,
-    agentUuid: args.agent.uuid,
-  });
-  void reportOnboardingEvent("kickoff_chat_started", {
-    agentUuid: args.agent.uuid,
-    chatId,
-    treeBindingPlan: "agentSeed",
-    startChatType: "tree-setup",
-  });
-  args.queryClient.removeQueries({ queryKey: ["me", "onboarding", "tree-setup-status", args.organizationId] });
   return chatId;
 }

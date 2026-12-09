@@ -32,8 +32,20 @@ Ask an Agent to use these Skills for tree work — for example, start a new tree
 with `context-tree-init`, read with `context-tree-read`, and record decisions
 with `context-tree-write`. For direct CLI use, run `context-tree --help`.
 
-Team-level features on the server — the Team's tree binding, tree setup from
-the web app, and the Context reviewer on tree pull requests — are unchanged.
+On the server, the Team's tree binding, the Context page, and one-click tree
+creation from Settings remain. One-click creation now writes a root `NODE.md`
+in the `context-tree` format and a `validate-tree.yml` workflow that runs
+`npx -y @first-tree-ai/context-tree verify --tree-path .`. These Team features
+were retired:
+
+- The Context Tree setup chat. Ask a connected Agent to use the
+  `context-tree-*` Skills instead.
+- The Context Reviewer (automatic review of pull requests and merge requests
+  in the tree repository). The tree repository gets no automatic task; the
+  GitHub Task Agent still handles other connected repositories.
+- The "use your own coding agent" (BYO) Context enablement in onboarding and
+  Settings, and its server endpoints. Connect Claude Code or Codex through
+  `context_tree.repository` or a Team binding as described above.
 
 ## Converting an existing tree
 

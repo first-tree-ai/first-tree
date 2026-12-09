@@ -41,16 +41,6 @@ function capabilities(organizationId = "org-1"): TeamSetupCapabilities {
         branch: "main",
       },
       blockers: [],
-      automaticReview: {
-        adoption: "enabled",
-        health: "ready",
-        reviewerAgent: {
-          uuid: "01900000-0000-7000-8000-000000000001",
-          displayName: "Context Reviewer",
-        },
-        blockers: [],
-        observedAt,
-      },
     },
   };
 }

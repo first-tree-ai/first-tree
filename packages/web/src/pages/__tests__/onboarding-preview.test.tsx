@@ -171,14 +171,8 @@ describe("onboarding preview review surface", () => {
     expect(teamPicker.container.textContent).toContain("Dev Assistant");
     expect(teamPicker.container.textContent).toContain("Run by Zhang Wei");
     expect(teamPicker.container.textContent).toContain("Uses Zhang Wei's connected computer and coding plan");
-    expect(teamPicker.container.textContent).toContain("Use the Context Tree in Claude Code or Codex");
-    expect(teamPicker.container.textContent).toContain("Add this team's Context Tree to one local project");
+    expect(teamPicker.container.textContent).not.toContain("Claude Code or Codex");
     expect(teamPicker.container.textContent).not.toContain("Copy setup prompt");
-    expect(
-      Array.from(teamPicker.container.querySelectorAll("button")).some((button) =>
-        button.textContent?.includes("Use the Context Tree in Claude Code or Codex"),
-      ),
-    ).toBe(true);
     await act(async () => teamPicker.root.unmount());
   });
 
@@ -198,18 +192,13 @@ describe("onboarding preview review surface", () => {
     );
 
     expect(container.textContent).toContain("Set up your First Tree agent");
-    expect(container.textContent).toContain("Use the Context Tree in Claude Code or Codex");
+    expect(container.textContent).not.toContain("Claude Code or Codex");
     expect(container.textContent).toContain("Back");
     expect(container.textContent).toContain("Continue without your own agent");
     expect(container.textContent).not.toContain("Pick a team agent");
     expect(container.textContent).not.toContain("Continue without my own agent");
     expect(container.textContent).toContain("No Team agent is available right now");
     expect(container.textContent).not.toContain("Copy setup prompt");
-    expect(
-      Array.from(container.querySelectorAll("button")).some((button) =>
-        button.textContent?.includes("Use the Context Tree in Claude Code or Codex"),
-      ),
-    ).toBe(true);
 
     await act(async () => root.unmount());
   });
@@ -548,54 +537,6 @@ describe("onboarding preview review surface", () => {
     expect(window.location.search).toContain("role=invitee");
     expect(window.location.search).toContain("view=flow");
     expect(window.location.search).toContain("scenario=inv-fork-choose");
-
-    await act(async () => root.unmount());
-  });
-
-  it("renders one self-contained BYO prompt without a First Tree agent step", async () => {
-    authMock.memberships = [{}];
-    window.history.replaceState(null, "", "/preview/onboarding?role=invitee&view=states&scenario=inv-byo-setup");
-
-    const { OnboardingPreviewPage } = await import("../onboarding-preview.js");
-    const { container, root } = await renderDom(
-      <MemoryRouter>
-        <OnboardingPreviewPage />
-      </MemoryRouter>,
-    );
-
-    await waitForText(container, "first-tree login ft_");
-    await waitForText(container, "context enable --provider 'claude-code' --team 'org-acme'");
-    expect(container.textContent).toContain("Setup prompt");
-    expect(container.textContent).toContain("Claude Code or Codex for Gandy's team");
-    expect(container.textContent).toContain("Connects this computer if needed");
-    expect(container.textContent).toContain("enables Team Context for this local project");
-    expect(container.textContent).toContain("zero, one, or many source repositories");
-    expect(
-      [...container.querySelectorAll("button")].filter((button) => button.textContent === "Copy setup prompt"),
-    ).toHaveLength(1);
-    expect(container.textContent).toContain("does not create a First Tree agent");
-    expect(container.textContent).not.toContain("Name your agent");
-
-    await act(async () => root.unmount());
-  });
-
-  it("keeps the complete BYO setup inside the selected coding agent", async () => {
-    authMock.memberships = [{}];
-    window.history.replaceState(null, "", "/preview/onboarding?role=invitee&view=states&scenario=inv-byo-setup");
-
-    const { OnboardingPreviewPage } = await import("../onboarding-preview.js");
-    const { container, root } = await renderDom(
-      <MemoryRouter>
-        <OnboardingPreviewPage />
-      </MemoryRouter>,
-    );
-
-    await waitForText(container, "Claude Code or Codex for Gandy's team");
-    await waitForText(container, "View full prompt");
-    expect(container.textContent).not.toContain("Run this command in your terminal");
-    expect(container.textContent).not.toContain("Run manually in Terminal");
-    expect(container.querySelector("details")?.open).toBe(false);
-    expect(container.textContent).toContain("View full prompt");
 
     await act(async () => root.unmount());
   });

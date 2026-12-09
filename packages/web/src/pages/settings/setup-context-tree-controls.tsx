@@ -8,7 +8,6 @@ import { setupCapabilitiesQueryKey } from "../../api/setup-capabilities.js";
 import { useAuth } from "../../auth/auth-context.js";
 import { Button } from "../../components/ui/button.js";
 import { SettingsField, SettingsSaveButton } from "../../components/ui/settings-field.js";
-import { ContextTreeBuildEntry } from "../context-tree-build-entry.js";
 
 type ContextTreeAvailability = "active" | "stale" | "unavailable" | "checking" | "unknown" | null;
 
@@ -88,10 +87,6 @@ export function SetupContextTreeControls({
   if (!isAdmin) return null;
 
   const hasBoundTree = binding.state === "bound";
-  const chatIntent = hasBoundTree ? "recover" : "build";
-  const shouldOfferChat =
-    binding.state === "unbound" ||
-    (hasBoundTree && availability === "unavailable" && !teamNonActionableGitlabWebContext);
   const bindingSummary = savedBinding?.repo
     ? `${repositoryLabel(savedBinding.repo)} · ${savedBinding.branch ?? "main"} branch · ${providerLabel(
         savedBinding.provider,
@@ -135,7 +130,12 @@ export function SetupContextTreeControls({
         </div>
       ) : null}
 
-      {shouldOfferChat ? <ContextTreeBuildEntry intent={chatIntent} /> : null}
+      {hasBoundTree && availability !== "unavailable" ? (
+        <span className="text-label" style={{ color: "var(--fg-3)" }}>
+          Agents connected to this tree use the context-tree Skills. Ask one to use context-tree-write to record a
+          decision.
+        </span>
+      ) : null}
 
       <div>
         <Button
@@ -149,7 +149,7 @@ export function SetupContextTreeControls({
             ? "Close binding editor"
             : hasBoundTree
               ? "Change repository or branch"
-              : "Already have a tree repo? Bind it manually"}
+              : "Bind a Context Tree repository"}
         </Button>
       </div>
 

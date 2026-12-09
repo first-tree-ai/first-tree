@@ -882,8 +882,6 @@ account's personal notifications and are not a replacement for chat follow.
 first-tree org
 ├── bind-tree <url> [--org <orgId>] [--branch <branch>] # legacy caller-org binding write
 └── context-tree [--agent <name>]                    # read the current agent org's Context Tree binding
-    ├── review-config [--agent <name>]                # read live binding + Reviewer assignment for a local Agent
-    │     --as-member [--org <orgId>]                 # logged-in member; no running Client Runtime, local Agent, or active Computer connection required
     └── set <repo> [--branch <branch>] [--agent <name>] # set the selected agent org binding
 ```
 
@@ -917,9 +915,8 @@ first-tree org context-tree [--agent <name>]
 selected agent's organization. It does not accept `--org`: the CLI sends the
 selected agent as `X-Agent-Id`, and the server derives that agent's
 organization. The command reads only `GET /api/v1/agent/context-tree/info`.
-It never falls back to the user's default organization from `/me`, the legacy
-`/api/v1/context-tree/info` endpoint, the web app's current organization, or a
-local workspace manifest or checkout.
+It never falls back to the user's default organization from `/me`, the web
+app's current organization, or a local workspace manifest or checkout.
 
 The selected agent is resolved in this order:
 
@@ -966,30 +963,6 @@ code:
 Authentication failures exit `3`; connection and timeout failures exit `6`;
 other remote or invalid-response failures exit `1`. Agent-selection failures
 retain exit code `2` and their existing error envelopes.
-
-### org context-tree review-config
-
-```bash
-first-tree org context-tree review-config [--agent <name>]
-first-tree org context-tree review-config --as-member [--org <orgId>]
-```
-
-Without `--as-member`, `review-config` reads the bound repository/branch and
-Context Reviewer assignment from the same agent-scoped server response. It
-reports `Off`, `Assigned`, or `Not assigned` for the selected runtime Agent.
-
-With `--as-member`, it uses the existing member-readable `context_tree` and
-`context_tree_features` settings and `/me` Team selection. An explicit `--org`
-must be one of the caller's active memberships; otherwise the current default,
-then sole-membership fallback, is used, and ambiguous multi-Team state fails
-closed. This is the Write preflight path after standard CLI login: member
-credentials and `client.yaml` remain present, but no running Client Runtime or
-daemon, local First Tree Agent, or active Computer connection is required.
-`--as-member` conflicts with `--agent`; `--org` requires `--as-member`.
-
-The result includes the live provider. The command contains no review mode,
-generation, governance, or merge-method setting: Context Review uses the
-currently assigned Reviewer and current-state configuration semantics.
 
 ### org context-tree set
 

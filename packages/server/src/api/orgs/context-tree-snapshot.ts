@@ -7,7 +7,7 @@ import { summarizeContextTreeUsage } from "../../services/chat/sessions/events.j
 import { snapshotNodePaths, summarizeContextTreeInfluence } from "../../services/context-tree/influence.js";
 import { buildContextTreeIoSummary } from "../../services/context-tree/io.js";
 import {
-  getOrgContextReviewRuntime,
+  getOrgContextTreeRuntime,
   isOrgContextTreeBindingRuntimeCurrent,
 } from "../../services/context-tree/settings.js";
 import {
@@ -35,7 +35,7 @@ export async function orgContextTreeSnapshotRoutes(app: FastifyInstance): Promis
     const query = timing.timeSync("parse_query", () => querySchema.parse(request.query));
     const scope = await timing.time("auth", () => requireOrgMembership(request, app.db));
     const reviewRuntime = await timing.time("context_tree_runtime", () =>
-      getOrgContextReviewRuntime(app.db, scope.organizationId),
+      getOrgContextTreeRuntime(app.db, scope.organizationId),
     );
     const binding: ContextTreeBinding = {
       ...(reviewRuntime.provider ? { provider: reviewRuntime.provider } : {}),

@@ -6,11 +6,9 @@ import { RouteTracker } from "./analytics.js";
 import { AuthProvider } from "./auth/auth-context.js";
 import { RequireAuth } from "./auth/require-auth.js";
 import { Layout } from "./components/layout.js";
-import { Button } from "./components/ui/button.js";
 import { ToastProvider } from "./components/ui/toast.js";
 import { PulseProvider } from "./hooks/pulse-context.js";
 import { useMobileExperienceState } from "./hooks/use-mobile-experience.js";
-import { useContextTreeSetupPreviewBootstrapState } from "./hooks/use-server-channel.js";
 import { ChannelsTab } from "./pages/agent-detail/channels-tab.js";
 import { ProfileTab } from "./pages/agent-detail/profile-tab.js";
 import { PromptTab } from "./pages/agent-detail/prompt-tab.js";
@@ -189,15 +187,6 @@ const SettingsContextTreePreviewPage = import.meta.env.DEV
     )
   : null;
 
-// Public fixture preview for the BYO Context Tree handoff. It is compiled into
-// hosted builds so staging can expose it, but the route gate below fails closed
-// on production and unknown channels. It has no auth or backend mutations.
-const ContextTreeSetupPreviewPage = lazy(() =>
-  import("./pages/context-tree-setup-preview.js").then((module) => ({
-    default: module.ContextTreeSetupPreviewPage,
-  })),
-);
-
 // Living design-system reference (companion to DESIGN.md). Unlike the previews
 // above this ships in prod too, so it can be opened on a deployed URL — it has
 // no auth-gated data, only tokens and `components/ui` primitives.
@@ -232,7 +221,6 @@ export function App() {
               <Route path="/templates" element={<TemplateLibraryPage />} />
               <Route path="/templates/:slug" element={<TemplateDetailPage />} />
               <Route path="/m/install" element={<MobileInstallRoute />} />
-              <Route path="/preview/context-tree-setup" element={<ContextTreeSetupPreviewRoute />} />
               {ContextPreviewPage ? (
                 <Route
                   path="/preview/context"
@@ -551,35 +539,6 @@ export function App() {
         </ToastProvider>
       </AuthProvider>
     </QueryClientProvider>
-  );
-}
-
-function ContextTreeSetupPreviewRoute() {
-  const { channel, commandTemplate, settled } = useContextTreeSetupPreviewBootstrapState();
-  if (!settled) return null;
-  if (!import.meta.env.DEV && channel !== "staging") return <Navigate to="/" replace />;
-  if (!commandTemplate) return <ContextTreeSetupPreviewUnavailable />;
-  return (
-    <Suspense fallback={null}>
-      <ContextTreeSetupPreviewPage bootstrapCommandTemplate={commandTemplate} />
-    </Suspense>
-  );
-}
-
-function ContextTreeSetupPreviewUnavailable() {
-  return (
-    <main className="grid min-h-screen place-items-center bg-background p-6 text-foreground">
-      <section className="w-full max-w-lg rounded-[var(--radius-panel)] border border-border bg-card p-6 text-center sm:p-8">
-        <p className="text-label font-semibold uppercase tracking-wide text-fg-3">Context Tree setup preview</p>
-        <h1 className="mt-2 text-title font-semibold">Preview unavailable</h1>
-        <p className="mx-auto mt-3 max-w-md text-body text-fg-2">
-          This deployment has not published its setup command yet. Reload after the staging update completes.
-        </p>
-        <Button type="button" className="mt-5" onClick={() => window.location.reload()}>
-          Reload preview
-        </Button>
-      </section>
-    </main>
   );
 }
 

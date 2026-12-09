@@ -12,9 +12,9 @@ function hasAdminOwnedBlocker(blockers: SetupBlocker[]): boolean {
  * Decide whether Team Setup needs an action from the current admin.
  *
  * The Server projection is the sole source of Team readiness here. Optional
- * capabilities stay neutral until adopted: an available provider, an unbound
- * Context Tree, and unavailable/disabled Automatic Review must not light up
- * the Settings navigation merely because they are not configured.
+ * capabilities stay neutral until adopted: an available provider and an
+ * unbound Context Tree must not light up the Settings navigation merely
+ * because they are not configured.
  */
 export function teamSetupNeedsAttention(
   capabilities: TeamSetupCapabilities | null | undefined,
@@ -27,11 +27,8 @@ export function teamSetupNeedsAttention(
   );
   const contextTreeNeedsAttention =
     capabilities.contextTree.binding.state !== "unbound" && hasAdminOwnedBlocker(capabilities.contextTree.blockers);
-  const automaticReviewNeedsAttention =
-    capabilities.contextTree.automaticReview.adoption === "enabled" &&
-    hasAdminOwnedBlocker(capabilities.contextTree.automaticReview.blockers);
 
-  return repositoryAutomationNeedsAttention || contextTreeNeedsAttention || automaticReviewNeedsAttention;
+  return repositoryAutomationNeedsAttention || contextTreeNeedsAttention;
 }
 
 export function contextTreeSnapshotNeedsAttention(

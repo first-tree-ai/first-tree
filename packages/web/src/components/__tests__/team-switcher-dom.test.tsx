@@ -250,14 +250,12 @@ describe("TeamSwitcher", () => {
     expect(container.textContent).not.toContain("· current team");
     expect(container.textContent).toContain("Admin");
     const inviteAction = buttonByText(container, "Invite teammates");
-    const ownAgentAction = buttonByText(container, "Use your own agent");
     const leaveAction = buttonByText(container, "Leave team");
     expect(inviteAction).not.toBeNull();
-    expect(ownAgentAction).not.toBeNull();
+    expect(buttonByText(container, "Use your own agent")).toBeNull();
     expect(leaveAction).not.toBeNull();
-    if (!inviteAction || !ownAgentAction || !leaveAction) throw new Error("Current-team actions missing");
-    expect(inviteAction.compareDocumentPosition(ownAgentAction) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(ownAgentAction.compareDocumentPosition(leaveAction) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    if (!inviteAction || !leaveAction) throw new Error("Current-team actions missing");
+    expect(inviteAction.compareDocumentPosition(leaveAction) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.textContent).toContain("Switch team");
     expect(buttonByText(container, "Globex")).not.toBeNull();
     expect(buttonByText(container, "Initech")).not.toBeNull();
@@ -281,7 +279,6 @@ describe("TeamSwitcher", () => {
 
     const rows = [
       buttonByText(container, "Invite teammates"),
-      buttonByText(container, "Use your own agent"),
       buttonByText(container, "Leave team"),
       buttonByText(container, "Globex"),
       buttonByText(container, "Create team"),
@@ -518,18 +515,12 @@ describe("TeamSwitcher", () => {
     await act(async () => root.unmount());
   });
 
-  it("opens team creation, own-agent settings, and invite affordances from the menu", async () => {
+  it("opens team creation and invite affordances from the menu", async () => {
     const { container, root } = await renderHarness(vi.fn(async () => {}));
 
     await click(anchorOf(container));
     await click(buttonByText(container, "Create team"));
     expect(anchorOf(container).getAttribute("aria-expanded")).toBe("false");
-
-    await click(anchorOf(container));
-    await click(buttonByText(container, "Use your own agent"));
-    expect(anchorOf(container).getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/settings/context");
-    expect(container.querySelector('[data-testid="location-hash"]')?.textContent).toBe("#coding-agent-access");
 
     await click(anchorOf(container));
     await click(buttonByText(container, "Invite teammates"));

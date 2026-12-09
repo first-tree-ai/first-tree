@@ -84,14 +84,10 @@ const resourceMocks = vi.hoisted(() => ({
 
 const onboardingEventMocks = vi.hoisted(() => {
   const startOnboardingChat = vi.fn();
-  const treeSetupStartChat = vi.fn();
   return {
     reportOnboardingEvent: vi.fn(),
     startOnboardingChat,
     postOnboardingStartChat: startOnboardingChat,
-    postTreeSetupStartChat: treeSetupStartChat,
-    treeSetupStartChat,
-    getTreeSetupStatus: vi.fn(),
   };
 });
 
@@ -108,10 +104,6 @@ const clientApiMocks = vi.hoisted(() => ({
 
 const contextTreeMocks = vi.hoisted(() => ({
   initializeContextTree: vi.fn(),
-}));
-
-const contextEnablementMocks = vi.hoisted(() => ({
-  getContextEnablementHandoff: vi.fn(),
 }));
 
 const navigateMock = vi.hoisted(() => vi.fn());
@@ -177,7 +169,6 @@ vi.mock("../../api/chats.js", async (importOriginal) => ({
   ...chatApiMocks,
 }));
 vi.mock("../../api/context-tree.js", () => contextTreeMocks);
-vi.mock("../../api/context-enablement.js", () => contextEnablementMocks);
 vi.mock("../../api/github.js", () => githubMocks);
 vi.mock("../../api/github-app.js", () => githubAppMocks);
 vi.mock("../../api/image-store.js", () => imageStoreMocks);
@@ -507,7 +498,6 @@ function createFlowValue(overrides: FlowOverrides = {}): OnboardingFlowValue {
       tokenError: null,
       retry: vi.fn(),
     },
-    prepareByoBootstrap: vi.fn(),
     agentDisplayName: "Gandy's assistant",
     setAgentDisplayName: vi.fn(),
     visibility: "organization",
@@ -761,26 +751,10 @@ beforeEach(() => {
   meChatMocks.listMeChats.mockResolvedValue({ rows: [], nextCursor: null });
   onboardingEventMocks.reportOnboardingEvent.mockResolvedValue(undefined);
   onboardingEventMocks.startOnboardingChat.mockResolvedValue({ chatId: "chat-onboarding" });
-  onboardingEventMocks.treeSetupStartChat.mockResolvedValue({ chatId: "chat-tree-setup" });
-  onboardingEventMocks.getTreeSetupStatus.mockResolvedValue({
-    needsTreeSetup: false,
-    hasTreeBinding: true,
-    hasTreeSetupStartChat: true,
-  });
   contextTreeMocks.initializeContextTree.mockResolvedValue({
     repo: "https://github.com/acme/context-tree",
     htmlUrl: "https://github.com/acme/context-tree",
     defaultBranch: "main",
-  });
-  contextEnablementMocks.getContextEnablementHandoff.mockResolvedValue({
-    protocolVersion: 1,
-    organizationId: "org-1",
-    teamDisplayName: "Acme",
-    role: "member",
-    provider: "claude-code",
-    intent: "settings",
-    command: "first-tree-dev --json context enable --provider 'claude-code' --team 'org-1' --plan",
-    workingDirectoryInstruction: "Run this from the target code repository.",
   });
   orgSettingsMocks.getContextTreeSetting.mockResolvedValue({
     repo: "https://github.com/acme/context-tree",
@@ -1739,7 +1713,7 @@ describe("web DOM interaction coverage", () => {
     await waitForText("Create", document.body);
 
     await click(switcher.container.querySelector('button[aria-haspopup="menu"]'));
-    expect(switcher.container.textContent).toContain("Use your own agent");
+    expect(switcher.container.textContent).not.toContain("Use your own agent");
     expect(switcher.container.textContent).not.toContain("Join with invite link");
 
     // The avatar menu is account-only: no team rows, with a permanent mobile
@@ -2487,14 +2461,12 @@ describe("web DOM interaction coverage", () => {
 
     // Invitee · not-ready via no team tree → the first chat lands in a real
     // chat (runStartChat → completeAndEnterChat), not finishLater.
-    contextEnablementMocks.getContextEnablementHandoff.mockClear();
     orgSettingsMocks.getContextTreeSetting.mockResolvedValueOnce({ repo: "", branch: null });
     const inviteeNoTree = await renderOnboardingDom(<StepStartChat />, { path: "invitee", activeStep: "start-chat" });
     await waitForText("You’ll open your first Chat and can start typing right away.", inviteeNoTree.container);
     expect(inviteeNoTree.container.textContent).not.toContain("Use with Claude Code or Codex");
     expect(inviteeNoTree.container.textContent).not.toContain("View setup prompt");
     expect(inviteeNoTree.container.textContent).not.toContain("Needs Admin");
-    expect(contextEnablementMocks.getContextEnablementHandoff).not.toHaveBeenCalled();
     await click(findButton(inviteeNoTree.container, "Meet your agent"));
     await waitForText("Opening your first Chat", inviteeNoTree.container);
     expect(inviteeNoTree.flow.completeAndEnterChat).toHaveBeenCalled();
@@ -2502,7 +2474,6 @@ describe("web DOM interaction coverage", () => {
 
     // Invitee · bound Tree but no active Team code repository → the exact
     // Team handoff remains unavailable until an Admin completes repo scope.
-    contextEnablementMocks.getContextEnablementHandoff.mockClear();
     orgSettingsMocks.getContextTreeSetting.mockResolvedValueOnce({
       repo: "https://gitlab.example.com/acme/context-tree.git",
       branch: "main",
@@ -2518,13 +2489,11 @@ describe("web DOM interaction coverage", () => {
     expect(inviteeNoRepo.container.textContent).not.toContain("Use with Claude Code or Codex");
     expect(inviteeNoRepo.container.textContent).not.toContain("View setup prompt");
     expect(inviteeNoRepo.container.textContent).not.toContain("Needs Admin");
-    expect(contextEnablementMocks.getContextEnablementHandoff).not.toHaveBeenCalled();
     await unmountRoot(inviteeNoRepo.root);
 
     // Invitee · GitLab-bound Tree + active repo + no GitHub App → the selected
     // First Tree path stays focused on chat. BYO was offered earlier as a peer
     // onboarding choice and is not pitched again here.
-    contextEnablementMocks.getContextEnablementHandoff.mockClear();
     orgSettingsMocks.getContextTreeSetting.mockResolvedValueOnce({
       repo: "https://gitlab.example.com/acme/context-tree.git",
       branch: "main",
@@ -2538,7 +2507,6 @@ describe("web DOM interaction coverage", () => {
     await waitForText("You’ll open your first Chat and can start typing right away.", inviteeNoInstall.container);
     expect(inviteeNoInstall.container.textContent).not.toContain("Use with Claude Code or Codex");
     expect(inviteeNoInstall.container.textContent).not.toContain("View setup prompt");
-    expect(contextEnablementMocks.getContextEnablementHandoff).not.toHaveBeenCalled();
     expect(findButton(inviteeNoInstall.container, "Start chat")).toBeNull();
     await click(findButton(inviteeNoInstall.container, "Meet your agent"));
     expect(inviteeNoInstall.flow.completeAndEnterChat).toHaveBeenCalled();
@@ -2548,7 +2516,6 @@ describe("web DOM interaction coverage", () => {
     // not-ready, never render the ready action state. An optimistic hasInstallation
     // (null → true) must not launch tree-reading without an authoritative
     // install=true, or the agent would 403 on its first git op.
-    contextEnablementMocks.getContextEnablementHandoff.mockClear();
     githubAppMocks.getGithubAppInstallationExists.mockRejectedValueOnce(new Error("probe failed"));
     const inviteeProbeFail = await renderOnboardingDom(<StepStartChat />, {
       path: "invitee",
@@ -2557,18 +2524,15 @@ describe("web DOM interaction coverage", () => {
     await waitForText("You’ll open your first Chat and can start typing right away.", inviteeProbeFail.container);
     expect(inviteeProbeFail.container.textContent).not.toContain("Use with Claude Code or Codex");
     expect(inviteeProbeFail.container.textContent).not.toContain("View setup prompt");
-    expect(contextEnablementMocks.getContextEnablementHandoff).not.toHaveBeenCalled();
     expect(findButton(inviteeProbeFail.container, "Start chat")).toBeNull();
     await unmountRoot(inviteeProbeFail.root);
 
     // Invitee · ready (tree + install) → a single launch, no repo selection. The
     // agent already inherits the team's recommended repos.
-    contextEnablementMocks.getContextEnablementHandoff.mockClear();
     const inviteeReady = await renderOnboardingDom(<StepStartChat />, { path: "invitee", activeStep: "start-chat" });
     await waitForText("You’ll open your first Chat and can start typing right away.", inviteeReady.container);
     expect(inviteeReady.container.textContent).not.toContain("Use with Claude Code or Codex");
     expect(inviteeReady.container.textContent).not.toContain("View setup prompt");
-    expect(contextEnablementMocks.getContextEnablementHandoff).not.toHaveBeenCalled();
     await click(findButton(inviteeReady.container, "Meet your agent"));
     // Ready invitee also lands in a value-first work chat, not the tree setup
     // chat. The inherited team tree is context for orientation.
@@ -2614,38 +2578,8 @@ describe("web DOM interaction coverage", () => {
       }),
     );
     expect(contextTreeMocks.initializeContextTree).not.toHaveBeenCalled();
-    expect(onboardingEventMocks.treeSetupStartChat).not.toHaveBeenCalled();
     expect(onboardingEventMocks.startOnboardingChat.mock.calls.every(([body]) => !("kind" in body))).toBe(true);
     expect(view.flow.completeAndEnterChat).toHaveBeenCalledWith("chat-onboarding");
-    await unmountRoot(view.root);
-  });
-
-  it("opens the chat-first tree setup from Context without provisioning or repo registration", async () => {
-    const { ContextTreeBuildEntry } = await import("../context-tree-build-entry.js");
-
-    const view = await renderDom(<ContextTreeBuildEntry />);
-    await waitForText("Build your Context Tree", view.container);
-    await click(
-      ([...view.container.querySelectorAll("button")].find((b) => b.textContent?.includes("Build your Context Tree")) ??
-        null) as HTMLButtonElement | null,
-    );
-    await waitForCondition(
-      () => onboardingEventMocks.treeSetupStartChat.mock.calls.length === 1,
-      "Expected the Context entry to open the tree setup chat",
-    );
-
-    expect(contextTreeMocks.initializeContextTree).not.toHaveBeenCalled();
-    expect(resourceMocks.listTeamResourcesForOrg).not.toHaveBeenCalled();
-    expect(resourceMocks.confirmTeamRepositoriesForOrg).not.toHaveBeenCalled();
-    expect(resourceMocks.createTeamResourceForOrg).not.toHaveBeenCalled();
-    expect(githubAppMocks.getGithubAppInstallation).not.toHaveBeenCalled();
-    expect(githubMocks.listOrgGithubRepos).not.toHaveBeenCalled();
-    expect(onboardingEventMocks.startOnboardingChat).not.toHaveBeenCalled();
-    expect(onboardingEventMocks.treeSetupStartChat).toHaveBeenCalledTimes(1);
-    expect(onboardingEventMocks.treeSetupStartChat).toHaveBeenCalledWith({
-      organizationId: "org-1",
-      agentUuid: "agent-1",
-    });
     await unmountRoot(view.root);
   });
 

@@ -1,5 +1,4 @@
 import {
-  AGENT_VISIBILITY,
   type ContextTreeActiveBinding,
   type ContextTreeProvider,
   type ContextTreeSettingState,
@@ -7,22 +6,18 @@ import {
   classifyContextTreeSetting,
   contextTreeActiveBindingSchema,
   contextTreeBranchSchema,
-  ORG_SETTINGS_NAMESPACES,
-  type OrgContextTreeFeaturesInput,
   type OrgSettingInput,
   type OrgSettingStorage,
   resolveContextTreeProvider,
   resolveGitLabRepositoryWebIdentity,
 } from "@first-tree/shared";
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import type { Database } from "../../db/connection.js";
-import { agents } from "../../db/schema/agents.js";
-import { githubAppInstallations } from "../../db/schema/github-app-installations.js";
 import { gitlabConnections } from "../../db/schema/gitlab-connections.js";
-import { members } from "../../db/schema/members.js";
 import { organizationSettings } from "../../db/schema/organization-settings.js";
 import { organizations } from "../../db/schema/organizations.js";
-import { BadRequestError, ConflictError, ForbiddenError } from "../../errors.js";
+import { BadRequestError, ConflictError } from "../../errors.js";
+import { normalizeGithubRepo } from "../scm/github/repo-name.js";
 import { getRawOrgSettingValue, lockOrganizationForSettingsMutation } from "../settings/store.js";
 
 export async function getRawOrgContextTreeSetting(db: Database, orgId: string): Promise<unknown> {
@@ -43,13 +38,11 @@ export async function getOrgContextTreeBinding(db: Database, orgId: string): Pro
 }
 
 /**
- * Read the live Context Tree binding and raw Reviewer assignment in one
- * database statement. Server-internal review mutations use this tuple so they
- * never combine a binding from one settings snapshot with an assignment from
- * another. Member- or Agent-readable surfaces must use the Team-safe
- * projection below.
+ * Read the live Context Tree binding together with the provider route that
+ * serves it (GitHub host or the Team's GitLab connection) in one database
+ * statement.
  */
-export async function getOrgContextReviewRuntime(db: Database, orgId: string): Promise<OrgContextReviewRuntime> {
+export async function getOrgContextTreeRuntime(db: Database, orgId: string): Promise<OrgContextTreeRuntime> {
   const rows = await db
     .select({
       namespace: organizationSettings.namespace,
@@ -64,7 +57,7 @@ export async function getOrgContextReviewRuntime(db: Database, orgId: string): P
       organizationSettings,
       and(
         eq(organizationSettings.organizationId, organizations.id),
-        inArray(organizationSettings.namespace, ["context_tree", "context_tree_features"]),
+        eq(organizationSettings.namespace, "context_tree"),
       ),
     )
     .leftJoin(gitlabConnections, eq(gitlabConnections.organizationId, organizations.id))
@@ -81,9 +74,6 @@ export async function getOrgContextReviewRuntime(db: Database, orgId: string): P
         }
       : null;
   const tree = classifyContextTreeSetting(values.has("context_tree") ? values.get("context_tree") : {});
-  const features = ORG_SETTINGS_NAMESPACES.context_tree_features.storage.parse(
-    values.get("context_tree_features") ?? {},
-  );
   const repo = tree.kind === "bound" ? tree.binding.repo : null;
   const resolution =
     tree.kind === "bound"
@@ -118,38 +108,10 @@ export async function getOrgContextReviewRuntime(db: Database, orgId: string): P
           lastValidInboundAt: gitlabConnection.lastValidInboundAt,
         }
       : null,
-    contextReviewer: {
-      enabled: features.contextReviewer.enabled,
-      agentUuid: features.contextReviewer.agentUuid,
-      managerHumanAgentId: null,
-      managerActiveAdmin: false,
-    },
   };
 }
 
-/**
- * Apply the same Team-safe Reviewer identity projection as `getOrgSetting`.
- * Invalid historical private, deleted, or foreign selections remain stored
- * for admin replacement without exposing their opaque UUID to Team runtimes.
- */
-export async function getTeamSafeOrgContextReviewRuntime(
-  db: Database,
-  orgId: string,
-): Promise<OrgContextReviewRuntime> {
-  const runtime = await getOrgContextReviewRuntime(db, orgId);
-  const reviewerAgent = await resolveContextReviewerAgentSummary(db, orgId, runtime.contextReviewer.agentUuid);
-  return {
-    ...runtime,
-    contextReviewer: {
-      enabled: runtime.contextReviewer.enabled,
-      agentUuid: reviewerAgent?.uuid ?? null,
-      managerHumanAgentId: reviewerAgent?.managerHumanAgentId ?? null,
-      managerActiveAdmin: reviewerAgent?.managerActiveAdmin ?? false,
-    },
-  };
-}
-
-export type OrgContextReviewRuntime = {
+export type OrgContextTreeRuntime = {
   bindingState: "bound" | "unbound" | "invalid";
   provider: ContextTreeProvider | null;
   repo: string | null;
@@ -162,20 +124,34 @@ export type OrgContextReviewRuntime = {
     endpointSeen: boolean;
     lastValidInboundAt: Date | null;
   } | null;
-  contextReviewer: {
-    enabled: boolean;
-    agentUuid: string | null;
-    managerHumanAgentId: string | null;
-    managerActiveAdmin: boolean;
-  };
 };
 
 /**
- * Project the joined Context Review runtime into the only member-safe Context
+ * Whether `repository` is this Team's bound, provider-verified GitHub Context
+ * Tree repository. Callers compare normalized `owner/repo` names.
+ */
+export async function isBoundGithubContextTreeRepository(
+  db: Database,
+  orgId: string,
+  repository: string | null | undefined,
+): Promise<boolean> {
+  const runtime = await getOrgContextTreeRuntime(db, orgId);
+  const repo = normalizeGithubRepo(repository);
+  return (
+    runtime.bindingState === "bound" &&
+    runtime.provider === "github" &&
+    runtime.providerMatchesRepository &&
+    repo !== null &&
+    normalizeGithubRepo(runtime.repo) === repo
+  );
+}
+
+/**
+ * Project the joined Context Tree runtime into the only member-safe Context
  * Tree setting shape. Persisted providerless bindings gain a provider only
  * when the current runtime can resolve it against the repository authority.
  */
-export function projectOrgContextTreeSettingState(runtime: OrgContextReviewRuntime): ContextTreeSettingState {
+export function projectOrgContextTreeSettingState(runtime: OrgContextTreeRuntime): ContextTreeSettingState {
   if (runtime.bindingState === "invalid") return { kind: "invalid" };
 
   if (runtime.bindingState === "unbound") {
@@ -191,10 +167,7 @@ export function projectOrgContextTreeSettingState(runtime: OrgContextReviewRunti
   return state.kind === "bound" ? state : { kind: "invalid" };
 }
 
-function isSameOrgContextTreeBindingRuntime(
-  current: OrgContextReviewRuntime,
-  expected: OrgContextReviewRuntime,
-): boolean {
+function isSameOrgContextTreeBindingRuntime(current: OrgContextTreeRuntime, expected: OrgContextTreeRuntime): boolean {
   return (
     current.bindingState === expected.bindingState &&
     current.provider === expected.provider &&
@@ -207,38 +180,20 @@ function isSameOrgContextTreeBindingRuntime(
 }
 
 /**
- * Recheck only the Context Tree binding and provider route used by a snapshot.
- * Reviewer assignment and enablement are independent and must not invalidate
- * an in-flight Tree read.
+ * Recheck the Context Tree binding and provider route used by a snapshot.
  */
 export async function isOrgContextTreeBindingRuntimeCurrent(
   db: Database,
   orgId: string,
-  expected: OrgContextReviewRuntime,
+  expected: OrgContextTreeRuntime,
 ): Promise<boolean> {
-  const current = await getOrgContextReviewRuntime(db, orgId);
+  const current = await getOrgContextTreeRuntime(db, orgId);
   return isSameOrgContextTreeBindingRuntime(current, expected);
 }
 
 /**
- * Recheck the complete review mutation tuple, including the selected Reviewer.
- */
-export async function isOrgContextReviewRuntimeCurrent(
-  db: Database,
-  orgId: string,
-  expected: OrgContextReviewRuntime,
-): Promise<boolean> {
-  const current = await getOrgContextReviewRuntime(db, orgId);
-  return (
-    isSameOrgContextTreeBindingRuntime(current, expected) &&
-    current.contextReviewer.enabled === expected.contextReviewer.enabled &&
-    current.contextReviewer.agentUuid === expected.contextReviewer.agentUuid
-  );
-}
-
-/**
  * Classify the storage-compatible binding without resolving a provider.
- * Member-readable API surfaces must project `OrgContextReviewRuntime` through
+ * Member-readable API surfaces must project `OrgContextTreeRuntime` through
  * `projectOrgContextTreeSettingState` instead.
  */
 export async function getOrgContextTreeSettingState(db: Database, orgId: string): Promise<ContextTreeSettingState> {
@@ -404,131 +359,6 @@ export async function putInitializedOrgContextTreeBinding(
     }
     return contextTreeActiveBindingSchema.parse(row.value);
   });
-}
-
-export async function resolveContextReviewerAgentSummary(
-  db: Database,
-  orgId: string,
-  agentUuid: string | null,
-): Promise<{
-  uuid: string;
-  name: string | null;
-  displayName: string;
-  managerHumanAgentId: string | null;
-  managerActiveAdmin: boolean;
-} | null> {
-  if (!agentUuid) return null;
-  const [agent] = await db
-    .select({
-      uuid: agents.uuid,
-      name: agents.name,
-      displayName: agents.displayName,
-      managerHumanAgentId: members.agentId,
-      managerOrganizationId: members.organizationId,
-      managerStatus: members.status,
-      managerRole: members.role,
-    })
-    .from(agents)
-    .leftJoin(members, eq(members.id, agents.managerId))
-    .where(
-      and(
-        eq(agents.uuid, agentUuid),
-        eq(agents.organizationId, orgId),
-        eq(agents.visibility, AGENT_VISIBILITY.ORGANIZATION),
-        ne(agents.status, "deleted"),
-      ),
-    )
-    .limit(1);
-  if (!agent) return null;
-  return {
-    uuid: agent.uuid,
-    name: agent.name,
-    displayName: agent.displayName,
-    managerHumanAgentId: agent.managerHumanAgentId,
-    managerActiveAdmin:
-      agent.managerOrganizationId === orgId && agent.managerStatus === "active" && agent.managerRole === "admin",
-  };
-}
-
-export async function assertContextReviewerAgentAllowed(
-  db: Database,
-  orgId: string,
-  input: OrgContextTreeFeaturesInput,
-  memberId: string | undefined,
-): Promise<void> {
-  if (!input.contextReviewer.enabled) return;
-  if (!memberId) {
-    throw new ForbiddenError("Context Reviewer can only be assigned by an active member of this organization");
-  }
-  const agentUuid = input.contextReviewer.agentUuid;
-  if (!agentUuid) {
-    throw new BadRequestError("agentUuid is required when Context Reviewer is enabled");
-  }
-
-  const [agent] = await db
-    .select({
-      uuid: agents.uuid,
-      type: agents.type,
-      status: agents.status,
-      organizationId: agents.organizationId,
-      managerId: agents.managerId,
-    })
-    .from(agents)
-    .where(eq(agents.uuid, agentUuid))
-    .limit(1);
-
-  if (!agent || agent.organizationId !== orgId || agent.type === "human" || agent.status !== "active") {
-    throw new BadRequestError("Context Reviewer agent must be an active non-human agent in this organization");
-  }
-  const [manager] = await db
-    .select({ organizationId: members.organizationId, status: members.status, role: members.role })
-    .from(members)
-    .where(eq(members.id, agent.managerId))
-    .limit(1);
-  if (!manager || manager.organizationId !== orgId || manager.status !== "active" || manager.role !== "admin") {
-    throw new BadRequestError("Context Reviewer agent must be managed by an active Team Admin");
-  }
-  const runtime = await getOrgContextReviewRuntime(db, orgId);
-  if (
-    runtime.bindingState !== "bound" ||
-    !runtime.provider ||
-    !runtime.providerMatchesRepository ||
-    !runtime.repo ||
-    !runtime.branch
-  ) {
-    throw new BadRequestError(
-      "Context Reviewer requires a valid Context Tree binding with a resolved GitHub or GitLab provider",
-    );
-  }
-  if (runtime.provider === "gitlab") {
-    if (
-      !runtime.providerMatchesRepository ||
-      !runtime.gitlabConnection ||
-      !resolveContextTreeProvider({
-        repo: runtime.repo,
-        declaredProvider: "gitlab",
-        gitlabInstanceOrigin: runtime.gitlabConnection.instanceOrigin,
-      }).gitlabConnectionMatches
-    ) {
-      throw new BadRequestError(
-        "Context Reviewer for GitLab requires the current GitLab connection origin to match the Context Tree repository",
-      );
-    }
-    return;
-  }
-  if (runtime.provider !== "github") {
-    throw new BadRequestError("Context Reviewer requires a supported Context Tree provider");
-  }
-  const [installation] = await db
-    .select({ permissions: githubAppInstallations.permissions, suspendedAt: githubAppInstallations.suspendedAt })
-    .from(githubAppInstallations)
-    .where(eq(githubAppInstallations.hubOrganizationId, orgId))
-    .limit(1);
-  if (!installation || installation.suspendedAt || installation.permissions.pull_requests !== "write") {
-    throw new BadRequestError(
-      "Context Reviewer requires an active GitHub App installation with Pull requests: write permission accepted",
-    );
-  }
 }
 
 export async function resolveStoredContextTreeProvider(

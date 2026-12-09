@@ -14,26 +14,17 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const mocks = vi.hoisted(() => ({
   listAgents: vi.fn(),
   listMembers: vi.fn(),
-  getContextTreeSetting: vi.fn(),
-  listTeamResourcesForOrg: vi.fn(),
-  getContextEnablementHandoff: vi.fn(),
   startOnboardingChat: vi.fn(),
 }));
 vi.mock("../../../../api/agents.js", () => ({ listAgents: mocks.listAgents }));
 vi.mock("../../../../api/members.js", () => ({ listMembers: mocks.listMembers }));
-vi.mock("../../../../api/org-settings.js", () => ({ getContextTreeSetting: mocks.getContextTreeSetting }));
-vi.mock("../../../../api/resources.js", () => ({ listTeamResourcesForOrg: mocks.listTeamResourcesForOrg }));
-vi.mock("../../../../api/context-enablement.js", () => ({
-  getContextEnablementHandoff: mocks.getContextEnablementHandoff,
-}));
-vi.mock("../../tree-setup-chat.js", () => ({ startOnboardingChat: mocks.startOnboardingChat }));
+vi.mock("../../start-chat.js", () => ({ startOnboardingChat: mocks.startOnboardingChat }));
 
 // Imported after the mocks are registered.
 import { StepGetStarted } from "../step-get-started.js";
 
 const roots: Root[] = [];
 let queryClient: QueryClient;
-const writeText = vi.fn<(text: string) => Promise<void>>();
 
 function flow(overrides: Partial<OnboardingFlowValue> = {}): OnboardingFlowValue {
   return {
@@ -63,7 +54,6 @@ function flow(overrides: Partial<OnboardingFlowValue> = {}): OnboardingFlowValue
       tokenError: null,
       retry: vi.fn(),
     },
-    prepareByoBootstrap: vi.fn(),
     agentDisplayName: "Assistant",
     setAgentDisplayName: vi.fn(),
     visibility: "organization",
@@ -78,7 +68,7 @@ function flow(overrides: Partial<OnboardingFlowValue> = {}): OnboardingFlowValue
     selectedRepoUrls: [],
     setSelectedRepoUrls: vi.fn(),
     hasRepoDraft: false,
-    treeBindingPlan: "agentSeed",
+    treeBindingPlan: "createBinding",
     setTreeBindingPlan: vi.fn(),
     treeUrl: "",
     setTreeUrl: vi.fn(),
@@ -146,18 +136,10 @@ async function openContinueWithout(container: HTMLElement): Promise<void> {
   await flushQueries();
 }
 
-async function openByo(container: HTMLElement): Promise<void> {
-  await openContinueWithout(container);
-  await click(buttonByText(container, "Use the Context Tree in Claude Code or Codex"));
-  await flushQueries();
-}
-
 beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  writeText.mockReset().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   mocks.listAgents.mockReset().mockResolvedValue({
     items: [teammateAgent("agent-1", "Dev Assistant", "member-owner")],
     nextCursor: null,
@@ -166,20 +148,6 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue([{ id: "member-owner", displayName: "Zhang Wei", username: "zhangwei" }]);
   mocks.startOnboardingChat.mockReset().mockResolvedValue("chat-quick-start");
-  mocks.getContextTreeSetting.mockReset().mockResolvedValue({ repo: "https://github.com/acme/context-tree" });
-  mocks.listTeamResourcesForOrg
-    .mockReset()
-    .mockResolvedValue([{ id: "repo-1", type: "repo", scope: "team", status: "active" }]);
-  mocks.getContextEnablementHandoff.mockReset().mockImplementation(async (_organizationId, provider) => ({
-    protocolVersion: 1,
-    organizationId: "org-1",
-    teamDisplayName: "Acme",
-    role: "member",
-    provider,
-    intent: "onboarding",
-    command: `'first-tree' --json context enable --provider '${provider}' --team 'org-1' --plan`,
-    workingDirectoryInstruction: "Run this once from the root of the code repository.",
-  }));
 });
 
 afterEach(() => {
@@ -255,7 +223,7 @@ describe("StepGetStarted", () => {
     expect(buttonByText(container, "Start chat")).toBeUndefined();
   });
 
-  it("reveals Team-agent and Context access only after explicit continuation", async () => {
+  it("reveals Team-agent start only after explicit continuation", async () => {
     const value = flow();
     const container = await renderStep(value);
     expect(container.textContent).not.toContain("Pick a team agent");
@@ -263,7 +231,6 @@ describe("StepGetStarted", () => {
     await openContinueWithout(container);
     expect(container.textContent).toContain("Pick a team agent");
     expect(container.textContent).toContain("Dev Assistant");
-    expect(container.textContent).toContain("Use the Context Tree in Claude Code or Codex");
   });
 
   it("Team-agent quick start stays resumable without requiring a personal Computer", async () => {
@@ -289,181 +256,6 @@ describe("StepGetStarted", () => {
     expect(args.stamp).toBe("invitee_skip");
     expect(args.bootstrap).toContain("chose to start with a Team agent");
     expect(value.completeAndEnterChat).toHaveBeenCalledWith("chat-quick-start", "get-started", "invitee_skip");
-  });
-
-  it("BYO gives the member one prompt for computer connection and Team Context", async () => {
-    const value = flow({ offerTeamAgentStart: false });
-    const container = await renderStep(value);
-    await openByo(container);
-    expect(value.prepareByoBootstrap).toHaveBeenCalledTimes(1);
-    expect(container.textContent).toContain("Set up in your coding agent");
-    expect(container.textContent).toContain("Setup prompt");
-    expect(container.textContent).toContain("Claude Code or Codex for Acme");
-    expect(container.textContent).toContain("Connects this computer if needed");
-    expect(container.textContent).toContain("enables Team Context for this local project");
-    expect(container.textContent).toContain("zero, one, or many source repositories");
-    expect(container.textContent).toContain("first-tree login connect-token");
-    expect(container.textContent).toContain("context enable --provider 'claude-code'");
-    expect(container.textContent).toContain("context enable --provider 'codex'");
-    expect(buttonByText(container, "Copy setup prompt")).toBeTruthy();
-    expect(container.querySelector("details")?.open).toBe(false);
-    expect(container.querySelector("pre")?.closest('[data-clarity-mask="true"]')).not.toBeNull();
-    expect(container.textContent).toContain("View full prompt");
-    expect(container.textContent).not.toContain("Run this command in your terminal");
-    expect(container.textContent).toContain("does not create a First Tree agent");
-    expect(container.textContent).not.toContain("Name your agent");
-    expect(value.goNext).not.toHaveBeenCalled();
-    expect(buttonByText(container, "Claude Code")).toBeUndefined();
-    expect(buttonByText(container, "Codex")).toBeUndefined();
-
-    await click(buttonByText(container, "Copy setup prompt"));
-    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("context enable --provider 'claude-code'"));
-    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("context enable --provider 'codex'"));
-    expect(buttonByText(container, "Copied")).toBeTruthy();
-    expect(container.textContent).toContain("Paste into Claude Code or Codex opened at the project");
-    await flushQueries();
-    expect(buttonByText(container, "Copied")).toBeTruthy();
-  });
-
-  it("keeps the prompt available when automatic copy fails", async () => {
-    writeText.mockRejectedValueOnce(new Error("clipboard denied"));
-    const container = await renderStep(flow({ offerTeamAgentStart: false }));
-    await openByo(container);
-    await click(buttonByText(container, "Copy setup prompt"));
-
-    expect(container.textContent).toContain("Couldn't copy automatically");
-    expect(container.textContent).toContain("View full prompt");
-    expect(container.querySelector('[role="alert"]')).toBeTruthy();
-  });
-
-  it("keeps one connection fallback even when another computer is already connected", async () => {
-    const value = flow({
-      offerTeamAgentStart: false,
-      computer: {
-        connectedClients: [],
-        selectedClientId: "client-1",
-        setSelectedClientId: vi.fn(),
-        connectedClient: {
-          id: "client-1",
-          hostname: "caseys-mac",
-        } as OnboardingFlowValue["computer"]["connectedClient"],
-        capabilitiesLoaded: true,
-        okRuntimes: ["claude-code"],
-        selectedRuntime: "claude-code",
-        setSelectedRuntime: vi.fn(),
-        cliCommand: "first-tree login fresh-connect-token",
-        tokenError: null,
-        retry: vi.fn(),
-      },
-    });
-    const container = await renderStep(value);
-    await openByo(container);
-    expect(container.textContent).toContain("Set up in your coding agent");
-    expect(container.textContent).toContain("server-provided bootstrap");
-    expect(container.textContent).toContain("first-tree login fresh-connect-token");
-    expect(container.textContent).toContain("'first-tree' --json context enable");
-    expect(container.textContent).not.toContain("--complete-onboarding");
-    expect(container.textContent).toContain("First Tree Web owns onboarding completion separately");
-    expect(container.textContent).toContain("does not create a First Tree agent");
-    expect(buttonByText(container, "Finish onboarding")).toBeUndefined();
-    expect(container.textContent).toContain("verifies setup automatically");
-    expect(value.createAgent).not.toHaveBeenCalled();
-  });
-
-  it("does not infer BYO provider readiness from the globally connected Computer", async () => {
-    const value = flow({
-      computer: {
-        connectedClients: [],
-        selectedClientId: "client-1",
-        setSelectedClientId: vi.fn(),
-        connectedClient: {
-          id: "client-1",
-          hostname: "caseys-mac",
-        } as OnboardingFlowValue["computer"]["connectedClient"],
-        capabilitiesLoaded: true,
-        okRuntimes: ["codex"],
-        selectedRuntime: "codex",
-        setSelectedRuntime: vi.fn(),
-        cliCommand: "first-tree login connect-token",
-        tokenError: null,
-        retry: vi.fn(),
-      },
-    });
-    const container = await renderStep(value);
-    await openByo(container);
-
-    expect(buttonByText(container, "Codex")).toBeUndefined();
-    expect(buttonByText(container, "Claude Code")).toBeUndefined();
-    expect(container.textContent).toContain("--provider 'codex'");
-    expect(container.textContent).toContain("inspect the typed error, retryability, and `nextActions`");
-    expect(container.textContent).not.toContain("/hooks");
-    expect(mocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "codex", "onboarding");
-  });
-
-  it("allows BYO from a Browser whose connected Computer reports only another runtime", async () => {
-    const value = flow({
-      computer: {
-        connectedClients: [],
-        selectedClientId: "client-1",
-        setSelectedClientId: vi.fn(),
-        connectedClient: {
-          id: "client-1",
-          hostname: "caseys-mac",
-        } as OnboardingFlowValue["computer"]["connectedClient"],
-        capabilitiesLoaded: true,
-        okRuntimes: ["cursor"],
-        selectedRuntime: "cursor",
-        setSelectedRuntime: vi.fn(),
-        cliCommand: "first-tree login connect-token",
-        tokenError: null,
-        retry: vi.fn(),
-      },
-    });
-    const container = await renderStep(value);
-    await openByo(container);
-
-    expect(buttonByText(container, "Claude Code")).toBeUndefined();
-    expect(buttonByText(container, "Codex")).toBeUndefined();
-    expect(container.textContent).toContain("Claude Code or Codex for Acme");
-    expect(mocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "claude-code", "onboarding");
-  });
-
-  it("returns to First Tree without treating BYO as onboarding completion", async () => {
-    const value = flow({ offerTeamAgentStart: false });
-    const container = await renderStep(value);
-    await openByo(container);
-    await click(buttonByText(container, "Return to First Tree"));
-    expect(value.finishLater).toHaveBeenCalledTimes(1);
-    expect(value.completeAndEnterChat).not.toHaveBeenCalled();
-  });
-
-  it("does not let the Browser stamp BYO completion", async () => {
-    const value = flow();
-    const container = await renderStep(value);
-    await openByo(container);
-    await click(buttonByText(container, "Copy setup prompt"));
-    expect(container.textContent).toContain("Paste into Claude Code or Codex opened at the project");
-    expect(buttonByText(container, "Finish onboarding")).toBeUndefined();
-  });
-
-  it("keeps BYO non-actionable when the Team has no ready Context Tree", async () => {
-    mocks.getContextTreeSetting.mockResolvedValueOnce({ repo: null });
-    mocks.listTeamResourcesForOrg.mockResolvedValueOnce([]);
-    const value = flow();
-    const container = await renderStep(value);
-    await openContinueWithout(container);
-    expect(container.textContent).not.toContain("Use the Context Tree in Claude Code or Codex");
-  });
-
-  it("offers a retry when Team Context readiness cannot be checked", async () => {
-    mocks.getContextTreeSetting.mockRejectedValueOnce(new Error("temporary"));
-    const value = flow();
-    const container = await renderStep(value);
-    await openContinueWithout(container);
-    expect(container.textContent).toContain("Couldn't check this option");
-    await click(buttonByText(container, "Try Context Tree access again"));
-    await flushQueries();
-    expect(buttonByText(container, "Use the Context Tree in Claude Code or Codex")).toBeTruthy();
   });
 
   it("pages through every roster page so a later-page agent still shows", async () => {
@@ -503,16 +295,14 @@ describe("StepGetStarted", () => {
     );
   });
 
-  it("empty picker returns to the recommended path and alternate choices", async () => {
+  it("empty picker returns to the recommended path", async () => {
     mocks.listAgents.mockResolvedValue({ items: [], nextCursor: null });
     const value = flow();
     const container = await renderStep(value);
     await openContinueWithout(container);
     expect(container.textContent).toContain("No Team agent is available right now");
-    expect(container.textContent).toContain("Use the Context Tree in Claude Code or Codex");
     await click(buttonByText(container, "Back"));
     expect(container.textContent).toContain("Set up your First Tree agent");
-    expect(container.textContent).not.toContain("Use the Context Tree in Claude Code or Codex");
     expect(value.goNext).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { kickoffOnboardingSchema, onboardingEventSchema, treeSetupKickoffSchema } from "../schemas/me-extras.js";
+import { kickoffOnboardingSchema, onboardingEventSchema } from "../schemas/me-extras.js";
 
 describe("kickoffOnboardingSchema", () => {
   it("accepts a natural onboarding kickoff without an internal kind discriminator", () => {
@@ -87,37 +87,5 @@ describe("onboardingEventSchema", () => {
       attrs: { step: "create-agent", reasonCode: "agent_create_failed", retryable: true },
     });
     expect(onboardingEventSchema.safeParse({ event: "raw_exception" }).success).toBe(false);
-  });
-});
-
-describe("treeSetupKickoffSchema", () => {
-  it("accepts only the selected agent for the dedicated setup intent", () => {
-    const parsed = treeSetupKickoffSchema.parse({ agentUuid: "agent-1" });
-
-    expect(parsed).not.toHaveProperty("kind");
-    expect(parsed).not.toHaveProperty("organizationId");
-    expect(parsed).not.toHaveProperty("complete");
-    expect(parsed).toEqual({ agentUuid: "agent-1" });
-  });
-
-  it("rejects org scope and onboarding completion controls in the body", () => {
-    expect(
-      treeSetupKickoffSchema.safeParse({
-        organizationId: "org-1",
-        agentUuid: "agent-1",
-      }).success,
-    ).toBe(false);
-    expect(
-      treeSetupKickoffSchema.safeParse({
-        agentUuid: "agent-1",
-        complete: true,
-      }).success,
-    ).toBe(false);
-    expect(
-      treeSetupKickoffSchema.safeParse({
-        agentUuid: "agent-1",
-        bootstrap: "Client-controlled setup semantics.",
-      }).success,
-    ).toBe(false);
   });
 });

@@ -1,11 +1,9 @@
 import crypto, { randomUUID } from "node:crypto";
 import bcrypt from "bcrypt";
 import { and, eq, sql } from "drizzle-orm";
-import type { FastifyInstance } from "fastify";
 import postgres from "postgres";
 import { describe, expect, it, vi } from "vitest";
 import { connectDatabase, sslOptions } from "../db/connection.js";
-import { agents } from "../db/schema/agents.js";
 import { gitlabConnections } from "../db/schema/gitlab-connections.js";
 import { members } from "../db/schema/members.js";
 import { organizationSettings } from "../db/schema/organization-settings.js";
@@ -14,12 +12,11 @@ import { users } from "../db/schema/users.js";
 import { createAgent } from "../services/agents/identity.js";
 import { signTokensForUser } from "../services/auth/tokens.js";
 import * as contextTreeSettingsService from "../services/context-tree/settings.js";
-import { upsertInstallationFromMetadata } from "../services/scm/github/app-installations.js";
 import { createGitlabConnection } from "../services/scm/gitlab/connections.js";
 import * as organizationSettingsService from "../services/settings/organization.js";
 import * as defaultMembershipService from "../services/team/default-membership.js";
 import { uuidv7 } from "../uuid.js";
-import { createAdminContext, createTestAdmin, INVALID_BCRYPT_PLACEHOLDER, useTestApp } from "./helpers.js";
+import { createTestAdmin, INVALID_BCRYPT_PLACEHOLDER, useTestApp } from "./helpers.js";
 
 const TEST_JWT_SECRET = "test-jwt-secret-key-for-vitest";
 
@@ -50,72 +47,6 @@ async function waitForPostgresLockWait(
   throw new Error(`Timed out waiting for PostgreSQL lock waits: ${applicationNames.join(", ")}`);
 }
 
-async function createReviewerAgent(
-  app: FastifyInstance,
-  input: {
-    clientId?: string;
-    displayName?: string;
-    managerId: string;
-    name?: string;
-    organizationId?: string;
-    status?: "active" | "suspended" | "deleted";
-    type?: "agent" | "human";
-  },
-) {
-  const agent = await createAgent(app.db, {
-    name: input.name ?? `reviewer-${crypto.randomUUID().slice(0, 8)}`,
-    type: input.type ?? "agent",
-    displayName: input.displayName ?? "Context Reviewer",
-    managerId: input.managerId,
-    organizationId: input.organizationId,
-    clientId: input.type === "human" ? undefined : input.clientId,
-  });
-  if (input.status && input.status !== "active") {
-    const [updated] = await app.db
-      .update(agents)
-      .set({ status: input.status, updatedAt: new Date() })
-      .where(eq(agents.uuid, agent.uuid))
-      .returning();
-    if (!updated) throw new Error("reviewer agent status update failed");
-    return updated;
-  }
-  return agent;
-}
-
-async function seedReviewerInstallation(
-  app: FastifyInstance,
-  organizationId: string,
-  options: { pullRequests?: "read" | "write"; suspendedAt?: string | null } = {},
-): Promise<void> {
-  const numericId = Number.parseInt(randomUUID().replaceAll("-", "").slice(0, 10), 16);
-  await upsertInstallationFromMetadata(app.db, {
-    installation: {
-      id: numericId,
-      accountType: "Organization",
-      accountLogin: "owner",
-      accountGithubId: numericId + 1,
-      permissions: { metadata: "read", pull_requests: options.pullRequests ?? "write" },
-      events: ["pull_request"],
-      suspendedAt: options.suspendedAt ?? null,
-    },
-    hubOrganizationId: organizationId,
-  });
-  await app.db
-    .insert(organizationSettings)
-    .values({
-      organizationId,
-      namespace: "context_tree",
-      value: {
-        provider: "github",
-        repo: "https://github.com/example/context-tree.git",
-        branch: "main",
-      },
-      version: 1,
-      updatedBy: null,
-    })
-    .onConflictDoNothing();
-}
-
 describe("org-settings service", () => {
   const getApp = useTestApp();
 
@@ -132,7 +63,7 @@ describe("org-settings service", () => {
     });
   });
 
-  it("reads the complete Context Review runtime from one joined database snapshot", async () => {
+  it("reads the complete Context Tree runtime from one joined database snapshot", async () => {
     const app = getApp();
     const admin = await createTestAdmin(app);
     const connection = await createGitlabConnection(app.db, {
@@ -145,7 +76,7 @@ describe("org-settings service", () => {
 
     try {
       await expect(
-        contextTreeSettingsService.getOrgContextReviewRuntime(app.db, admin.organizationId),
+        contextTreeSettingsService.getOrgContextTreeRuntime(app.db, admin.organizationId),
       ).resolves.toMatchObject({
         bindingState: "unbound",
         provider: null,
@@ -156,7 +87,6 @@ describe("org-settings service", () => {
           id: connection.connectionId,
           instanceOrigin: "https://gitlab.internal:8443",
         },
-        contextReviewer: { enabled: false, agentUuid: null },
       });
       expect(select).toHaveBeenCalledTimes(1);
     } finally {
@@ -164,7 +94,7 @@ describe("org-settings service", () => {
     }
   });
 
-  it("keeps a GitLab Tree snapshot current when only Reviewer state changes", async () => {
+  it("keeps a GitLab Tree snapshot current when a leftover retired Reviewer row changes", async () => {
     const app = getApp();
     const admin = await createTestAdmin(app);
     await createGitlabConnection(app.db, {
@@ -187,7 +117,7 @@ describe("org-settings service", () => {
         memberId: admin.memberId,
       },
     );
-    const expectedRuntime = await contextTreeSettingsService.getOrgContextReviewRuntime(app.db, admin.organizationId);
+    const expectedRuntime = await contextTreeSettingsService.getOrgContextTreeRuntime(app.db, admin.organizationId);
 
     await app.db.insert(organizationSettings).values({
       organizationId: admin.organizationId,
@@ -200,9 +130,6 @@ describe("org-settings service", () => {
     await expect(
       contextTreeSettingsService.isOrgContextTreeBindingRuntimeCurrent(app.db, admin.organizationId, expectedRuntime),
     ).resolves.toBe(true);
-    await expect(
-      contextTreeSettingsService.isOrgContextReviewRuntimeCurrent(app.db, admin.organizationId, expectedRuntime),
-    ).resolves.toBe(false);
   });
 
   it("putOrgSetting stores context_tree and round-trips via getOrgSetting", async () => {
@@ -1066,250 +993,6 @@ describe("org-settings service", () => {
     ).rejects.toThrow(/credentials/);
   });
 
-  it("context_tree_features defaults to disabled reviewer when no row exists", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-
-    const out = await organizationSettingsService.getOrgSetting(app.db, admin.organizationId, "context_tree_features");
-    expect(out).toEqual({ contextReviewer: { enabled: false, agentUuid: null, reviewerAgent: null } });
-  });
-
-  it("context_tree_features stores an active non-human reviewer in the organization and round-trips", async () => {
-    const app = getApp();
-    const admin = await createAdminContext(app);
-    const otherManager = await createAdminContext(app);
-    const reviewer = await createReviewerAgent(app, { managerId: otherManager.memberId });
-    await seedReviewerInstallation(app, admin.organizationId);
-
-    const out = await organizationSettingsService.putOrgSetting(
-      app.db,
-      admin.organizationId,
-      "context_tree_features",
-      { contextReviewer: { enabled: true, agentUuid: reviewer.uuid } },
-      { updatedBy: admin.userId, memberId: admin.memberId },
-    );
-    expect(out).toEqual({
-      contextReviewer: {
-        enabled: true,
-        agentUuid: reviewer.uuid,
-        reviewerAgent: {
-          uuid: reviewer.uuid,
-          name: reviewer.name,
-          displayName: reviewer.displayName,
-          managerHumanAgentId: otherManager.humanAgentUuid,
-          managerActiveAdmin: true,
-        },
-      },
-    });
-
-    const re = await organizationSettingsService.getOrgSetting(app.db, admin.organizationId, "context_tree_features");
-    expect(re).toEqual(out);
-  });
-
-  it("context_tree_features preserves the selected reviewer when disabled", async () => {
-    const app = getApp();
-    const admin = await createAdminContext(app);
-    const reviewer = await createReviewerAgent(app, {
-      clientId: admin.clientId,
-      managerId: admin.memberId,
-    });
-    await seedReviewerInstallation(app, admin.organizationId);
-
-    await organizationSettingsService.putOrgSetting(
-      app.db,
-      admin.organizationId,
-      "context_tree_features",
-      { contextReviewer: { enabled: true, agentUuid: reviewer.uuid } },
-      { updatedBy: admin.userId, memberId: admin.memberId },
-    );
-    const disabled = await organizationSettingsService.putOrgSetting(
-      app.db,
-      admin.organizationId,
-      "context_tree_features",
-      { contextReviewer: { enabled: false, agentUuid: reviewer.uuid } },
-      { updatedBy: admin.userId, memberId: admin.memberId },
-    );
-
-    expect(disabled).toEqual({
-      contextReviewer: {
-        enabled: false,
-        agentUuid: reviewer.uuid,
-        reviewerAgent: {
-          uuid: reviewer.uuid,
-          name: reviewer.name,
-          displayName: reviewer.displayName,
-          managerHumanAgentId: admin.humanAgentUuid,
-          managerActiveAdmin: true,
-        },
-      },
-    });
-  });
-
-  it("context_tree_features rejects enabling the Reviewer without a writable GitHub App installation", async () => {
-    const app = getApp();
-    const admin = await createAdminContext(app);
-    const reviewer = await createReviewerAgent(app, {
-      clientId: admin.clientId,
-      managerId: admin.memberId,
-    });
-    await organizationSettingsService.putOrgSetting(
-      app.db,
-      admin.organizationId,
-      "context_tree",
-      {
-        provider: "github",
-        repo: "https://github.com/example/context-tree.git",
-        branch: "main",
-      },
-      { updatedBy: admin.userId },
-    );
-    await expect(
-      organizationSettingsService.putOrgSetting(
-        app.db,
-        admin.organizationId,
-        "context_tree_features",
-        { contextReviewer: { enabled: true, agentUuid: reviewer.uuid } },
-        { updatedBy: admin.userId, memberId: admin.memberId },
-      ),
-    ).rejects.toThrow(/Pull requests: write permission/);
-
-    await seedReviewerInstallation(app, admin.organizationId, { pullRequests: "read" });
-    await expect(
-      organizationSettingsService.putOrgSetting(
-        app.db,
-        admin.organizationId,
-        "context_tree_features",
-        { contextReviewer: { enabled: true, agentUuid: reviewer.uuid } },
-        { updatedBy: admin.userId, memberId: admin.memberId },
-      ),
-    ).rejects.toThrow(/Pull requests: write permission/);
-  });
-
-  it("context_tree_features uses a matching GitLab Webhook connection instead of GitHub App permissions", async () => {
-    const app = getApp();
-    const admin = await createAdminContext(app);
-    const reviewer = await createReviewerAgent(app, {
-      clientId: admin.clientId,
-      managerId: admin.memberId,
-    });
-    await createGitlabConnection(app.db, {
-      organizationId: admin.organizationId,
-      memberId: admin.memberId,
-      displayName: "Private GitLab",
-      instanceOrigin: "https://gitlab.internal",
-    });
-    await organizationSettingsService.putOrgSetting(
-      app.db,
-      admin.organizationId,
-      "context_tree",
-      {
-        provider: "gitlab",
-        repo: "https://gitlab.internal/acme/platform/context-tree.git",
-        branch: "main",
-      },
-      {
-        updatedBy: admin.userId,
-        memberId: admin.memberId,
-      },
-    );
-
-    await expect(
-      organizationSettingsService.putOrgSetting(
-        app.db,
-        admin.organizationId,
-        "context_tree_features",
-        { contextReviewer: { enabled: true, agentUuid: reviewer.uuid } },
-        { updatedBy: admin.userId, memberId: admin.memberId },
-      ),
-    ).resolves.toMatchObject({
-      contextReviewer: { enabled: true, agentUuid: reviewer.uuid },
-    });
-  });
-
-  it("context_tree_features rejects enabled reviewer input without agentUuid", async () => {
-    const app = getApp();
-    const admin = await createAdminContext(app);
-
-    await expect(
-      organizationSettingsService.putOrgSetting(
-        app.db,
-        admin.organizationId,
-        "context_tree_features",
-        { contextReviewer: { enabled: true, agentUuid: null } },
-        { updatedBy: admin.userId, memberId: admin.memberId },
-      ),
-    ).rejects.toThrow(/agentUuid is required/);
-  });
-
-  it("context_tree_features rejects enabled reviewer assignment without active member context", async () => {
-    const app = getApp();
-    const admin = await createAdminContext(app);
-    const reviewer = await createReviewerAgent(app, {
-      clientId: admin.clientId,
-      managerId: admin.memberId,
-    });
-
-    await expect(
-      organizationSettingsService.putOrgSetting(
-        app.db,
-        admin.organizationId,
-        "context_tree_features",
-        { contextReviewer: { enabled: true, agentUuid: reviewer.uuid } },
-        { updatedBy: admin.userId },
-      ),
-    ).rejects.toThrow(/active member/);
-  });
-
-  it("context_tree_features rejects human, suspended, and side-org reviewers", async () => {
-    const app = getApp();
-    const admin = await createAdminContext(app);
-    const suspended = await createReviewerAgent(app, {
-      clientId: admin.clientId,
-      managerId: admin.memberId,
-      status: "suspended",
-    });
-    const sideOrgId = `org-reviewer-${crypto.randomUUID().slice(0, 8)}`;
-    const sideMemberId = uuidv7();
-    await app.db.transaction(async (tx) => {
-      await tx.insert(organizations).values({
-        id: sideOrgId,
-        name: `reviewer-${crypto.randomUUID().slice(0, 8)}`,
-        displayName: "Reviewer Side Org",
-      });
-      const human = await createAgent(tx as unknown as typeof app.db, {
-        name: `reviewer-side-human-${crypto.randomUUID().slice(0, 8)}`,
-        type: "human",
-        displayName: "Reviewer Side Human",
-        managerId: sideMemberId,
-        organizationId: sideOrgId,
-      });
-      await tx.insert(members).values({
-        id: sideMemberId,
-        userId: admin.userId,
-        organizationId: sideOrgId,
-        agentId: human.uuid,
-        role: "admin",
-      });
-    });
-    const sideOrgAgent = await createReviewerAgent(app, {
-      managerId: sideMemberId,
-      organizationId: sideOrgId,
-    });
-
-    const putReviewer = (agentUuid: string) =>
-      organizationSettingsService.putOrgSetting(
-        app.db,
-        admin.organizationId,
-        "context_tree_features",
-        { contextReviewer: { enabled: true, agentUuid } },
-        { updatedBy: admin.userId, memberId: admin.memberId },
-      );
-
-    await expect(putReviewer(admin.humanAgentUuid)).rejects.toThrow(/active non-human agent in this organization/);
-    await expect(putReviewer(suspended.uuid)).rejects.toThrow(/active non-human agent in this organization/);
-    await expect(putReviewer(sideOrgAgent.uuid)).rejects.toThrow(/active non-human agent in this organization/);
-  });
-
   it("rejects unknown namespace with BadRequestError", async () => {
     const app = getApp();
     const admin = await createTestAdmin(app);
@@ -1911,7 +1594,7 @@ describe("org-settings API (admin gating + masking)", () => {
     });
 
     await expect(
-      contextTreeSettingsService.getOrgContextReviewRuntime(app.db, admin.organizationId),
+      contextTreeSettingsService.getOrgContextTreeRuntime(app.db, admin.organizationId),
     ).resolves.toMatchObject({
       bindingState: "bound",
       provider: null,
@@ -1979,7 +1662,7 @@ describe("org-settings API (admin gating + masking)", () => {
       branch: "release",
     });
     await expect(
-      contextTreeSettingsService.getOrgContextReviewRuntime(app.db, admin.organizationId),
+      contextTreeSettingsService.getOrgContextTreeRuntime(app.db, admin.organizationId),
     ).resolves.toMatchObject({
       bindingState: "bound",
       provider: null,
@@ -2491,17 +2174,12 @@ describe("org-settings API (admin gating + masking)", () => {
       snapshotStatus: "unavailable",
     });
 
-    const userSnapshot = await app.inject({
+    const retiredUserSnapshot = await app.inject({
       method: "GET",
       url: "/api/v1/context-tree/snapshot?window=7d",
       headers: { authorization: `Bearer ${admin.accessToken}` },
     });
-    expect(userSnapshot.statusCode).toBe(200);
-    expect(userSnapshot.json()).toMatchObject({
-      repo: null,
-      branch: null,
-      snapshotStatus: "unavailable",
-    });
+    expect(retiredUserSnapshot.statusCode).toBe(404);
   });
 
   it("non-admin member is forbidden from every context_tree write surface", async () => {
@@ -2671,67 +2349,6 @@ describe("org-settings API (admin gating + masking)", () => {
     expect(get2.json()).toEqual({ repos: [] });
   });
 
-  it("admin can persist and preserve a disabled Reviewer selection through the compatibility route", async () => {
-    const app = getApp();
-    const admin = await createAdminContext(app);
-    const reviewer = await createReviewerAgent(app, {
-      clientId: admin.clientId,
-      managerId: admin.memberId,
-    });
-    await seedReviewerInstallation(app, admin.organizationId);
-    const url = `/api/v1/orgs/${admin.organizationId}/settings/context_tree_features`;
-
-    const get1 = await app.inject({
-      method: "GET",
-      url,
-      headers: { authorization: `Bearer ${admin.accessToken}` },
-    });
-    expect(get1.statusCode).toBe(200);
-    expect(get1.json()).toEqual({ contextReviewer: { enabled: false, agentUuid: null, reviewerAgent: null } });
-
-    const put = await app.inject({
-      method: "PUT",
-      url,
-      headers: { authorization: `Bearer ${admin.accessToken}` },
-      payload: { contextReviewer: { enabled: false, agentUuid: reviewer.uuid } },
-    });
-    expect(put.statusCode).toBe(200);
-    expect(put.json()).toEqual({
-      contextReviewer: {
-        enabled: false,
-        agentUuid: reviewer.uuid,
-        reviewerAgent: {
-          uuid: reviewer.uuid,
-          name: reviewer.name,
-          displayName: reviewer.displayName,
-          managerHumanAgentId: admin.humanAgentUuid,
-          managerActiveAdmin: true,
-        },
-      },
-    });
-
-    const disabled = await app.inject({
-      method: "PUT",
-      url,
-      headers: { authorization: `Bearer ${admin.accessToken}` },
-      payload: { contextReviewer: { enabled: false, agentUuid: reviewer.uuid } },
-    });
-    expect(disabled.statusCode).toBe(200);
-    expect(disabled.json()).toEqual({
-      contextReviewer: {
-        enabled: false,
-        agentUuid: reviewer.uuid,
-        reviewerAgent: {
-          uuid: reviewer.uuid,
-          name: reviewer.name,
-          displayName: reviewer.displayName,
-          managerHumanAgentId: admin.humanAgentUuid,
-          managerActiveAdmin: true,
-        },
-      },
-    });
-  });
-
   it("member can GET source_repos and context_tree (readPolicy: member) but cannot PUT / DELETE", async () => {
     const app = getApp();
     const { admin, member } = await adminAndMember(app);
@@ -2807,53 +2424,26 @@ describe("org-settings API (admin gating + masking)", () => {
     }
   });
 
-  it("member can GET context_tree_features but cannot PUT or DELETE", async () => {
+  it("treats the retired context_tree_features namespace as unknown, even with a leftover row", async () => {
     const app = getApp();
-    const { admin, member } = await adminAndMember(app);
-    const reviewer = await createReviewerAgent(app, {
-      managerId: admin.memberId,
-      displayName: "Team Reviewer",
-      name: `team-reviewer-${crypto.randomUUID().slice(0, 8)}`,
+    const admin = await createTestAdmin(app);
+    await app.db.insert(organizationSettings).values({
+      organizationId: admin.organizationId,
+      namespace: "context_tree_features",
+      value: { contextReviewer: { enabled: true, agentUuid: uuidv7() } },
+      version: 1,
+      updatedBy: admin.userId,
     });
-    await seedReviewerInstallation(app, admin.organizationId);
     const url = `/api/v1/orgs/${admin.organizationId}/settings/context_tree_features`;
 
-    await organizationSettingsService.putOrgSetting(
-      app.db,
-      admin.organizationId,
-      "context_tree_features",
-      { contextReviewer: { enabled: true, agentUuid: reviewer.uuid } },
-      { updatedBy: admin.userId, memberId: admin.memberId },
-    );
-
-    const get = await app.inject({
-      method: "GET",
-      url,
-      headers: { authorization: `Bearer ${member.accessToken}` },
-    });
-    expect(get.statusCode).toBe(200);
-    expect(get.json()).toEqual({
-      contextReviewer: {
-        enabled: true,
-        agentUuid: reviewer.uuid,
-        reviewerAgent: {
-          uuid: reviewer.uuid,
-          name: reviewer.name,
-          displayName: "Team Reviewer",
-          managerHumanAgentId: admin.humanAgentUuid,
-          managerActiveAdmin: true,
-        },
-      },
-    });
-
-    for (const method of ["PUT", "DELETE"] as const) {
+    for (const method of ["GET", "PUT", "DELETE"] as const) {
       const res = await app.inject({
         method,
         url,
-        headers: { authorization: `Bearer ${member.accessToken}` },
+        headers: { authorization: `Bearer ${admin.accessToken}` },
         ...(method === "PUT" ? { payload: { contextReviewer: { enabled: false, agentUuid: null } } } : {}),
       });
-      expect(res.statusCode, `${method} should be 403 for non-admin`).toBe(403);
+      expect(res.statusCode, `${method} should be 400 for the retired namespace`).toBe(400);
     }
   });
 });

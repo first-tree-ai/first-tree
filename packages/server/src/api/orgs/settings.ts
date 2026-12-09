@@ -8,7 +8,6 @@ import {
 import type { FastifyInstance } from "fastify";
 import { BadRequestError, ConflictError, GoneError } from "../../errors.js";
 import { requireOrgAdmin, requireOrgMembership } from "../../scope/require-org.js";
-import { putLegacyContextReviewerSetting } from "../../services/context-tree/reviewer/settings.js";
 import * as contextTreeSettingsService from "../../services/context-tree/settings.js";
 import * as orgSettingsService from "../../services/settings/organization.js";
 import { putTeamAgentAssignment } from "../../services/team-agent-settings.js";
@@ -68,7 +67,7 @@ export async function orgSettingsRoutes(app: FastifyInstance): Promise<void> {
         ? await requireOrgMembership(request, app.db)
         : await requireOrgAdmin(request, app.db);
     if (namespace === "context_tree") {
-      const runtime = await contextTreeSettingsService.getOrgContextReviewRuntime(app.db, scope.organizationId);
+      const runtime = await contextTreeSettingsService.getOrgContextTreeRuntime(app.db, scope.organizationId);
       const tree = contextTreeSettingsService.projectOrgContextTreeSettingState(runtime);
       if (tree.kind === "bound") return tree.binding;
       if (tree.kind === "unbound") return { branch: tree.branch };
@@ -88,13 +87,6 @@ export async function orgSettingsRoutes(app: FastifyInstance): Promise<void> {
       const namespace = parseNamespace(request.params.namespace);
       if (namespace === "source_repos") {
         throw new GoneError("source_repos is read-only; use Team Resources instead");
-      }
-      if (namespace === "context_tree_features") {
-        return putLegacyContextReviewerSetting(app.db, scope.organizationId, request.body, {
-          updatedBy: scope.userId,
-          staleSeconds: app.config.runtime.presenceCleanupSeconds,
-          githubAppCredentials: app.config.oauth?.githubApp,
-        });
       }
       if (namespace === "github_features") {
         const input = orgGithubFeaturesInputSchema.parse(request.body);

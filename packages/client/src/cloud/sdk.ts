@@ -3,8 +3,6 @@ import {
   AGENT_RUNTIME_SESSION_HEADER,
   AGENT_SELECTOR_HEADER,
   type Agent,
-  type AgentContextTreeIoQueryInput,
-  type AgentContextTreeIoResponse,
   type AgentRuntimeConfig,
   type AgentVisibility,
   type ArchiveChatResponse,
@@ -20,21 +18,6 @@ import {
   type ClientCapabilities,
   type ConfirmTeamRepositories,
   type ConfirmTeamRepositoriesOutput,
-  type ContextActivationRequest,
-  type ContextActivationResponse,
-  type ContextActivationV2Request,
-  type ContextActivationV2Response,
-  type ContextReviewSubmitRequest,
-  type ContextReviewSubmitResponse,
-  type ContextRouteCandidatesRequest,
-  type ContextRouteCandidatesResponse,
-  type ContextSessionCandidateIssueRequest,
-  type ContextSessionCandidateIssueResponse,
-  type ContextSessionCandidateValidateRequest,
-  type ContextTreeSeedPreflightRequest,
-  type ContextTreeSeedPreflightResponse,
-  type ContextTreeWritePreflightRequest,
-  type ContextTreeWritePreflightResponse,
   type CreateCronJobRequest,
   type CreateDocCommentRequest,
   type CreateTaskChat,
@@ -44,17 +27,6 @@ import {
   chatDetailSchema,
   confirmTeamRepositoriesOutputSchema,
   confirmTeamRepositoriesSchema,
-  contextActivationRequestSchema,
-  contextActivationV2ResponseSchema,
-  contextRouteCandidatesRequestSchema,
-  contextRouteCandidatesResponseSchema,
-  contextSessionCandidateIssueRequestSchema,
-  contextSessionCandidateIssueResponseSchema,
-  contextSessionCandidateValidateRequestSchema,
-  contextTreeSeedPreflightRequestSchema,
-  contextTreeSeedPreflightResponseSchema,
-  contextTreeWritePreflightRequestSchema,
-  contextTreeWritePreflightResponseSchema,
   type DeleteCronJobResponse,
   type DocComment,
   type DocCommentStatus,
@@ -68,18 +40,12 @@ import {
   followGithubEntityConflictSchema,
   type GithubTaskReplyRequest,
   type GithubTaskReplyResponse,
-  type LegacyContextActivationRequest,
-  type LegacyContextActivationResponse,
   type ListCronJobsResponse,
   type ListDocCommentsResponse,
   type ListDocsResponse,
-  legacyContextActivationResponseSchema,
   listMeChatsResponseSchema,
   type Message,
-  type OrgContextTreeFeaturesOutput,
-  type OrgContextTreeFeaturesStorage,
   type OrgContextTreeOutput,
-  orgContextTreeFeaturesOutputSchema,
   orgContextTreeOutputSchema,
   type PublishDocRequest,
   type PublishDocResponse,
@@ -172,10 +138,6 @@ export type AgentContextTreeConfig = {
   provider: "github" | "gitlab" | null;
   repo: string | null;
   branch: string | null;
-};
-
-export type ContextReviewRuntimeConfig = AgentContextTreeConfig & {
-  contextReviewer: OrgContextTreeFeaturesStorage["contextReviewer"];
 };
 
 export type MemberProfile = {
@@ -360,10 +322,6 @@ export class FirstTreeHubSDK {
   }
 
   /** Fetch Context Tree configuration from the server (public endpoint). */
-  async getContextTreeConfig(): Promise<ContextTreeConfig> {
-    return this.requestJson<ContextTreeConfig>("/api/v1/context-tree/info");
-  }
-
   async fetchAgentConfig(): Promise<AgentRuntimeConfig> {
     return this.requestJson<AgentRuntimeConfig>("/api/v1/agent/config", undefined, {
       timeoutMs: STARTUP_FETCH_TIMEOUT_MS,
@@ -465,128 +423,9 @@ export class FirstTreeHubSDK {
     );
   }
 
-  /**
-   * Member-scoped, stateless admission check for a clean Context Tree Write.
-   * The explicit Team stays in the URL; Server live state supplies the
-   * binding and Reviewer. This call creates no task, Chat, PR, or review.
-   */
-  async preflightMemberContextTreeWrite(
-    organizationId: string,
-    data: ContextTreeWritePreflightRequest,
-    options: { retry?: boolean } = {},
-  ): Promise<ContextTreeWritePreflightResponse> {
-    const body = contextTreeWritePreflightRequestSchema.parse(data);
-    const response = await this.requestJson<unknown>(
-      `/api/v1/orgs/${encodeURIComponent(organizationId)}/context-tree/write-preflight`,
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-      { retry: options.retry ?? true },
-    );
-    return contextTreeWritePreflightResponseSchema.parse(response);
-  }
-
-  /**
-   * Member-scoped, stateless admission check for Context Tree Seed. The
-   * Server resolves the explicit Team's current role and binding on every
-   * call; this creates no repository, binding, branch, pull request, or Chat.
-   */
-  async preflightMemberContextTreeSeed(
-    organizationId: string,
-    data: ContextTreeSeedPreflightRequest,
-    options: { retry?: boolean } = {},
-  ): Promise<ContextTreeSeedPreflightResponse> {
-    const body = contextTreeSeedPreflightRequestSchema.parse(data);
-    const response = await this.requestJson<unknown>(
-      `/api/v1/orgs/${encodeURIComponent(organizationId)}/context-tree/seed-preflight`,
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-      { retry: options.retry ?? true },
-    );
-    return contextTreeSeedPreflightResponseSchema.parse(response);
-  }
-
-  /**
-   * Validate one handoff-selected Team and its current Context Tree readiness.
-   * The Server does not search other memberships or mint durable authority.
-   */
-  async validateMemberContextActivation(
-    organizationId: string,
-    data: ContextActivationV2Request,
-    options?: { retry?: boolean; timeoutMs?: number },
-  ): Promise<ContextActivationV2Response>;
-  async validateMemberContextActivation(
-    organizationId: string,
-    data: LegacyContextActivationRequest,
-    options?: { retry?: boolean; timeoutMs?: number },
-  ): Promise<LegacyContextActivationResponse>;
-  async validateMemberContextActivation(
-    organizationId: string,
-    data: ContextActivationRequest,
-    options: { retry?: boolean; timeoutMs?: number } = {},
-  ): Promise<ContextActivationResponse> {
-    const body = contextActivationRequestSchema.parse(data);
-    const response = await this.requestJson<unknown>(
-      `/api/v1/orgs/${encodeURIComponent(organizationId)}/context-activation/validate`,
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-      {
-        retry: options.retry ?? false,
-        timeoutMs: options.timeoutMs,
-      },
-    );
-    return body.schemaVersion === 2
-      ? contextActivationV2ResponseSchema.parse(response)
-      : legacyContextActivationResponseSchema.parse(response);
-  }
-
   /** Batch-validate only the locally authorized BYO routing candidates. */
-  async validateMemberContextRouteCandidates(
-    data: ContextRouteCandidatesRequest,
-    options: { retry?: boolean; timeoutMs?: number } = {},
-  ): Promise<ContextRouteCandidatesResponse> {
-    const body = contextRouteCandidatesRequestSchema.parse(data);
-    const response = await this.requestJson<unknown>(
-      "/api/v1/me/context-activation/candidates/validate",
-      { method: "POST", body: JSON.stringify(body) },
-      { retry: options.retry ?? false, timeoutMs: options.timeoutMs },
-    );
-    return contextRouteCandidatesResponseSchema.parse(response);
-  }
-
   /** Mint a short-lived, server-signed session-only Team candidate. */
-  async issueMemberContextSessionCandidate(
-    data: ContextSessionCandidateIssueRequest,
-    options: { retry?: boolean; timeoutMs?: number } = {},
-  ): Promise<ContextSessionCandidateIssueResponse> {
-    const body = contextSessionCandidateIssueRequestSchema.parse(data);
-    const response = await this.requestJson<unknown>(
-      "/api/v1/me/context-activation/session-candidate/issue",
-      { method: "POST", body: JSON.stringify(body) },
-      { retry: options.retry ?? false, timeoutMs: options.timeoutMs },
-    );
-    return contextSessionCandidateIssueResponseSchema.parse(response);
-  }
-
   /** Validate one opaque session-only candidate without enumerating memberships. */
-  async validateMemberContextSessionCandidate(
-    data: ContextSessionCandidateValidateRequest,
-    options: { retry?: boolean; timeoutMs?: number } = {},
-  ): Promise<ContextRouteCandidatesResponse> {
-    const body = contextSessionCandidateValidateRequestSchema.parse(data);
-    const response = await this.requestJson<unknown>(
-      "/api/v1/me/context-activation/session-candidate/validate",
-      { method: "POST", body: JSON.stringify(body) },
-      { retry: options.retry ?? false, timeoutMs: options.timeoutMs },
-    );
-    return contextRouteCandidatesResponseSchema.parse(response);
-  }
-
   /**
    * Atomically register the Admin-confirmed source repository set for one
    * explicit Team. The expected keys prevent a stale setup chat from silently
@@ -656,13 +495,6 @@ export class FirstTreeHubSDK {
   }
 
   /** Member-readable Reviewer assignment from the existing generic settings API. */
-  async getMemberContextTreeFeatures(organizationId: string): Promise<OrgContextTreeFeaturesOutput> {
-    const response = await this.requestJson<unknown>(
-      `/api/v1/orgs/${encodeURIComponent(organizationId)}/settings/context_tree_features`,
-    );
-    return orgContextTreeFeaturesOutputSchema.parse(response);
-  }
-
   /**
    * Member-JWT Workspace conversation list (`GET /orgs/:orgId/chats`) for one
    * engagement view, optionally restricted to chats where `withAgentId` is a
@@ -865,20 +697,6 @@ export class FirstTreeHubSDK {
   }
 
   /** Submit one server-authored Context Reviewer run for App publication. */
-  async submitContextReview(
-    chatId: string,
-    runId: string,
-    body: ContextReviewSubmitRequest,
-  ): Promise<ContextReviewSubmitResponse> {
-    return this.requestJson<ContextReviewSubmitResponse>(
-      `/api/v1/agent/chats/${encodeURIComponent(chatId)}/context-review-runs/${encodeURIComponent(runId)}/submit`,
-      { method: "POST", body: JSON.stringify(body) },
-      // The server reconciles an unknown GitHub mutation. The client must not
-      // replay a possibly committed submission after a transient response.
-      { retry: false },
-    );
-  }
-
   /** Publish one server-authored, automatically routed GitHub task reply. */
   async submitGithubTaskReply(
     chatId: string,
@@ -961,32 +779,6 @@ export class FirstTreeHubSDK {
   }
 
   /** Read the live bound Tree plus Reviewer assignment as one runtime tuple. */
-  async getAgentContextReviewConfig(): Promise<ContextReviewRuntimeConfig> {
-    return this.requestJson<ContextReviewRuntimeConfig>("/api/v1/agent/context-tree/info");
-  }
-
-  /**
-   * Read this authenticated agent's own durable Context Tree read/write facts.
-   *
-   * `context_tree_io_events` outlives `session_events`, so a value audit can
-   * answer "which nodes did this agent actually open, and when" for historical
-   * work without scanning local runtime transcripts.
-   */
-  async listAgentContextTreeIo(options?: AgentContextTreeIoQueryInput): Promise<AgentContextTreeIoResponse> {
-    // Built here rather than through `queryString()`, which serializes only
-    // `limit` / `cursor`. Every filter below must reach the server, otherwise
-    // a caller that asked for one chat silently receives the whole feed.
-    const params = new URLSearchParams();
-    if (options?.chatId) params.set("chatId", options.chatId);
-    if (options?.action) params.set("action", options.action);
-    if (options?.since) params.set("since", options.since);
-    if (options?.until) params.set("until", options.until);
-    if (options?.limit !== undefined) params.set("limit", String(options.limit));
-    if (options?.cursor) params.set("cursor", options.cursor);
-    const query = params.toString();
-    return this.requestJson<AgentContextTreeIoResponse>(`/api/v1/agent/context-tree/io${query ? `?${query}` : ""}`);
-  }
-
   /**
    * Resolve the organization this SDK's authenticated agent belongs to via
    * `GET /api/v1/agent/me`. Throws a SyntaxError when the payload carries no

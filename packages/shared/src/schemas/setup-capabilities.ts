@@ -25,17 +25,9 @@ export const setupBlockerCodeSchema = z.enum([
   "context_tree_binding_invalid",
   "context_tree_provider_unresolved",
   "context_tree_connection_mismatch",
-  "context_review_provider_prerequisite_missing",
-  "context_review_assignment_required",
   "context_review_no_eligible_agent",
   "context_review_agent_missing",
-  "context_review_agent_inactive",
-  "context_review_agent_manager_inactive",
-  "context_review_agent_private",
-  "context_review_agent_no_runtime",
   "context_review_agent_runtime_unavailable",
-  "context_review_state_changed",
-  "team_agent_conflicts_context_reviewer",
 ]);
 
 export const setupResolutionOwnerSchema = z.enum(["admin", "operator"]);
@@ -46,11 +38,7 @@ export const setupActionKindSchema = z.enum([
   "connect_gitlab",
   "configure_gitlab_webhook",
   "repair_tree_binding",
-  "open_tree_setup_chat",
-  "select_review_agent",
-  "replace_review_agent",
   "open_agent_owner_flow",
-  "manage_review_agent",
   "configure_github_app",
   "select_team_agent",
 ]);
@@ -103,23 +91,6 @@ export const setupContextTreeBindingSchema = z.discriminatedUnion("state", [
     .strict(),
 ]);
 
-export const setupReviewerAgentSchema = z
-  .object({
-    uuid: z.string().min(1),
-    displayName: z.string().min(1),
-  })
-  .strict();
-
-export const setupAutomaticReviewSchema = z
-  .object({
-    adoption: z.enum(["unavailable", "disabled", "enabled"]),
-    health: setupCapabilityHealthSchema,
-    reviewerAgent: setupReviewerAgentSchema.nullable(),
-    blockers: z.array(setupBlockerSchema),
-    observedAt: z.string().datetime(),
-  })
-  .strict();
-
 export const teamSetupCapabilitiesSchema = z
   .object({
     organizationId: z.string().min(1),
@@ -143,7 +114,6 @@ export const teamSetupCapabilitiesSchema = z
       .object({
         binding: setupContextTreeBindingSchema,
         blockers: z.array(setupBlockerSchema),
-        automaticReview: setupAutomaticReviewSchema,
       })
       .strict(),
   })
@@ -156,6 +126,4 @@ export type SetupActionKind = z.infer<typeof setupActionKindSchema>;
 export type SetupBlocker = z.infer<typeof setupBlockerSchema>;
 export type SetupRepositoryAutomationProvider = z.infer<typeof setupRepositoryAutomationProviderSchema>;
 export type SetupContextTreeBinding = z.infer<typeof setupContextTreeBindingSchema>;
-export type SetupReviewerAgent = z.infer<typeof setupReviewerAgentSchema>;
-export type SetupAutomaticReview = z.infer<typeof setupAutomaticReviewSchema>;
 export type TeamSetupCapabilities = z.infer<typeof teamSetupCapabilitiesSchema>;

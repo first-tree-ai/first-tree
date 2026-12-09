@@ -38,8 +38,8 @@ and the adjacent campaign quickstart handoff.
   agent receives the bootstrap as preceding context and the user's actual
   message as the trigger.
   If the bootstrap was already claimed, the continuation is a normal next turn
-  and wakes independently. Campaign actions and dedicated tree-setup kickoffs
-  do not accept or render this Orientation marker.
+  and wakes independently. Campaign actions do not accept or render this
+  Orientation marker.
 - Skill activation comes from conversational message text delivered to the
   agent, bound resources, and skill descriptions. Orientation changes only the
   Web presentation of its stored bootstrap; the client must not append hidden
@@ -55,16 +55,9 @@ and the adjacent campaign quickstart handoff.
   idempotency, quota, or runtime behavior and requires no schema migration.
 - The first-chat endpoint is strict and rejects obsolete `campaign` and `kind`
   request fields.
-- `POST /api/v1/orgs/:orgId/context-tree/setup-chat` is the only Context Tree
-  setup kickoff entry. It requires an org admin, accepts only the selected
-  agent, owns the canonical topic/bootstrap on the server, uses an initiating
-  human + selected-agent `tree-setup` idempotency key, and never stamps
-  onboarding completion. The chat is an ordinary private task chat; an org-wide
-  key must not cross private-agent ownership boundaries.
-- A retired `<organization>:tree-setup` chat is re-keyed and reused only when
-  its complete membership is exactly the initiating human and selected agent,
-  preserving safe Phase 1 history. Any ownership mismatch leaves the legacy
-  chat untouched and creates the caller's scoped chat instead.
+- There is no server-owned Context Tree setup chat. Agents connected to a
+  Team tree build and maintain it with the `context-tree-*` Skills from
+  `@first-tree-ai/context-tree`.
 - A `/me/onboarding/kickoff` request may carry `stamp` to say how the
   membership's onboarding state is stamped once the kickoff chat exists:
   `"completed"` (default, same as the older `complete: true`), `"none"`
@@ -133,14 +126,13 @@ Those request and prompt contracts are intentionally retired:
 
 - Obsolete `kind`, `campaign`, and `scanFixRepoSlug` fields are rejected by the
   current strict schemas.
-- `/me/onboarding/tree-setup/kickoff` is not registered; the canonical
-  team-scoped setup endpoint is the only route.
+- `/me/onboarding/tree-setup/kickoff`, `/orgs/:orgId/context-tree/setup-chat`,
+  and `/me/onboarding/tree-setup-status` are not registered.
 - The client renders legacy onboarding metadata as ordinary message metadata; it
   does not append hidden instructions to the agent prompt. Campaign skill
   activation must not rely on a client-appended directive.
-- Historical database rows whose `onboarding_kickoff_key` ends in `:tree` remain
-  recognized by tree setup status reads so existing completed tree setup chats do
-  not reappear as setup debt.
+- Historical chats whose `onboarding_kickoff_key` ends in `:tree` or
+  `:tree-setup` stay as ordinary chats; nothing reads those keys anymore.
 
 Do not reintroduce a compatibility shim that maps obsolete request fields, routes
 campaign quickstart through onboarding kickoff, or turns historical onboarding

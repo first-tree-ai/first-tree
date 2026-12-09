@@ -15,8 +15,6 @@ export async function invalidateDisplayNameQueries(queryClient: QueryClient): Pr
     queryClient.invalidateQueries({ queryKey: ["managed-agents"] }),
     queryClient.invalidateQueries({ queryKey: ["agent"] }),
     queryClient.invalidateQueries({ queryKey: ["agents-for-delegate"] }),
-    queryClient.invalidateQueries({ queryKey: ["context-build", "managed-agents"] }),
-    queryClient.invalidateQueries({ queryKey: ["context-reviewer", "org-agents"] }),
     queryClient.invalidateQueries({ queryKey: ["participant-name-cache"] }),
     queryClient.invalidateQueries({ queryKey: ["mobile", "team"] }),
     queryClient.invalidateQueries({ queryKey: ["me", "chats"] }),

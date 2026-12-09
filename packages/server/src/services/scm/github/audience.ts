@@ -12,9 +12,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "../../../db/connection.js";
 import { agents } from "../../../db/schema/agents.js";
 import { githubEntityChatMappings } from "../../../db/schema/github-entity-chat-mappings.js";
-import { loadValidContextReviewerAgent } from "../../context-tree/reviewer/common.js";
-import { normalizeGithubRepo } from "../../context-tree/reviewer/github/pr.js";
-import { getOrgContextReviewRuntime } from "../../context-tree/settings.js";
+import { isBoundGithubContextTreeRepository } from "../../context-tree/settings.js";
 import { getTeamAgentUuid } from "../../team-agent-settings.js";
 import {
   composeScmAudience,
@@ -24,6 +22,7 @@ import {
 } from "../shared/audience-composition.js";
 import { isGithubAppTargetLogin } from "./app-self-output.js";
 import { githubEntityKeyCandidates } from "./entity-key.js";
+import { loadValidTaskAgent } from "./task-agent-eligibility.js";
 
 /** Preserve the existing internal import surface while identity logic stays canonical. */
 export { isGithubAppTargetLogin } from "./app-self-output.js";
@@ -151,24 +150,18 @@ export function hasExactGithubProviderTaskOwnerLine(
   );
 }
 
-/** Repository-scoped automatic provider-task role selected for this event. */
-export type GithubProviderTaskRole = "github_task_agent" | "context_reviewer";
-
 export type GithubResolvedProviderTaskAgent = {
   uuid: string;
   managerHumanAgentId: string;
-  role: GithubProviderTaskRole;
 };
 
 /**
  * Whether this event may mint or continue an automatic provider-task target.
  *
- * Pull requests keep the historical "every supported semantic event" rule for
- * every repository role. Bound Context Tree Context Reviewer Issue events also
- * keep that rule. Only ordinary-repo GitHub Task Agent Issue routing requires
- * either an exact owner mapping or a qualifying first comment; non-activating
- * Issue events skip quietly (no App task blocker) so assignee / mention /
- * follow routes stay independent.
+ * Pull requests keep the historical "every supported semantic event" rule.
+ * Issue routing requires either an exact owner mapping or a qualifying first
+ * comment; non-activating Issue events skip quietly (no App task blocker) so
+ * assignee / mention / follow routes stay independent.
  */
 export function isGithubProviderTaskEventEligible(
   event: NormalizedScmEvent,
@@ -177,7 +170,6 @@ export function isGithubProviderTaskEventEligible(
 ): boolean {
   if (event.entity.type === "pull_request") return true;
   if (event.entity.type !== "issue") return false;
-  if (taskAgent.role === "context_reviewer") return true;
   return (
     hasExactGithubProviderTaskOwnerLine(existingEntries, taskAgent.managerHumanAgentId, taskAgent.uuid) ||
     isGithubIssueProviderTaskActivationEvent(event)
@@ -196,34 +188,27 @@ function hasGithubTaskEntityIdentity(event: NormalizedScmEvent): boolean {
 }
 
 /**
- * Pick the repository's task role. The bound GitHub Context Tree repository
- * keeps its dedicated Context Reviewer; every other connected repository goes
- * to the team's GitHub Task Agent.
+ * Pick the Team's GitHub Task Agent for this repository. The bound GitHub
+ * Context Tree repository gets no automatic task: it used to belong to the
+ * retired Context Reviewer, and the Task Agent was never selected for it.
  */
 async function resolveGithubAppTaskAgent(
   db: Database,
   event: NormalizedScmEvent,
 ): Promise<GithubResolvedProviderTaskAgent | null> {
-  const runtime = await getOrgContextReviewRuntime(db, event.source.organizationId);
-  const contextRepo =
-    runtime.bindingState === "bound" &&
-    runtime.provider === "github" &&
-    runtime.providerMatchesRepository &&
-    normalizeGithubRepo(runtime.repo) === normalizeGithubRepo(event.entity.projectKey);
-  const role: GithubProviderTaskRole = contextRepo ? "context_reviewer" : "github_task_agent";
-  const agentUuid = contextRepo
-    ? runtime.contextReviewer.agentUuid
-    : await getTeamAgentUuid(db, event.source.organizationId);
+  if (await isBoundGithubContextTreeRepository(db, event.source.organizationId, event.entity.projectKey)) {
+    return null;
+  }
+  const agentUuid = await getTeamAgentUuid(db, event.source.organizationId);
   if (!agentUuid) return null;
-  const agent = await loadValidContextReviewerAgent(db, {
+  const agent = await loadValidTaskAgent(db, {
     organizationId: event.source.organizationId,
-    reviewerAgentUuid: agentUuid,
+    agentUuid,
   });
   if (!agent) return null;
   return {
     uuid: agent.uuid,
     managerHumanAgentId: agent.managerHumanAgentId,
-    role,
   };
 }
 
@@ -423,9 +408,7 @@ export async function resolveGithubAudience(
   }
 
   // Automatic event routing. Pull-request semantic events remain
-  // repository-scoped work for every role. Bound Context Tree Issue events
-  // keep the same "every supported semantic event" rule for Context Reviewer.
-  // Ordinary-repo GitHub Task Agent Issue lines wait for a qualifying
+  // repository-scoped work. GitHub Task Agent Issue lines wait for a qualifying
   // `issue_comment.created` (or an exact existing owner mapping) — no
   // `@app-slug` text, assignee, or `author_association` is consulted. The
   // skip conditions below drop only the automatic task and never touch

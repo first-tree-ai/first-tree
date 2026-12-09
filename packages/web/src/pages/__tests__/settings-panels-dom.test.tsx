@@ -1,15 +1,10 @@
 // @vitest-environment happy-dom
 
-import type {
-  OrgContextTreeFeaturesOutput,
-  OrgContextTreeOutput,
-  OrgSourceReposOutput,
-  TeamSetupCapabilities,
-} from "@first-tree/shared";
+import type { OrgContextTreeOutput, OrgSourceReposOutput, TeamSetupCapabilities } from "@first-tree/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -26,21 +21,11 @@ const authMock = vi.hoisted(() => ({
 }));
 
 const settingsMocks = vi.hoisted(() => ({
-  getContextTreeFeaturesSetting: vi.fn(),
   getContextTreeSetting: vi.fn(),
   getRawContextTreeSetting: vi.fn(),
-  putContextTreeFeaturesSetting: vi.fn(),
   getSourceReposSetting: vi.fn(),
   putContextTreeSetting: vi.fn(),
   putSourceReposSetting: vi.fn(),
-}));
-
-const agentApiMocks = vi.hoisted(() => ({
-  listAllAgents: vi.fn(),
-}));
-
-const onboardingEventMocks = vi.hoisted(() => ({
-  getTreeSetupStatus: vi.fn(),
 }));
 
 const contextApiMocks = vi.hoisted(() => ({
@@ -71,10 +56,6 @@ vi.mock("../../auth/auth-context.js", () => ({
 }));
 
 vi.mock("../../api/org-settings.js", () => settingsMocks);
-
-vi.mock("../../api/agents.js", () => agentApiMocks);
-
-vi.mock("../../api/onboarding-events.js", () => onboardingEventMocks);
 
 vi.mock("../../api/context-tree.js", () => contextApiMocks);
 
@@ -119,13 +100,6 @@ function teamSetupCapabilities(): TeamSetupCapabilities {
         branch: "main",
       },
       blockers: [],
-      automaticReview: {
-        adoption: "disabled",
-        health: "not_observed",
-        reviewerAgent: null,
-        blockers: [],
-        observedAt: NOW,
-      },
     },
   };
 }
@@ -145,43 +119,6 @@ function sourceRepos(overrides: Partial<OrgSourceReposOutput> = {}): OrgSourceRe
       { url: "https://github.com/acme/api" },
     ],
   };
-}
-
-function contextTreeFeatures(overrides: Partial<OrgContextTreeFeaturesOutput["contextReviewer"]> = {}) {
-  return {
-    contextReviewer: {
-      enabled: overrides.enabled ?? false,
-      agentUuid: overrides.agentUuid ?? null,
-      reviewerAgent: overrides.reviewerAgent ?? null,
-    },
-  } satisfies OrgContextTreeFeaturesOutput;
-}
-
-function managedAgent(overrides: {
-  uuid: string;
-  displayName?: string;
-  name?: string | null;
-  organizationId?: string;
-  type?: string;
-  status?: string;
-}) {
-  return {
-    uuid: overrides.uuid,
-    name: overrides.name ?? overrides.uuid,
-    displayName: overrides.displayName ?? overrides.name ?? overrides.uuid,
-    type: overrides.type ?? "agent",
-    organizationId: overrides.organizationId ?? "org-1",
-    inboxId: `inbox-${overrides.uuid}`,
-    visibility: "private",
-    runtimeProvider: "claude-code",
-    clientId: `client-${overrides.uuid}`,
-    status: overrides.status ?? "active",
-    avatarImageUrl: null,
-  };
-}
-
-function paginatedAgents(items: ReturnType<typeof managedAgent>[], nextCursor: string | null = null) {
-  return { items, nextCursor };
 }
 
 function createClient(): QueryClient {
@@ -229,57 +166,6 @@ async function renderDom(
   return { container, root };
 }
 
-function LocationProbe() {
-  const location = useLocation();
-  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
-}
-
-async function renderPanel(element: ReactElement): Promise<{ container: HTMLElement; root: Root }> {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  await act(async () => {
-    root.render(
-      <MemoryRouter>
-        <QueryClientProvider client={createClient()}>
-          <LocationProbe />
-          {element}
-        </QueryClientProvider>
-      </MemoryRouter>,
-    );
-  });
-  await flush();
-  return { container, root };
-}
-
-async function click(element: Element | null): Promise<void> {
-  if (!element) throw new Error("Expected element to click");
-  await act(async () => {
-    element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  });
-  await flush();
-}
-
-async function selectOption(container: ParentNode, label: string): Promise<void> {
-  await click(container.querySelector('[aria-label="Automatic PR review agent"]'));
-  await waitForCondition(
-    () => [...document.body.querySelectorAll('[role="option"]')].some((option) => option.textContent?.includes(label)),
-    `Expected select option "${label}"`,
-  );
-  const option =
-    [...document.body.querySelectorAll('[role="option"]')].find((node) => node.textContent?.includes(label)) ?? null;
-  await click(option);
-}
-
-async function waitForText(container: ParentNode, text: string, timeoutMs = 3000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (container.textContent?.includes(text)) return;
-    await flush();
-  }
-  throw new Error(`Expected text "${text}"`);
-}
-
 async function waitForCondition(predicate: () => boolean, message: string, timeoutMs = 3000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -287,44 +173,6 @@ async function waitForCondition(predicate: () => boolean, message: string, timeo
     await flush();
   }
   throw new Error(message);
-}
-
-async function setInputValue(element: HTMLInputElement, value: string): Promise<void> {
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    setter?.call(element, value);
-    element.dispatchEvent(new InputEvent("input", { bubbles: true, data: value, inputType: "insertText" }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  await flush();
-}
-
-async function submit(form: HTMLFormElement | null): Promise<void> {
-  if (!form) throw new Error("Expected form");
-  await act(async () => {
-    form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
-  });
-  await flush();
-}
-
-function buttonByText(container: ParentNode, text: string): HTMLButtonElement | null {
-  return (
-    [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes(text)) ??
-    null
-  );
-}
-
-function inputByLabel(container: ParentNode, label: string): HTMLInputElement | null {
-  const labelElement = [...container.querySelectorAll<HTMLLabelElement>("label")].find((node) =>
-    node.textContent?.includes(label),
-  );
-  const control = labelElement?.control;
-  return control instanceof HTMLInputElement ? control : null;
-}
-
-/** The Context Reviewer on/off Switch — the only ARIA switch in this panel. */
-function reviewerSwitch(container: ParentNode): HTMLButtonElement | null {
-  return container.querySelector<HTMLButtonElement>('button[role="switch"]');
 }
 
 beforeEach(() => {
@@ -342,7 +190,6 @@ beforeEach(() => {
   setupCapabilitiesMocks.getTeamSetupCapabilitiesAt.mockResolvedValue(teamSetupCapabilities());
   settingsMocks.getContextTreeSetting.mockResolvedValue(contextTree());
   settingsMocks.getRawContextTreeSetting.mockResolvedValue(contextTree());
-  settingsMocks.getContextTreeFeaturesSetting.mockResolvedValue(contextTreeFeatures());
   gitlabConnectionMocks.listGitlabConnectionsAt.mockResolvedValue([]);
   githubAppMocks.getGithubAppInstallation.mockResolvedValue({
     installationId: 42,
@@ -360,18 +207,6 @@ beforeEach(() => {
   settingsMocks.putContextTreeSetting.mockImplementation(async (_id: string, body: Partial<OrgContextTreeOutput>) =>
     contextTree(body),
   );
-  settingsMocks.putContextTreeFeaturesSetting.mockImplementation(
-    async (_id: string, body: OrgContextTreeFeaturesOutput) => body,
-  );
-  agentApiMocks.listAllAgents.mockResolvedValue(
-    paginatedAgents([
-      managedAgent({ uuid: "agent-beta", displayName: "Beta Reviewer", name: "beta" }),
-      managedAgent({ uuid: "agent-alpha", displayName: "Alpha Reviewer", name: "alpha" }),
-      managedAgent({ uuid: "human-1", displayName: "Human User", type: "human" }),
-      managedAgent({ uuid: "suspended-1", displayName: "Suspended", status: "suspended" }),
-      managedAgent({ uuid: "other-org-1", displayName: "Other Org", organizationId: "org-2" }),
-    ]),
-  );
   contextApiMocks.initializeContextTree.mockResolvedValue({
     repo: "https://github.com/acme/acme-context-tree.git",
     htmlUrl: "https://github.com/acme/acme-context-tree",
@@ -385,11 +220,6 @@ beforeEach(() => {
   settingsMocks.putSourceReposSetting.mockImplementation(async (_id: string, body: Partial<OrgSourceReposOutput>) =>
     sourceRepos(body),
   );
-  onboardingEventMocks.getTreeSetupStatus.mockResolvedValue({
-    needsTreeSetup: false,
-    hasTreeBinding: true,
-    hasTreeSetupStartChat: true,
-  });
 });
 
 afterEach(() => {
@@ -680,525 +510,5 @@ describe("settings panels", () => {
     expect(narrowIntegrations?.classList.contains("font-medium")).toBe(false);
     expect(narrowIntegrations?.style.background).toBe("transparent");
     await act(async () => narrow.root.unmount());
-  });
-
-  it("renders Context Tree binding configuration and keeps manual editing hidden by default", async () => {
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-
-    await waitForText(container, "Context Tree");
-    const headings = [...container.querySelectorAll("h2")].map((heading) => heading.textContent);
-    expect(headings).toEqual(["Context Tree"]);
-    expect(headings).not.toContain("Repository");
-    expect(headings).not.toContain("Context Reviewer");
-    expect(container.textContent).not.toContain("Your team's Context Tree");
-    expect(container.textContent).toContain("https://github.com/acme/context");
-    expect(container.textContent).toContain("main branch");
-    expect(container.textContent).toContain("Open Context");
-    expect(container.textContent).toContain("Automatic PR review");
-    expect(container.querySelectorAll<HTMLButtonElement>('[role="tab"]').length).toBe(0);
-    expect(container.textContent).not.toContain("Connect your code & build your Context Tree");
-    expect(container.textContent).not.toContain("Repo URL");
-    expect(container.textContent).not.toContain("Branch");
-
-    await act(async () => root.unmount());
-  });
-
-  it("uses the Server-resolved provider for a legacy GitLab binding and keeps the repo form editable", async () => {
-    settingsMocks.getRawContextTreeSetting.mockResolvedValueOnce(
-      contextTree({
-        repo: "https://gitlab.internal/acme/platform/context-tree.git",
-      }),
-    );
-    settingsMocks.getContextTreeSetting.mockResolvedValueOnce(
-      contextTree({
-        provider: "gitlab",
-        repo: "https://gitlab.internal/acme/platform/context-tree.git",
-      }),
-    );
-    gitlabConnectionMocks.listGitlabConnectionsAt.mockResolvedValueOnce([
-      {
-        id: "connection-1",
-        organizationId: "org-1",
-        displayName: "Private GitLab",
-        instanceOrigin: "https://gitlab.internal",
-        endpointSeen: true,
-        stableDeliveryObserved: true,
-        reviewerCapability: {
-          mode: "assignee",
-          lastObservedVersion: "13.12",
-          lastSchemaAnomalyAt: null,
-          lastSchemaAnomalyCode: null,
-        },
-        health: {
-          readiness: "transport_received",
-          lastValidInboundAt: "2026-05-28T11:00:00.000Z",
-          lastSystemHookInboundAt: null,
-          lastProjectHookInboundAt: "2026-05-28T11:00:00.000Z",
-          lastSystemHookMergeRequestInboundAt: null,
-          lastProcessingFailureAt: null,
-          lastProcessingFailureCode: null,
-        },
-        createdAt: NOW,
-        updatedAt: NOW,
-      },
-    ]);
-
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Healthy · Project Hook observed");
-
-    expect(container.textContent).toContain("gitlab");
-    expect(container.textContent).not.toContain("Provider unresolved");
-    expect(container.textContent).toContain("GitLab Webhook");
-    expect(container.textContent).toContain("Automatic MR review");
-    expect(container.textContent).toContain("last valid inbound 2026-05-28T11:00:00.000Z");
-    expect(container.textContent).toContain("last Project Hook inbound 2026-05-28T11:00:00.000Z");
-    expect(container.textContent).not.toContain("waiting for an MR event");
-    expect(container.textContent).not.toContain("configure the System Hook");
-    await click(buttonByText(container, "Edit"));
-    expect(inputByLabel(container, "Repo URL")?.value).toBe("https://gitlab.internal/acme/platform/context-tree.git");
-    await act(async () => root.unmount());
-  });
-
-  it("keeps Project Hook activity visible while an observed System Hook waits for an MR", async () => {
-    settingsMocks.getRawContextTreeSetting.mockResolvedValueOnce(
-      contextTree({ repo: "https://gitlab.internal/acme/platform/context-tree.git" }),
-    );
-    settingsMocks.getContextTreeSetting.mockResolvedValueOnce(
-      contextTree({
-        provider: "gitlab",
-        repo: "https://gitlab.internal/acme/platform/context-tree.git",
-      }),
-    );
-    gitlabConnectionMocks.listGitlabConnectionsAt.mockResolvedValueOnce([
-      {
-        id: "connection-1",
-        organizationId: "org-1",
-        displayName: "Private GitLab",
-        instanceOrigin: "https://gitlab.internal",
-        endpointSeen: true,
-        stableDeliveryObserved: true,
-        reviewerCapability: {
-          mode: "assignee",
-          lastObservedVersion: "13.12",
-          lastSchemaAnomalyAt: null,
-          lastSchemaAnomalyCode: null,
-        },
-        health: {
-          readiness: "transport_received",
-          lastValidInboundAt: "2026-05-28T11:00:00.000Z",
-          lastSystemHookInboundAt: "2026-05-28T10:00:00.000Z",
-          lastProjectHookInboundAt: "2026-05-28T11:00:00.000Z",
-          lastSystemHookMergeRequestInboundAt: null,
-          lastProcessingFailureAt: null,
-          lastProcessingFailureCode: null,
-        },
-        createdAt: NOW,
-        updatedAt: NOW,
-      },
-    ]);
-
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Mixed · Project Hook active · System Hook waiting for an MR event");
-
-    expect(container.textContent).toContain("last System Hook inbound 2026-05-28T10:00:00.000Z");
-    expect(container.textContent).toContain("last Project Hook inbound 2026-05-28T11:00:00.000Z");
-    await act(async () => root.unmount());
-  });
-
-  it("keeps pre-source GitLab transport neutral until the configured Hook sends another event", async () => {
-    settingsMocks.getRawContextTreeSetting.mockResolvedValueOnce(
-      contextTree({ repo: "https://gitlab.internal/acme/platform/context-tree.git" }),
-    );
-    settingsMocks.getContextTreeSetting.mockResolvedValueOnce(
-      contextTree({
-        provider: "gitlab",
-        repo: "https://gitlab.internal/acme/platform/context-tree.git",
-      }),
-    );
-    gitlabConnectionMocks.listGitlabConnectionsAt.mockResolvedValueOnce([
-      {
-        id: "connection-1",
-        organizationId: "org-1",
-        displayName: "Private GitLab",
-        instanceOrigin: "https://gitlab.internal",
-        endpointSeen: true,
-        stableDeliveryObserved: false,
-        reviewerCapability: {
-          mode: "assignee",
-          lastObservedVersion: null,
-          lastSchemaAnomalyAt: null,
-          lastSchemaAnomalyCode: null,
-        },
-        health: {
-          readiness: "transport_received",
-          lastValidInboundAt: "2026-05-28T11:00:00.000Z",
-          lastSystemHookInboundAt: null,
-          lastProjectHookInboundAt: null,
-          lastSystemHookMergeRequestInboundAt: null,
-          lastProcessingFailureAt: null,
-          lastProcessingFailureCode: null,
-        },
-        createdAt: NOW,
-        updatedAt: NOW,
-      },
-    ]);
-
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Observed · Webhook source not yet identified");
-
-    expect(container.textContent).not.toContain("configure the System Hook");
-    expect(container.textContent).not.toContain("System Hook received");
-    await act(async () => root.unmount());
-  });
-
-  it("shows and saves manual context tree settings with blank values normalized to null", async () => {
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Open Context");
-
-    await click(buttonByText(container, "Edit"));
-    await waitForText(container, "Repo URL");
-
-    const repoInput = inputByLabel(container, "Repo URL");
-    const branchInput = inputByLabel(container, "Branch");
-    if (!repoInput || !branchInput) throw new Error("Expected context tree inputs");
-    expect(repoInput.value).toBe("https://github.com/acme/context");
-    expect(branchInput.value).toBe("main");
-    await setInputValue(repoInput, "   ");
-    await setInputValue(branchInput, "  trunk  ");
-    await submit(container.querySelector("form"));
-
-    expect(settingsMocks.putContextTreeSetting).toHaveBeenCalledWith("org-1", { repo: null, branch: "trunk" });
-    await waitForCondition(
-      () => !container.textContent?.includes("Repo URL"),
-      "Expected manual form to close after save",
-    );
-
-    settingsMocks.putContextTreeSetting.mockRejectedValueOnce(new Error("context save failed"));
-    await click(buttonByText(container, "Edit"));
-    await submit(container.querySelector("form"));
-    await waitForText(container, "context save failed");
-
-    await act(async () => root.unmount());
-
-    settingsMocks.getRawContextTreeSetting.mockRejectedValueOnce(new Error("context load failed"));
-    const failed = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(failed.container, "context load failed");
-    await act(async () => failed.root.unmount());
-  });
-
-  it("points a no-tree admin to the Context page and keeps manual binding as an escape hatch", async () => {
-    settingsMocks.getRawContextTreeSetting.mockResolvedValueOnce({ branch: "main" });
-
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Your team doesn't have a Context Tree yet.");
-    expect(container.textContent).toContain("Set one up on the Context page");
-    expect(container.textContent).toContain("Already have a tree repo? Bind it manually");
-    expect(container.textContent).not.toContain("Repo URL");
-    expect(container.textContent).not.toContain("Branch");
-    // No raw initializer and no Settings build button; building lives on the
-    // Context page, while Settings only edits an existing binding.
-    expect(container.textContent).not.toContain("Create private GitHub repo");
-    expect(contextApiMocks.initializeContextTree).not.toHaveBeenCalled();
-
-    await click(buttonByText(container, "Set one up on the Context page"));
-    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/context");
-    expect(contextApiMocks.initializeContextTree).not.toHaveBeenCalled();
-
-    await click(buttonByText(container, "Already have a tree repo? Bind it manually"));
-    await waitForText(container, "Repo URL");
-
-    await act(async () => root.unmount());
-  });
-
-  it("renders the context tree binding read-only for members", async () => {
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    authMock.value = { ...authMock.value, role: "member" };
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Open Context");
-
-    expect(container.textContent).toContain("https://github.com/acme/context");
-    expect(container.textContent).toContain("main branch");
-    expect(buttonByText(container, "Edit")).toBeNull();
-    expect(container.textContent).toContain("Automatic PR review");
-    expect(container.textContent).toContain("Off");
-    expect(reviewerSwitch(container)).toBeNull();
-    expect(container.textContent).not.toContain("Repo URL");
-    expect(container.querySelector('button[type="submit"]')).toBeNull();
-    await act(async () => root.unmount());
-  });
-
-  it("shows admin-required copy for members when no context tree repo is configured", async () => {
-    settingsMocks.getContextTreeSetting.mockResolvedValueOnce({ branch: "main" });
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    authMock.value = { ...authMock.value, role: "member" };
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Ask an admin to set one up.");
-    expect(container.textContent).not.toContain("Create private GitHub repo");
-    await act(async () => root.unmount());
-  });
-
-  it("renders Context Reviewer settings without resetting manual binding draft values", async () => {
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Open Context");
-
-    await click(buttonByText(container, "Edit"));
-    await waitForText(container, "Repo URL");
-    const repoInput = inputByLabel(container, "Repo URL");
-    if (!repoInput) throw new Error("Expected repo input");
-    await setInputValue(repoInput, "https://github.com/acme/draft-context");
-
-    await waitForText(container, "Automatic PR review");
-    expect(reviewerSwitch(container)?.getAttribute("aria-checked")).toBe("false");
-    expect(settingsMocks.getContextTreeFeaturesSetting).toHaveBeenCalledWith("org-1");
-    expect(agentApiMocks.listAllAgents).not.toHaveBeenCalled();
-    expect(inputByLabel(container, "Repo URL")?.value).toBe("https://github.com/acme/draft-context");
-
-    await act(async () => root.unmount());
-  });
-
-  it("allows configuring the Reviewer without a GitHub App installation", async () => {
-    githubAppMocks.getGithubAppInstallation.mockResolvedValueOnce(null);
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-
-    await waitForText(container, "Automatic PR review");
-    expect(reviewerSwitch(container)?.disabled).toBe(false);
-    expect(container.textContent).not.toContain("Action required");
-    expect(githubAppMocks.getGithubAppInstallation).not.toHaveBeenCalled();
-
-    await act(async () => root.unmount());
-  });
-
-  it("turning the Context Reviewer Switch off saves disabled/null immediately", async () => {
-    settingsMocks.getContextTreeFeaturesSetting.mockResolvedValueOnce(
-      contextTreeFeatures({ enabled: true, agentUuid: "agent-alpha" }),
-    );
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Automatic PR review");
-    await waitForText(container, "Alpha Reviewer");
-    expect(reviewerSwitch(container)?.getAttribute("aria-checked")).toBe("true");
-
-    await click(reviewerSwitch(container));
-
-    expect(settingsMocks.putContextTreeFeaturesSetting).toHaveBeenCalledWith("org-1", {
-      contextReviewer: { enabled: false, agentUuid: null },
-    });
-
-    await act(async () => root.unmount());
-  });
-
-  it("does not save when flipping the Switch on (no agent) and back off", async () => {
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Automatic PR review");
-
-    await click(reviewerSwitch(container));
-    await waitForText(container, "Reviewer agent");
-    await click(reviewerSwitch(container));
-
-    expect(settingsMocks.putContextTreeFeaturesSetting).not.toHaveBeenCalled();
-    expect(reviewerSwitch(container)?.getAttribute("aria-checked")).toBe("false");
-
-    await act(async () => root.unmount());
-  });
-
-  it("enables Context Reviewer, filters eligible agents, and saves the selected agent", async () => {
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Automatic PR review");
-
-    await click(reviewerSwitch(container));
-    await waitForText(container, "Reviewer agent");
-    await waitForCondition(() => agentApiMocks.listAllAgents.mock.calls.length > 0, "Expected agents to load");
-    await waitForText(container, "Select an agent to enable automatic PR review.");
-
-    await selectOption(container, "Alpha Reviewer");
-    expect(document.body.textContent).not.toContain("Human User");
-    expect(document.body.textContent).not.toContain("Suspended");
-    expect(document.body.textContent).not.toContain("Other Org");
-
-    // The pick itself persists — there is no separate Save step.
-    expect(settingsMocks.putContextTreeFeaturesSetting).toHaveBeenCalledWith("org-1", {
-      contextReviewer: { enabled: true, agentUuid: "agent-alpha" },
-    });
-
-    await act(async () => root.unmount());
-  });
-
-  it("initializes an already saved Context Reviewer selection", async () => {
-    settingsMocks.getContextTreeFeaturesSetting.mockResolvedValueOnce(
-      contextTreeFeatures({ enabled: true, agentUuid: "agent-beta" }),
-    );
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Automatic PR review");
-
-    await waitForText(container, "Beta Reviewer");
-    expect(container.textContent).toContain("does not move open PRs immediately");
-    expect(container.textContent).toContain("Re-run the Context Tree write task");
-    expect(reviewerSwitch(container)?.getAttribute("aria-checked")).toBe("true");
-    const reviewerMetadata = buttonByText(container, "Reviewer agent · Beta Reviewer");
-    expect(reviewerMetadata).not.toBeNull();
-    expect(reviewerMetadata?.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector('[aria-label="Automatic PR review agent"]')).toBeNull();
-
-    await click(reviewerMetadata);
-    expect(reviewerMetadata?.getAttribute("aria-expanded")).toBe("true");
-    expect(container.querySelector('[aria-label="Automatic PR review agent"]')).not.toBeNull();
-
-    await act(async () => root.unmount());
-  });
-
-  it("loads all admin agent pages before deciding whether the saved reviewer is available", async () => {
-    settingsMocks.getContextTreeFeaturesSetting.mockResolvedValueOnce(
-      contextTreeFeatures({ enabled: true, agentUuid: "agent-late-page" }),
-    );
-    agentApiMocks.listAllAgents
-      .mockResolvedValueOnce(
-        paginatedAgents(
-          [
-            managedAgent({ uuid: "human-page-one", displayName: "Human Page One", type: "human" }),
-            managedAgent({ uuid: "suspended-page-one", displayName: "Suspended Page One", status: "suspended" }),
-          ],
-          "older",
-        ),
-      )
-      .mockResolvedValueOnce(
-        paginatedAgents([
-          managedAgent({ uuid: "agent-late-page", displayName: "Late Page Reviewer", name: "late-reviewer" }),
-        ]),
-      );
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Automatic PR review");
-
-    await waitForText(container, "Late Page Reviewer");
-    expect(agentApiMocks.listAllAgents).toHaveBeenNthCalledWith(1, { limit: 100 });
-    expect(agentApiMocks.listAllAgents).toHaveBeenNthCalledWith(2, { limit: 100, cursor: "older" });
-    expect(container.textContent).not.toContain("No active non-human agents are available.");
-    expect(container.textContent).not.toContain("Current reviewer is not an active organization agent.");
-    expect(reviewerSwitch(container)?.getAttribute("aria-checked")).toBe("true");
-
-    await act(async () => root.unmount());
-  });
-
-  it("shows the empty state and saves nothing when no eligible agents exist", async () => {
-    agentApiMocks.listAllAgents.mockResolvedValueOnce(
-      paginatedAgents([
-        managedAgent({ uuid: "human-only", displayName: "Only Human", type: "human" }),
-        managedAgent({ uuid: "suspended-only", displayName: "Only Suspended", status: "suspended" }),
-      ]),
-    );
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Automatic PR review");
-
-    await click(reviewerSwitch(container));
-    await waitForText(container, "No active non-human agents are available.");
-    expect(reviewerSwitch(container)?.getAttribute("aria-checked")).toBe("true");
-    expect(settingsMocks.putContextTreeFeaturesSetting).not.toHaveBeenCalled();
-
-    await act(async () => root.unmount());
-  });
-
-  it("keeps an unavailable saved reviewer actionable when no replacement agents exist", async () => {
-    settingsMocks.getContextTreeFeaturesSetting.mockResolvedValueOnce(
-      contextTreeFeatures({ enabled: true, agentUuid: "agent-deleted" }),
-    );
-    agentApiMocks.listAllAgents.mockResolvedValueOnce(
-      paginatedAgents([managedAgent({ uuid: "human-only", displayName: "Only Human", type: "human" })]),
-    );
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-
-    await waitForText(container, "No active non-human agents are available.");
-    expect(reviewerSwitch(container)?.getAttribute("aria-checked")).toBe("true");
-    expect(container.textContent).not.toContain("agent-deleted");
-    expect(settingsMocks.putContextTreeFeaturesSetting).not.toHaveBeenCalled();
-
-    await act(async () => root.unmount());
-  });
-
-  it("shows a saved Context Reviewer managed by another admin", async () => {
-    settingsMocks.getContextTreeFeaturesSetting.mockResolvedValueOnce(
-      contextTreeFeatures({ enabled: true, agentUuid: "agent-other-admin" }),
-    );
-    agentApiMocks.listAllAgents.mockResolvedValueOnce(
-      paginatedAgents([
-        managedAgent({
-          uuid: "agent-other-admin",
-          displayName: "Other Admin Reviewer",
-          name: "other-admin-reviewer",
-        }),
-      ]),
-    );
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-    await waitForText(container, "Automatic PR review");
-
-    await waitForText(container, "Other Admin Reviewer");
-    expect(container.textContent).not.toContain("Current reviewer is not your active agent.");
-    expect(reviewerSwitch(container)?.getAttribute("aria-checked")).toBe("true");
-
-    await act(async () => root.unmount());
-  });
-
-  it("shows Context Reviewer read-only status for members", async () => {
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    authMock.value = { ...authMock.value, role: "member" };
-    settingsMocks.getContextTreeFeaturesSetting.mockResolvedValueOnce(
-      contextTreeFeatures({
-        enabled: true,
-        agentUuid: "agent-reviewer",
-        reviewerAgent: {
-          uuid: "agent-reviewer",
-          name: "context-reviewer",
-          displayName: "Context Reviewer Bot",
-          managerHumanAgentId: "human-admin",
-          managerActiveAdmin: true,
-        },
-      }),
-    );
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-
-    await waitForText(container, "Open Context");
-    await waitForText(container, "Context Reviewer Bot");
-    expect(container.textContent).toContain("Automatic PR review");
-    expect(container.textContent).toContain("On");
-    expect(container.textContent).toContain("does not move open PRs immediately");
-    expect(settingsMocks.getContextTreeFeaturesSetting).toHaveBeenCalledWith("org-1");
-    expect(settingsMocks.putContextTreeFeaturesSetting).not.toHaveBeenCalled();
-    expect(agentApiMocks.listAllAgents).not.toHaveBeenCalled();
-    expect(reviewerSwitch(container)).toBeNull();
-    expect(container.querySelector('[aria-label="Automatic PR review agent"]')).toBeNull();
-
-    await act(async () => root.unmount());
-  });
-
-  it("does not expose raw reviewer UUID to members when the reviewer summary is unavailable", async () => {
-    const { ContextTreeSettingsPanel } = await import("../context-tree-settings-panel.js");
-    authMock.value = { ...authMock.value, role: "member" };
-    settingsMocks.getContextTreeFeaturesSetting.mockResolvedValueOnce(
-      contextTreeFeatures({ enabled: true, agentUuid: "agent-deleted", reviewerAgent: null }),
-    );
-    const { container, root } = await renderPanel(<ContextTreeSettingsPanel />);
-
-    await waitForText(container, "Configured reviewer is no longer available.");
-    expect(container.textContent).toContain("Automatic PR review");
-    expect(container.textContent).toContain("On");
-    expect(container.textContent).not.toContain("agent-deleted");
-    expect(agentApiMocks.listAllAgents).not.toHaveBeenCalled();
-    expect(reviewerSwitch(container)).toBeNull();
-    expect(container.querySelector('[aria-label="Automatic PR review agent"]')).toBeNull();
-
-    await act(async () => root.unmount());
   });
 });

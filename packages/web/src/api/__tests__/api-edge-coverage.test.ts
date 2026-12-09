@@ -170,31 +170,12 @@ describe("GitHub API wrappers", () => {
   });
 });
 
-describe("Context enablement API", () => {
-  it("rejects a handoff from an incompatible Server protocol", async () => {
-    apiMock.get.mockResolvedValueOnce({
-      organizationId: "org-1",
-      teamDisplayName: "Acme",
-      role: "member",
-      provider: "claude-code",
-      intent: "onboarding",
-      command: "first-tree context enable",
-      workingDirectoryInstruction: "Run this in the target checkout.",
-    });
-    const { getContextEnablementHandoff } = await import("../context-enablement.js");
-
-    await expect(getContextEnablementHandoff("org-1", "claude-code", "onboarding")).rejects.toThrow();
-  });
-});
-
 describe("onboarding and campaign API wrappers", () => {
   it("swallows best-effort onboarding telemetry failures and posts required kickoff calls", async () => {
     apiMock.post
       .mockRejectedValueOnce(new Error("telemetry down"))
       .mockResolvedValueOnce({ completedAt: "2026-08-14T06:00:00.000Z" })
-      .mockResolvedValueOnce({ chatId: "chat-1" })
-      .mockResolvedValueOnce({ chatId: "chat-2" });
-    apiMock.get.mockResolvedValueOnce({ needsTreeSetup: true, hasTreeBinding: false, hasTreeSetupKickoff: true });
+      .mockResolvedValueOnce({ chatId: "chat-1" });
     const onboarding = await import("../onboarding-events.js");
     const agents = await import("../agents.js");
 
@@ -214,14 +195,6 @@ describe("onboarding and campaign API wrappers", () => {
     await expect(
       onboarding.postOnboardingStartChat({ agentUuid: "agent-1", bootstrap: "start", complete: true }),
     ).resolves.toEqual({ chatId: "chat-1" });
-    await expect(
-      onboarding.postTreeSetupStartChat({ organizationId: "org/id", agentUuid: "agent-1" }),
-    ).resolves.toEqual({ chatId: "chat-2" });
-    await expect(onboarding.getTreeSetupStatus("org/id")).resolves.toEqual({
-      needsTreeSetup: true,
-      hasTreeBinding: false,
-      hasTreeSetupStartChat: true,
-    });
 
     expect(apiMock.post).toHaveBeenNthCalledWith(1, "/me/onboarding/events", {
       event: "step_failed",
@@ -246,10 +219,6 @@ describe("onboarding and campaign API wrappers", () => {
       bootstrap: "start",
       complete: true,
     });
-    expect(apiMock.post).toHaveBeenNthCalledWith(4, "/orgs/org%2Fid/context-tree/setup-chat", {
-      agentUuid: "agent-1",
-    });
-    expect(apiMock.get).toHaveBeenCalledWith("/me/onboarding/tree-setup-status?organizationId=org%2Fid");
   });
 
   it("validates landing campaign start responses", async () => {

@@ -1,7 +1,6 @@
 import type {
   ContextTreeSnapshot,
   SetupActionKind,
-  SetupAutomaticReview,
   SetupBlocker,
   SetupCapabilityHealth,
   SetupContextTreeBinding,
@@ -171,11 +170,7 @@ const ACTION_DESTINATIONS = {
   connect_gitlab: "/settings/integrations/gitlab",
   configure_gitlab_webhook: "/settings/integrations/gitlab",
   repair_tree_binding: "/settings/context#binding",
-  open_tree_setup_chat: "/settings/context#binding",
-  select_review_agent: "/settings/context#automatic-review",
-  replace_review_agent: "/settings/context#automatic-review",
   open_agent_owner_flow: "/team",
-  manage_review_agent: "/settings/context#automatic-review",
   configure_github_app: "/settings/integrations/github",
   select_team_agent: "/settings/integrations/github#task-routing",
 } satisfies Record<SetupActionKind, string>;
@@ -186,11 +181,7 @@ const ACTION_LABELS = {
   connect_gitlab: "Connect GitLab",
   configure_gitlab_webhook: "Set up GitLab",
   repair_tree_binding: "Repair",
-  open_tree_setup_chat: "Open setup chat",
-  select_review_agent: "Choose reviewer",
-  replace_review_agent: "Replace reviewer",
   open_agent_owner_flow: "Manage agents",
-  manage_review_agent: "Manage reviewer",
   configure_github_app: "Configure GitHub App",
   select_team_agent: "Choose GitHub Task Agent",
 } satisfies Record<SetupActionKind, string>;
@@ -392,95 +383,6 @@ function contextTreeAction(contextTree: Fact<ContextTreeFact>, isAdmin: boolean)
   return isAdmin ? { label: "Manage", to: "/settings/context" } : { label: "View", to: "/context" };
 }
 
-function reviewDiagnosticDetail(review: SetupAutomaticReview, isAdmin: boolean): string | undefined {
-  const healthDetail =
-    review.adoption === "disabled"
-      ? review.health === "pending_verification"
-        ? "Reviewer verification pending"
-        : review.health === "degraded"
-          ? "Reviewer degraded"
-          : review.health === "unavailable"
-            ? "Reviewer unavailable"
-            : null
-      : null;
-  const issues = blockerDetail(review.blockers, isAdmin);
-  return [healthDetail, issues].filter((item): item is string => Boolean(item)).join(" · ") || undefined;
-}
-
-function reviewStatus(review: SetupAutomaticReview, isAdmin: boolean): SetupRowModel["status"] {
-  if (review.adoption === "unavailable") {
-    return { label: "Available after Context Tree", kind: "optional" };
-  }
-  if (review.adoption === "disabled") {
-    const reviewer = review.reviewerAgent ? `Reviewer · ${review.reviewerAgent.displayName}` : null;
-    const diagnostic = reviewDiagnosticDetail(review, isAdmin);
-    const detail = [reviewer, diagnostic, "Optional"].filter((item): item is string => Boolean(item)).join(" · ");
-    return { label: "Off", detail, kind: "optional" };
-  }
-
-  const reviewer = review.reviewerAgent ? `Reviewer · ${review.reviewerAgent.displayName}` : null;
-  const issues = blockerDetail(review.blockers, isAdmin);
-  const detail = [reviewer, issues].filter((item): item is string => Boolean(item)).join(" · ") || undefined;
-  if (review.health === "ready") return { label: "On", detail, kind: "ready" };
-  const hasAdminOwnedBlocker = hasAdminBlocker(review.blockers);
-  const adminAttention = isAdmin && hasAdminOwnedBlocker;
-  const inactiveKind: SetupStatusKind = adminAttention ? "attention" : hasAdminOwnedBlocker ? "blocked" : "neutral";
-  if (review.health === "pending_verification") {
-    return { label: "Verification pending", detail, kind: adminAttention ? "attention" : "pending" };
-  }
-  if (review.health === "degraded") {
-    return { label: "Degraded", detail, kind: inactiveKind };
-  }
-  if (review.health === "unavailable") {
-    return {
-      label: hasAdminBlocker(review.blockers) && isAdmin ? "Needs attention" : "Service unavailable",
-      detail,
-      kind: inactiveKind,
-    };
-  }
-  return { label: "Status unknown", detail, kind: "unknown" };
-}
-
-function combineContextTreeAndReviewStatus(
-  contextStatus: SetupRowModel["status"],
-  automaticReviewStatus: SetupRowModel["status"],
-  automaticReviewDiagnostic: string | undefined,
-): SetupRowModel["status"] {
-  if (
-    !["ready", "pending"].includes(contextStatus.kind) ||
-    automaticReviewStatus.label === "Available after Context Tree"
-  ) {
-    return contextStatus;
-  }
-
-  const repository = contextStatus.detail?.split(" · ")[0];
-  const reviewSummary =
-    automaticReviewStatus.label === "On"
-      ? "Review on"
-      : automaticReviewStatus.label === "Off"
-        ? "Review off"
-        : `Review ${automaticReviewStatus.label.toLowerCase()}`;
-
-  if (!["On", "Off"].includes(automaticReviewStatus.label)) {
-    return {
-      label: reviewSummary,
-      detail: [automaticReviewDiagnostic, repository, `Context Tree ${contextStatus.label.toLowerCase()}`]
-        .filter((item): item is string => Boolean(item))
-        .join(" · "),
-      kind: automaticReviewStatus.kind,
-    };
-  }
-
-  return {
-    ...contextStatus,
-    detail: automaticReviewDiagnostic
-      ? [reviewSummary, automaticReviewDiagnostic, repository]
-          .filter((item): item is string => Boolean(item))
-          .join(" · ")
-      : [repository, reviewSummary].filter((item): item is string => Boolean(item)).join(" · "),
-  };
-}
-
 /**
  * Converts server-backed facts into the stable Setup rows. Keeping this
  * pure makes the role and optional-state rules independently testable.
@@ -538,12 +440,6 @@ export function buildSetupRows(facts: SetupFacts): SetupRowModel[] {
       : facts.capabilities.state === "error"
         ? unknownStatus()
         : providerSummary(facts.capabilities.value.repositoryAutomation.providers, isAdmin);
-  const automaticReviewStatus =
-    facts.capabilities.state === "loading"
-      ? loadingStatus()
-      : facts.capabilities.state === "error"
-        ? unknownStatus()
-        : reviewStatus(facts.capabilities.value.contextTree.automaticReview, isAdmin);
 
   return [
     {
@@ -625,11 +521,7 @@ export function buildSetupRows(facts: SetupFacts): SetupRowModel[] {
       title: "Context Tree",
       description: "Shared decisions and constraints available to agents.",
       icon: GitFork,
-      status: combineContextTreeAndReviewStatus(
-        contextTreeStatus(contextTree, capabilities?.contextTree.blockers ?? [], isAdmin),
-        automaticReviewStatus,
-        capabilities ? reviewDiagnosticDetail(capabilities.contextTree.automaticReview, isAdmin) : undefined,
-      ),
+      status: contextTreeStatus(contextTree, capabilities?.contextTree.blockers ?? [], isAdmin),
       action: contextTreeAction(contextTree, isAdmin),
     },
   ];
@@ -743,10 +635,6 @@ export function SettingsSetupPage() {
     }
     if (location.hash === "#context-tree") {
       navigate("/settings/context#binding", { replace: true });
-      return;
-    }
-    if (location.hash === "#automatic-review") {
-      navigate("/settings/context#automatic-review", { replace: true });
     }
   }, [location.hash, navigate]);
 

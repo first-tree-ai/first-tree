@@ -99,11 +99,6 @@ export const COPY = {
     // 3" read as confusing progress-within-progress. `phases` is gone.)
     cta: "Install First Tree on GitHub",
     waiting: "Waiting for GitHub…",
-    // Context-tab build entry sends GitHub install + connect to Settings → GitHub
-    // (the single place that binds an installation to the team) rather than doing
-    // it inline, so the whole flow lives in one place. See context-tree-build-entry.tsx.
-    connectInSettings: "Connect GitHub in Settings",
-    connectInSettingsHint: "Install and connect there, then come back to build.",
     /** Post-install confirmation. The account a GitHub App is installed on is
         set by whoever's github.com session was active at install time — which
         is NOT necessarily the account the user signed into First Tree with. So
@@ -282,13 +277,6 @@ export const COPY = {
       cta: "Set up my agent",
       readyCta: "Create my agent",
     },
-    byo: {
-      description: "Add this team's Context Tree to one local project in Claude Code or Codex.",
-      cta: "Use the Context Tree in Claude Code or Codex",
-      checkingCta: "Checking Context Tree access…",
-      error: "Couldn't check this option just now.",
-      retry: "Try Context Tree access again",
-    },
     pickTitle: "Pick a team agent",
     pickWhy: "Team agents are already set up by your team. Choose one to start chatting—nothing to install.",
     continueTitle: "Continue without your own agent",
@@ -306,25 +294,6 @@ export const COPY = {
     pickError: "Couldn't load your team's agents just now.",
     pickRetry: "Try again",
     pickBack: "Back",
-    byoSetupTitle: "Set up in your coding agent",
-    byoSetupWhy:
-      "Open Claude Code or Codex in the local project you want to work on, then paste one prompt. The project may be an ordinary folder with zero, one, or many source repositories.",
-    byoBoundary:
-      "This does not create a First Tree agent. Your coding-agent conversation stays outside First Tree Chat.",
-    byoPreparingPrompt: "Preparing your setup prompt…",
-    byoPromptTitle: "Setup prompt",
-    byoPromptMeta: (provider: string, team: string) => `${provider} for ${team}`,
-    byoPromptSummary:
-      "Connects this computer if needed, enables Team Context for this local project, and verifies setup automatically.",
-    byoCopyPrompt: "Copy setup prompt",
-    byoViewPrompt: "View full prompt",
-    byoPasteToContinue: (provider: string) =>
-      `Paste into ${provider} opened at the project you want to use. Setup and verification happen there.`,
-    byoCopyFailed: "Couldn't copy automatically. Open the full prompt and copy it manually.",
-    byoUnavailable: "Needs Admin: your Team's Context Tree setup is not ready yet.",
-    byoHandoffError: "Couldn't prepare the setup prompt just now. Try again.",
-    byoRetryPrompt: "Try again",
-    byoReturnToFirstTree: "Return to First Tree",
   },
   /** failure recovery, shared */
   errors: {
