@@ -24,9 +24,9 @@ import { stampOnboardingCompleted } from "./onboarding-completion.js";
  * Shared idempotency key for the Agent's own Feishu CLI setup Task.
  *
  * The Task is a system mechanism, not a step the member performs, so every way
- * of reaching it — the automatic OpenTag preparation, a reload, a second tab,
- * a retry, and the permanent Agent Detail repair action — has to converge on
- * one conversation instead of leaving a trail of identical Tasks.
+ * of reaching it — the Agent Detail repair action, a reload, a second tab,
+ * and a retry — has to converge on one conversation instead of leaving a
+ * trail of identical Tasks.
  *
  * The Client is part of the key because the capability the Task establishes is
  * a fact about one machine: moving the Agent to another Computer genuinely

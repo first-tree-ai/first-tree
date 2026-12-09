@@ -77,22 +77,8 @@ and the adjacent campaign quickstart handoff.
   `complete` when both are present; the kickoff key stays the normal
   `<humanAgent>:<agent>:onboarding` key, so a team-agent start and a later
   personal-agent start-chat are distinct chats.
-- OpenTag Feishu completion uses the separate Agent-scoped
-  `POST /api/v1/agents/:uuid/feishu-binding/onboarding-completed` contract.
-  Its strict empty body deliberately carries no organization, Client, binding,
-  or readiness snapshot. The server resolves the exact managing membership
-  from the Agent resource and, in one short transaction, locks and validates
-  the membership, active non-human Agent, current usable and connected Bot
-  binding with a live ownership lease, and the Agent's current non-retired
-  Client with `lark-cli.available=true` before writing the membership completion
-  and suppressor stamps. An already completed membership returns its original
-  timestamp without rechecking later operational degradation.
 - The generic `POST /api/v1/me/onboarding-completed` endpoint and kickoff
-  `stamp="completed"` remain compatible completion paths for non-OpenTag
-  journeys. All three paths share the same membership completion writer, but
-  only the Agent-scoped Feishu path has the provider-readiness transaction.
-  No persistent readiness model is introduced; current Agent, Bot binding, and
-  Client metadata remain the authoritative facts.
+  `stamp="completed"` share the same membership completion writer.
 - A campaign result action carries `campaignAction: { campaign, repoSlug }`
   through either `/me/onboarding/kickoff` or the already-onboarded direct task
   path (`POST /api/v1/orgs/:orgId/chats`). Both endpoints compose the same
@@ -103,9 +89,9 @@ and the adjacent campaign quickstart handoff.
   accepted request field. An onboarding action still stamps completion like any
   onboarding kickoff.
 - The Agent's own Feishu CLI setup Task shares this column under the
-  `<humanAgent>:<agent>:<client|"unbound">:feishu-cli` key, so the automatic
-  OpenTag preparation, a reload, an extra tab, an explicit retry, and the
-  permanent Agent Detail repair action all converge on one private conversation;
+  `<humanAgent>:<agent>:<client|"unbound">:feishu-cli` key, so the Agent
+  Detail repair action, a reload, an extra tab, and an explicit retry all
+  converge on one private conversation;
   moving the Agent to another Computer is a different machine to check and earns
   its own Task. The surface token stays last because `clients.id` is
   client-supplied text and this column is also read by suffix (below) — an
