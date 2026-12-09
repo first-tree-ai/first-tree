@@ -1,3 +1,8 @@
+---
+title: "Proxy & network egress (daemon behind a firewall)"
+description: "Running the background daemon behind a proxy or firewall."
+---
+
 # Proxy & network egress (daemon behind a firewall)
 
 First Tree's background daemon (launchd on macOS, systemd on Linux,

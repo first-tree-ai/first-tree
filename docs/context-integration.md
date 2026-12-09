@@ -1,3 +1,8 @@
+---
+title: "External Context Integration"
+description: "How an existing Claude Code or Codex session uses the Context Trees a person has authorized: support matrix, activation choices, and lifecycle."
+---
+
 # External Context Integration
 
 First Tree Context integration lets an existing Claude Code or Codex session use

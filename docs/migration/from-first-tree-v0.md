@@ -1,3 +1,8 @@
+---
+title: "Migrating from `first-tree@0.4.x` to `first-tree@1.0.0`"
+description: "Upgrading from the v0.4.x Context Tree CLI to first-tree 1.0."
+---
+
 # Migrating from `first-tree@0.4.x` to `first-tree@1.0.0`
 
 If you were using the Context Tree CLI published as `first-tree`

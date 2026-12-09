@@ -1,8 +1,13 @@
+---
+title: "Local GitHub App Setup"
+description: "Setting up a GitHub App for local development that needs real GitHub integration."
+---
+
 # Local GitHub App Setup
 
 Use this guide only when local development needs real GitHub integration. Basic
 server, web, CLI, and database work can use the dev callback described in
-[../../DEVELOPMENT.md](../../DEVELOPMENT.md) instead.
+[DEVELOPMENT.md](https://github.com/first-tree-ai/first-tree/blob/main/DEVELOPMENT.md) instead.
 
 ## When This Is Required
 

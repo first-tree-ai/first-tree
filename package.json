@@ -18,6 +18,7 @@
     "test": "turbo run test",
     "coverage": "turbo run coverage",
     "coverage:summary": "node scripts/coverage-summary.mjs",
+    "check:docs-tree": "pnpm --filter @first-tree/client exec context-tree verify --tree-path ../../docs",
     "validate:skill": "for d in ./skills/*/ ./skill-variants/*/*/; do python3 ./scripts/quick_validate_skill.py \"$d\" || exit 1; done"
   },
   "devDependencies": {

@@ -1,3 +1,8 @@
+---
+title: "Onboarding Kickoff Contract"
+description: "Contract for Web-created onboarding kickoff chats and the client inbound prompt formatting."
+---
+
 # Onboarding Kickoff Contract
 
 This note defines the current contract for web-created onboarding kickoff chats

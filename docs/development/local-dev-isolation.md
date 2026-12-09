@@ -1,3 +1,8 @@
+---
+title: "Local development with isolation from prod / staging"
+description: "Running an in-tree CLI next to prod or staging installs without sharing state."
+---
+
 # Local development with isolation from prod / staging
 
 This repo's CLI is a long-running background service on the developer's
@@ -89,7 +94,7 @@ service; the per-home owner lock remains the final authority.
 publish). All downstream identifiers — npm package name, bin name,
 default home, default server URL, service unit, launchd label — derive
 from this single value via `getChannelConfig` in
-[`packages/shared/src/channel/`](../../packages/shared/src/channel/index.ts).
+[`packages/shared/src/channel/`](https://github.com/first-tree-ai/first-tree/blob/main/packages/shared/src/channel/index.ts).
 
 `apps/cli/src/core/channel-env.ts` runs as the very first import in the
 CLI entry. It sets `process.env.FIRST_TREE_HOME` from the channel's
@@ -107,7 +112,7 @@ always carries the dev shape (`name: "first-tree-dev"`, bin
 
 `UpdateManager` keeps polling the server for a target version. The
 client-side guard in
-[`apps/cli/src/core/update.ts`](../../apps/cli/src/core/update.ts) refuses
+[`apps/cli/src/core/update.ts`](https://github.com/first-tree-ai/first-tree/blob/main/apps/cli/src/core/update.ts) refuses
 to install a version whose channel does not match this binary's
 channel — `inferChannelFromVersion("0.5.2-staging.42.1") === "staging"`,
 so a prod CLI told to install that target logs an error and skips.

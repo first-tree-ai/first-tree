@@ -1,3 +1,8 @@
+---
+title: "HTTP Path Conventions"
+description: "HTTP route classification, JWT auth, scope helpers, and multi-org behavior; the single source of truth for server routes."
+---
+
 # HTTP Path Conventions
 
 > **Read this first** if your work touches any of:
