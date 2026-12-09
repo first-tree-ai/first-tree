@@ -498,9 +498,9 @@ tasks retain their separate compatibility fallback.
 
 | Concern | File |
 |---|---|
-| Follow / unfollow service | [`packages/server/src/services/github-entity-follow.ts`](https://github.com/first-tree-ai/first-tree/blob/main/packages/server/src/services/github-entity-follow.ts) |
-| Binding pair + idempotent insert | [`packages/server/src/services/github-entity-chat.ts`](https://github.com/first-tree-ai/first-tree/blob/main/packages/server/src/services/github-entity-chat.ts) |
-| Audience / target resolution | [`packages/server/src/services/github-audience.ts`](https://github.com/first-tree-ai/first-tree/blob/main/packages/server/src/services/github-audience.ts) |
+| Follow / unfollow service | [`packages/server/src/services/scm/github/entity-follow.ts`](https://github.com/first-tree-ai/first-tree/blob/main/packages/server/src/services/scm/github/entity-follow.ts) |
+| Binding pair + idempotent insert | [`packages/server/src/services/scm/github/entity-chat.ts`](https://github.com/first-tree-ai/first-tree/blob/main/packages/server/src/services/scm/github/entity-chat.ts) |
+| Audience / target resolution | [`packages/server/src/services/scm/github/audience.ts`](https://github.com/first-tree-ai/first-tree/blob/main/packages/server/src/services/scm/github/audience.ts) |
 | Mapping schema | [`packages/server/src/db/schema/github-entity-chat-mappings.ts`](https://github.com/first-tree-ai/first-tree/blob/main/packages/server/src/db/schema/github-entity-chat-mappings.ts) |
 | Agent decision guide | Generated briefing `## GitHub Entity Attention` |
 
