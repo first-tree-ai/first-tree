@@ -189,27 +189,12 @@ video[data-onboarding-orientation-video]::cue {
   --text-display--letter-spacing: -0.02em;
   --text-display--font-weight: 600;
 
-  /* OpenTag's approved Desktop first-run hierarchy. This is a product utility
-     display tier, intentionally larger than ordinary dashboard chrome. */
-  --text-opentag-display: clamp(3.25rem, 4.4vw, 4rem);
-  --text-opentag-display--line-height: 1.08;
-  --text-opentag-display--letter-spacing: -0.035em;
-  --text-opentag-display--font-weight: 700;
-
-  --text-opentag-action: 16px;
-  --text-opentag-action--line-height: 1.5;
-  --text-opentag-action--font-weight: 400;
-
   /* ---- Radius scale -------------------------------------------------------- */
   /* Semantic radii. Prefer these over --radius-sm/md/lg (shadcn legacy). */
   --radius-chip: 3px;
   --radius-input: 4px;
   --radius-panel: 6px;
   --radius-dialog: 8px;
-  /* Locked OpenTag product-surface radii; kept page-specific so the compact
-     dashboard surface scale remains unchanged. */
-  --radius-opentag-cta: 12px;
-  --radius-opentag-action: 14px;
   /* Fully-round — pills, circular discs/dots, avatar rings. The one radius that
      isn't surface-importance-ascending; it means "capsule/circle", not a size. */
   --radius-full: 9999px;
@@ -329,41 +314,6 @@ video[data-onboarding-orientation-video]::cue {
   --brand-dim: oklch(0.62 0.14 150);
   --brand-bg: oklch(0.72 0.17 150 / 0.12);
   --brand-ring: oklch(0.72 0.17 150 / 0.3);
-
-  /* OpenTag Desktop first-run composition. The flow is deliberately pinned to
-     its white / off-black / lime artifact world rather than inheriting app
-     chrome elevation. */
-  --opentag-bg: oklch(1 0 0);
-  --opentag-action: oklch(0.13 0 0);
-  --opentag-action-fg: oklch(0.98 0 0);
-  --opentag-action-muted: oklch(0.84 0 0);
-  --opentag-accent: oklch(0.8183 0.219 130.77);
-  --opentag-accent-hover: oklch(0.7592 0.2079 131.81);
-  --opentag-accent-fg: oklch(0.13 0 0);
-  --opentag-page-max: 85rem;
-  --opentag-page-gutter: var(--sp-10);
-  --opentag-story-width: 38rem;
-  --opentag-flow-width: 42rem;
-  --opentag-grid-columns: minmax(0, var(--opentag-story-width)) minmax(0, var(--opentag-flow-width));
-  --opentag-column-gap: 5.5rem;
-  --opentag-content-top: clamp(6rem, 16vh, 10.5rem);
-  --opentag-identity-top: var(--sp-12);
-  --opentag-status-bottom: var(--sp-10);
-  --opentag-status-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  --opentag-status-picker-columns: var(--opentag-status-columns);
-  --opentag-status-gap: var(--sp-3);
-  --opentag-status-item-gap: var(--sp-2);
-  --opentag-status-dot-size: var(--sp-3);
-  --opentag-status-row-height: var(--sp-5);
-  --opentag-picker-max-height: 10.5rem;
-  --opentag-picker-anchor-gap: var(--sp-1);
-  --opentag-picker-viewport-margin: var(--sp-2);
-  --opentag-picker-shift: 0;
-  --opentag-action-height: 8.5rem;
-  --opentag-action-qr-height: 21.75rem;
-  --opentag-action-padding: var(--sp-8);
-  --opentag-cta-height: 3.5rem;
-  --opentag-qr-size: 13.5rem;
 
   /* Primary — the neutral action/active color. Near-black ink in light mode,
      near-white in dark (inverts in .dark below). Drives primary buttons,
@@ -643,77 +593,6 @@ video[data-onboarding-orientation-video]::cue {
   --lvl4: var(--brand);
 }
 
-.opentag-primary-action {
-  background: var(--opentag-accent);
-  color: var(--opentag-accent-fg);
-}
-
-.opentag-primary-action:hover {
-  background: var(--opentag-accent-hover);
-}
-
-.opentag-statuses {
-  margin-bottom: var(--opentag-status-bottom);
-}
-
-.opentag-statuses[data-opentag-runtime-picker="true"] {
-  --opentag-status-columns: var(--opentag-status-picker-columns);
-}
-
-.opentag-status-label {
-  line-height: var(--opentag-status-row-height);
-}
-
-.opentag-choice-panel {
-  transform: translateY(calc(var(--opentag-picker-shift) * 1px));
-}
-
-.opentag-choice-list {
-  max-height: calc(var(--opentag-picker-max-height) - var(--sp-6));
-  overflow-y: auto;
-}
-
-.opentag-picker-placement {
-  position: absolute;
-  width: 0;
-  height: 0;
-  scroll-margin-top: var(--opentag-picker-anchor-gap);
-  scroll-margin-bottom: var(--opentag-picker-viewport-margin);
-}
-
-/* OpenTag remains a Desktop-only flow, but its asymmetric composition must
-   stay usable on common narrow laptop viewports. Keep these adjustments local
-   to the product surface rather than changing dashboard breakpoints. */
-@media (max-width: 88rem) {
-  [data-opentag-theme="light"] {
-    --opentag-page-gutter: var(--sp-4);
-    --opentag-grid-columns: minmax(0, 0.72fr) minmax(0, 1fr);
-    --opentag-column-gap: var(--sp-4);
-    --opentag-status-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
-    --opentag-status-picker-columns: var(--opentag-status-columns);
-    --opentag-status-gap: var(--sp-3);
-    --opentag-status-item-gap: var(--sp-2);
-    --opentag-action-padding: var(--sp-7);
-  }
-
-  .opentag-choice-trigger--compact .opentag-choice-label {
-    display: none;
-  }
-}
-
-@media (max-width: 68rem) {
-  [data-opentag-theme="light"] {
-    --opentag-page-gutter: var(--sp-4);
-    --opentag-column-gap: var(--sp-3);
-    --opentag-status-columns: minmax(0, 0.93fr) minmax(0, 1.07fr);
-    --opentag-status-picker-columns: minmax(0, 0.72fr) minmax(0, 1fr);
-    --opentag-status-gap: var(--sp-2);
-    --opentag-status-item-gap: var(--sp-1);
-    --opentag-action-padding: var(--sp-6);
-    --opentag-qr-size: 10rem;
-  }
-}
-
 /* ============================================================================
    Marketing surface — pins the public landing page to the first-tree.ai
    palette regardless of the dashboard's light/dark toggle. The cloud /
@@ -827,50 +706,6 @@ video[data-onboarding-orientation-video]::cue {
   --lvl2: oklch(0.44 0.1 150);
   --lvl3: oklch(0.58 0.14 150);
   --lvl4: var(--brand);
-}
-
-/* OpenTag is an intentionally fixed white first-run artifact. Scope the full
-   light semantic palette to its wrapper so a persisted root `.dark` preference
-   cannot turn inherited text, inputs, borders, feedback, or native controls
-   into light-on-white UI. Global theme behavior remains unchanged. */
-[data-opentag-theme="light"] {
-  --bg: oklch(0.985 0 0);
-  --bg-raised: oklch(1 0 0);
-  --bg-sunken: oklch(0.965 0 0);
-  --bg-card: oklch(1 0 0);
-  --bg-hover: oklch(0.95 0 0);
-  --bg-active: oklch(0.92 0 0);
-
-  --fg: oklch(0.18 0 0);
-  --fg-2: oklch(0.36 0 0);
-  --fg-3: oklch(0.52 0 0);
-  --fg-4: oklch(0.68 0 0);
-  --fg-confirm: color-mix(in oklch, var(--primary) 35%, var(--fg));
-
-  --border: oklch(0.9 0 0);
-  --border-strong: oklch(0.82 0 0);
-  --border-faint: oklch(0.94 0 0);
-
-  --primary: oklch(0.21 0 0);
-  --primary-hover: oklch(0.32 0 0);
-  --primary-on: oklch(0.99 0 0);
-  --ring: oklch(0.21 0 0 / 0.4);
-
-  --shadow-sm: 0 1px 2px oklch(0 0 0 / 0.06);
-  --shadow-md: 0 4px 12px oklch(0 0 0 / 0.08);
-  --shadow-md-up: 0 -4px 12px oklch(0 0 0 / 0.08);
-
-  --bg-error-soft: oklch(0.97 0.02 25);
-  --fg-error-strong: oklch(0.42 0.17 25);
-  --bg-warn-soft: oklch(0.97 0.04 58);
-  --fg-warn-strong: oklch(0.48 0.14 58);
-  --fg-needs-you-strong: oklch(0.48 0.14 75);
-  --bg-success-soft: oklch(0.96 0.04 150);
-  --fg-success-strong: oklch(0.42 0.12 150);
-  --bg-info-soft: oklch(0.96 0.03 245);
-  --fg-info-strong: oklch(0.45 0.14 245);
-
-  color-scheme: light;
 }
 
 @layer base {

@@ -1,10 +1,4 @@
-import {
-  completeFeishuOnboardingResponseSchema,
-  completeFeishuOnboardingSchema,
-  createFeishuSetupChatSchema,
-  MESSAGE_SOURCES,
-  startFeishuRegistrationSchema,
-} from "@first-tree/shared";
+import { createFeishuSetupChatSchema, MESSAGE_SOURCES, startFeishuRegistrationSchema } from "@first-tree/shared";
 import { desc, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { Database } from "../db/connection.js";
@@ -17,13 +11,12 @@ import {
   type TaskChatReuseContext,
 } from "../services/chat/conversation.js";
 import { sendMessage } from "../services/chat/message.js";
-import { completeFeishuOnboarding } from "../services/integrations/feishu/onboarding-completion.js";
 import { notifyRecipients } from "../services/notifier.js";
 import { feishuCliSetupKickoffKey } from "../services/onboarding-kickoff.js";
 
 /**
  * The Agent's own machine check for Feishu. It is deliberately ordinary work in
- * an ordinary Task: OpenTag and Agent Detail both ask for it, and the Agent
+ * an ordinary Task: Agent Detail asks for it, and the Agent
  * inspects its Computer, installs the official CLI, and verifies it.
  */
 const INSTALL_PROMPT = `请检查当前机器是否已安装飞书官方 lark-cli。如果没有，请根据当前 OS 和环境使用官方方式安装；不要擅自使用 sudo，遇到管理员权限时先询问我。安装后运行 lark-cli --version 和 lark-cli doctor 验证并回复结果。不要手工配置或输出 App Secret：需要调用 Bot 时，先用 First Tree 的 feishu credential-env 命令生成临时环境文件，source 后直接调用官方 lark-cli，并在完成后删除该临时文件。`;
@@ -70,9 +63,8 @@ async function createOrReuseFeishuCliSetupChat(
     organizationId: input.agent.organizationId,
     initialRecipientAgentIds: [input.agent.uuid],
     contextParticipantAgentIds: [],
-    // Create-or-reuse, because this is asked for automatically as well as by
-    // hand: OpenTag asks the moment the member commits to Feishu, and that
-    // request repeats on every reload, retry, and extra tab.
+    // Create-or-reuse, because the request can repeat on every reload, retry,
+    // and extra tab.
     onboardingKickoffKey: feishuCliSetupKickoffKey(input.humanAgentId, input.agent.uuid, input.agent.clientId),
     ...(input.retry
       ? { onTaskReuse: (tx: Database, context: TaskChatReuseContext) => askAgainInExistingTask(tx, input, context) }
@@ -156,27 +148,6 @@ export async function agentFeishuBindingRoutes(app: FastifyInstance): Promise<vo
       return reply.status(201).send({ binding });
     },
   );
-
-  app.post<{ Params: { uuid: string } }>("/:uuid/feishu-binding/onboarding-completed", async (request, reply) => {
-    const { agent, scope } = await requireAgentAccess(request, app.db, "manage");
-    completeFeishuOnboardingSchema.parse(request.body);
-    const completed = await completeFeishuOnboarding(app.db, {
-      userId: scope.userId,
-      organizationId: agent.organizationId,
-      agentUuid: agent.uuid,
-    });
-    if (completed.newlyCompleted) {
-      app.log.info(
-        { event: "onboarding.completed", userId: scope.userId, agentUuid: agent.uuid },
-        "onboarding funnel: OpenTag Feishu setup completed",
-      );
-    }
-    return reply.status(200).send(
-      completeFeishuOnboardingResponseSchema.parse({
-        completedAt: completed.completedAt.toISOString(),
-      }),
-    );
-  });
 
   app.delete<{ Params: { uuid: string } }>("/:uuid/feishu-binding", async (request, reply) => {
     await requireAgentAccess(request, app.db, "manage");

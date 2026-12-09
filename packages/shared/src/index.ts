@@ -87,13 +87,6 @@ export {
   segmentMentions,
   stripCode,
 } from "./mentions.js";
-// -- Authenticated OpenTag entry URL (browser route + OAuth `next`) --
-export {
-  OPENTAG_ENTRY_PATH,
-  type OpenTagEntryTarget,
-  opentagEntryPath,
-  parseOpenTagEntryPath,
-} from "./opentag-entry.js";
 // -- OAuth-callback open-redirect guard --
 export { DEFAULT_SAFE_REDIRECT, safeRedirectPath } from "./safe-redirect.js";
 export {
@@ -838,12 +831,8 @@ export {
   updateDocRequestSchema,
 } from "./schemas/document.js";
 export {
-  type CompleteFeishuOnboarding,
-  type CompleteFeishuOnboardingResponse,
   type CreateFeishuSetupChat,
   type CreateFeishuSetupChatResponse,
-  completeFeishuOnboardingResponseSchema,
-  completeFeishuOnboardingSchema,
   createFeishuSetupChatResponseSchema,
   createFeishuSetupChatSchema,
   FEISHU_REQUIRED_SCOPES,

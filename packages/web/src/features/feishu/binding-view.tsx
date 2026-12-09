@@ -6,13 +6,12 @@ import { getAgentFeishuBinding } from "../../api/agents.js";
 import { Button } from "../../components/ui/button.js";
 
 /**
- * Shared pieces for every surface that shows one Agent's Feishu Bot binding:
- * the Agent Detail Profile section and the focused OpenTag setup step.
+ * Shared pieces for surfaces that show one Agent's Feishu Bot binding.
  *
  * The binding itself — DTO, credentials, QR provisioning, connection — is
- * owned by the Feishu integration. What lives here is the read (so both
- * surfaces poll the same key at the same cadence and cannot drift apart) and
- * the two pieces of rendering that would otherwise be copied.
+ * owned by the Feishu integration. What lives here is the read (so every
+ * surface polls the same key at the same cadence and cannot drift apart) and
+ * the pieces of rendering that would otherwise be copied.
  */
 
 const PROVISIONING_POLL_MS = 2_000;

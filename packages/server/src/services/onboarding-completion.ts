@@ -1,4 +1,4 @@
-import { and, eq, isNull, type SQL } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Database } from "../db/connection.js";
 import { members } from "../db/schema/members.js";
 
@@ -9,28 +9,12 @@ export type OnboardingCompletionStamp = {
   newlyCompleted: boolean;
 };
 
-type ConditionalStampOptions = {
-  condition: SQL;
-};
-
 /** The only writer for the membership onboarding-completion invariant. */
-export function stampOnboardingCompleted(
-  db: OnboardingCompletionDb,
-  memberId: string,
-  now?: Date,
-): Promise<OnboardingCompletionStamp>;
-export function stampOnboardingCompleted(
-  db: OnboardingCompletionDb,
-  memberId: string,
-  now: Date,
-  options: ConditionalStampOptions,
-): Promise<OnboardingCompletionStamp | null>;
 export async function stampOnboardingCompleted(
   db: OnboardingCompletionDb,
   memberId: string,
   now = new Date(),
-  options?: ConditionalStampOptions,
-): Promise<OnboardingCompletionStamp | null> {
+): Promise<OnboardingCompletionStamp> {
   const [completed] = await db
     .update(members)
     .set({
@@ -38,7 +22,7 @@ export async function stampOnboardingCompleted(
       onboardingSuppressedAt: now,
       onboardingSuppressedReason: "completed",
     })
-    .where(and(eq(members.id, memberId), isNull(members.onboardingCompletedAt), options?.condition))
+    .where(and(eq(members.id, memberId), isNull(members.onboardingCompletedAt)))
     .returning({ completedAt: members.onboardingCompletedAt });
   if (completed?.completedAt) {
     return { completedAt: completed.completedAt, newlyCompleted: true };
@@ -50,7 +34,6 @@ export async function stampOnboardingCompleted(
     .where(eq(members.id, memberId))
     .limit(1);
   if (!existing?.completedAt) {
-    if (options) return null;
     throw new Error(`Membership "${memberId}" disappeared while stamping onboarding completion`);
   }
   return { completedAt: existing.completedAt, newlyCompleted: false };

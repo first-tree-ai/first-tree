@@ -1,7 +1,7 @@
 # Official Agent Template catalog
 
-`official-agent-templates.json` is the reviewed source for the three OpenTag
-launch Templates. Each entry is a strict `CreateAgentTemplate` payload and is
+`official-agent-templates.json` is the reviewed source for the official launch
+Templates. Each entry is a strict `CreateAgentTemplate` payload and is
 validated by shared contract tests before it can be published.
 
 Publishing uses the existing governed catalog API. The access JWT must belong

@@ -56,7 +56,7 @@ describe("official Agent Template catalog publisher", () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ templates: [] }));
 
     const result = await syncOfficialAgentTemplateCatalog({
-      baseUrl: "https://opentag.example",
+      baseUrl: "https://catalog.example",
       accessToken: "publisher-token",
       definitions: [DEFINITION],
       apply: false,
@@ -66,7 +66,7 @@ describe("official Agent Template catalog publisher", () => {
     expect(result).toEqual([{ slug: DEFINITION.slug, action: "would-create-and-publish" }]);
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith(
-      "https://opentag.example/api/v1/internal/agent-templates",
+      "https://catalog.example/api/v1/internal/agent-templates",
       expect.objectContaining({ headers: expect.objectContaining({ authorization: "Bearer publisher-token" }) }),
     );
   });
@@ -81,7 +81,7 @@ describe("official Agent Template catalog publisher", () => {
       .mockResolvedValueOnce(jsonResponse(active));
 
     const result = await syncOfficialAgentTemplateCatalog({
-      baseUrl: "https://opentag.example/",
+      baseUrl: "https://catalog.example/",
       accessToken: "publisher-token",
       definitions: [DEFINITION],
       apply: true,
@@ -89,13 +89,13 @@ describe("official Agent Template catalog publisher", () => {
     });
 
     expect(result).toEqual([{ slug: DEFINITION.slug, action: "created-and-published" }]);
-    expect(fetcher.mock.calls[1]?.[0]).toBe("https://opentag.example/api/v1/internal/agent-templates");
+    expect(fetcher.mock.calls[1]?.[0]).toBe("https://catalog.example/api/v1/internal/agent-templates");
     const createRequest = fetcher.mock.calls[1]?.[1];
     expect(createRequest).toEqual(expect.objectContaining({ method: "POST" }));
     expect(JSON.parse(String(createRequest?.body))).toEqual(DEFINITION);
     expect(fetcher).toHaveBeenNthCalledWith(
       3,
-      `https://opentag.example/api/v1/internal/agent-templates/${draft.id}/publish`,
+      `https://catalog.example/api/v1/internal/agent-templates/${draft.id}/publish`,
       expect.objectContaining({ method: "POST", body: JSON.stringify({ expectedUpdatedAt: draft.updatedAt }) }),
     );
   });
@@ -104,7 +104,7 @@ describe("official Agent Template catalog publisher", () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ templates: [detail()] }));
 
     const result = await syncOfficialAgentTemplateCatalog({
-      baseUrl: "https://opentag.example",
+      baseUrl: "https://catalog.example",
       accessToken: "publisher-token",
       definitions: [DEFINITION],
       apply: true,
@@ -124,7 +124,7 @@ describe("official Agent Template catalog publisher", () => {
       .mockResolvedValueOnce(jsonResponse(updated));
 
     const result = await syncOfficialAgentTemplateCatalog({
-      baseUrl: "https://opentag.example",
+      baseUrl: "https://catalog.example",
       accessToken: "publisher-token",
       definitions: [DEFINITION],
       apply: true,
@@ -132,7 +132,7 @@ describe("official Agent Template catalog publisher", () => {
     });
 
     expect(result).toEqual([{ slug: DEFINITION.slug, action: "updated" }]);
-    expect(fetcher.mock.calls[1]?.[0]).toBe(`https://opentag.example/api/v1/internal/agent-templates/${stored.id}`);
+    expect(fetcher.mock.calls[1]?.[0]).toBe(`https://catalog.example/api/v1/internal/agent-templates/${stored.id}`);
     const updateRequest = fetcher.mock.calls[1]?.[1];
     expect(updateRequest).toEqual(expect.objectContaining({ method: "PATCH" }));
     expect(JSON.parse(String(updateRequest?.body))).toEqual({
@@ -155,7 +155,7 @@ describe("official Agent Template catalog publisher", () => {
       .mockResolvedValueOnce(jsonResponse(active));
 
     const result = await syncOfficialAgentTemplateCatalog({
-      baseUrl: "https://opentag.example",
+      baseUrl: "https://catalog.example",
       accessToken: "publisher-token",
       definitions: [DEFINITION],
       apply: true,
@@ -166,7 +166,7 @@ describe("official Agent Template catalog publisher", () => {
     expect(fetcher.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ method: "PATCH" }));
     expect(fetcher).toHaveBeenNthCalledWith(
       3,
-      `https://opentag.example/api/v1/internal/agent-templates/${stored.id}/publish`,
+      `https://catalog.example/api/v1/internal/agent-templates/${stored.id}/publish`,
       expect.objectContaining({ method: "POST", body: JSON.stringify({ expectedUpdatedAt: NEXT_TOKEN }) }),
     );
   });
@@ -179,7 +179,7 @@ describe("official Agent Template catalog publisher", () => {
       .mockResolvedValueOnce(jsonResponse(detail()));
 
     const result = await syncOfficialAgentTemplateCatalog({
-      baseUrl: "https://opentag.example",
+      baseUrl: "https://catalog.example",
       accessToken: "publisher-token",
       definitions: [DEFINITION],
       apply: true,
@@ -189,7 +189,7 @@ describe("official Agent Template catalog publisher", () => {
     expect(result).toEqual([{ slug: DEFINITION.slug, action: "published" }]);
     expect(fetcher).toHaveBeenNthCalledWith(
       2,
-      `https://opentag.example/api/v1/internal/agent-templates/${draft.id}/publish`,
+      `https://catalog.example/api/v1/internal/agent-templates/${draft.id}/publish`,
       expect.objectContaining({ method: "POST", body: JSON.stringify({ expectedUpdatedAt: TOKEN }) }),
     );
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -202,7 +202,7 @@ describe("official Agent Template catalog publisher", () => {
 
     await expect(
       syncOfficialAgentTemplateCatalog({
-        baseUrl: "https://opentag.example",
+        baseUrl: "https://catalog.example",
         accessToken: "publisher-token",
         definitions: [DEFINITION],
         apply: true,

@@ -86,8 +86,8 @@ describe("identiconSvg — SVG serialization", () => {
   });
 
   it("sets svg width/height only when size is given", () => {
-    const openTag = (svg: string): string => svg.slice(0, svg.indexOf(">"));
-    expect(openTag(identiconSvg("alice"))).not.toContain("width=");
-    expect(openTag(identiconSvg("alice", { size: 64 }))).toContain('width="64"');
+    const openingTag = (svg: string): string => svg.slice(0, svg.indexOf(">"));
+    expect(openingTag(identiconSvg("alice"))).not.toContain("width=");
+    expect(openingTag(identiconSvg("alice", { size: 64 }))).toContain('width="64"');
   });
 });
