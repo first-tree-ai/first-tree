@@ -36,7 +36,6 @@ import {
   resolveSenderLabel,
 } from "./agent-io.js";
 import { findAttachmentFile, writeAttachmentFile } from "./attachment-store.js";
-import type { ContextTreeBinding } from "./bootstrap.js";
 import type { SessionConfig } from "./config.js";
 import {
   applyContextSourceToHandlerConfig,
@@ -44,6 +43,7 @@ import {
   type ContextSourceAdmissionSnapshot,
   captureContextSourceAdmission,
   contextSourceFromHandlerConfig,
+  isAuthoritativeNone,
 } from "./context-source.js";
 import type { SelfFence } from "./doc-snapshots.js";
 import { clampRetryAttempt } from "./error-taxonomy.js";
@@ -377,16 +377,8 @@ type SessionRuntimeConfig = {
    * callback is agent-wide and must coalesce concurrent chat failures.
    */
   recoverRuntimeSessionProof?: (reasonCode: string) => Promise<void>;
-  /** Resolve and authorize the agent's current remote/local/none Context source. */
+  /** Resolve and authorize the agent's current external/none Context source. */
   resolveContextSource?: () => Promise<ContextSource>;
-  /**
-   * Resolver for the agent's Context Tree binding, used to lazily upgrade a
-   * tree-LESS slot to tree-bound at session start (new-tree onboarding sets the
-   * org `context_tree` only after the slot starts). Defaults to a live
-   * `resolveAgentContextTreeBinding(sdk, workspaceRoot)` — pure config
-   * resolution, no git; injected as a stub in tests to avoid the HTTP probe.
-   */
-  resolveContextTreeBinding?: () => Promise<ContextTreeBinding | null>;
   /** Callback when a session state changes (per-session granularity). */
   onStateChange?: (chatId: string, state: SessionState) => void;
   /** Callback when aggregated runtime state changes. */
@@ -2418,48 +2410,25 @@ export class SessionRuntime {
 
     if (this.config.resolveContextSource) {
       const source = await this.config.resolveContextSource();
-      if (source.kind === "none" && current.kind !== "none") {
+      // An unresolved `none` preserves the existing projection; a known one (the
+      // Team unbound its tree, or bound one the CLI cannot connect) replaces it.
+      if (source.kind === "none" && current.kind !== "none" && !isAuthoritativeNone(source.reason)) {
         throw new ManagedSkillsUnsafeDiscoveryError(
           "Current Context authority is unavailable; preserving the existing non-none projection and refusing provider admission",
         );
       }
       applyContextSourceToHandlerConfig(cfg, source);
       this.config.log.info(
-        // External mode carries a repository rather than a workspace tree path.
-        { kind: source.kind, path: source.kind === "none" || source.kind === "external" ? null : source.path },
+        { kind: source.kind, repository: source.kind === "external" ? source.repository : null },
         "context source resolved lazily",
       );
       return captureContextSourceAdmission(source);
     }
 
-    const resolve = this.config.resolveContextTreeBinding;
-    if (!resolve) {
-      if (current.kind === "none") return captureContextSourceAdmission(current);
-      throw new ManagedSkillsUnsafeDiscoveryError(
-        "No Context source resolver is available for this non-none provider admission",
-      );
-    }
-    const binding = await resolve();
-    if (!binding) {
-      if (current.kind !== "none") {
-        throw new ManagedSkillsUnsafeDiscoveryError(
-          "Current Context binding could not be authorized; preserving the existing non-none projection",
-        );
-      }
-      return captureContextSourceAdmission(current);
-    }
-    const source = captureContextSourceAdmission({
-      kind: "remote",
-      path: binding.path,
-      repoUrl: binding.repoUrl,
-      branch: binding.branch,
-    });
-    applyContextSourceToHandlerConfig(cfg, source.source);
-    this.config.log.info(
-      { path: binding.path, repoUrl: binding.repoUrl },
-      "context tree binding resolved lazily (agent was unbound at slot start)",
+    if (current.kind === "none") return captureContextSourceAdmission(current);
+    throw new ManagedSkillsUnsafeDiscoveryError(
+      "No Context source resolver is available for this non-none provider admission",
     );
-    return source;
   }
 
   private async startNewSession(

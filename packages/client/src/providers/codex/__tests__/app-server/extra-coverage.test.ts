@@ -38,7 +38,7 @@ vi.mock("../../../../runtime/bootstrap.js", () => ({
       identity: SessionContext["agent"];
       agentName: string;
       contextTreePath: string | null;
-      contextSourceKind?: "remote" | "local" | "none";
+      contextSourceKind?: "external" | "none";
       serverUrl: string;
     }) => {
       const runtimeDir = join(options.workspacePath, ".first-tree-workspace");
@@ -82,6 +82,12 @@ vi.mock("../../../../runtime/bootstrap.js", () => ({
   }),
   writeBundledCliVersion: vi.fn(),
   writeContextTreeHead: vi.fn(),
+}));
+
+// Connecting the workspace would spawn the context-tree CLI and reach GitHub.
+vi.mock("../../../../runtime/external-context-tree.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../runtime/external-context-tree.js")>()),
+  prepareExternalContextTreeForSession: vi.fn(async () => {}),
 }));
 
 vi.mock("../../../../runtime/chat-context.js", () => ({
@@ -285,7 +291,6 @@ function sentMessageResponse() {
 
 function makeContext(
   opts: {
-    contextTreeRepoUrl?: string;
     emitEvent?: ReturnType<typeof vi.fn<(event: SessionEvent) => void>>;
     failSessionForRecovery?: NonNullable<SessionContext["failSessionForRecovery"]>;
     formatInboundContent?: SessionContext["formatInboundContent"];
@@ -313,20 +318,12 @@ function makeContext(
       serverUrl: "http://test",
       sendMessage,
       createAgentOutboxToken,
-      getAgentContextTreeConfig: async () =>
-        opts.contextTreeRepoUrl
-          ? {
-              bindingState: "bound" as const,
-              repo: opts.contextTreeRepoUrl,
-              branch: "main",
-              provider: "github" as const,
-            }
-          : {
-              bindingState: "invalid" as const,
-              repo: null,
-              branch: null,
-              provider: null,
-            },
+      getAgentContextTreeConfig: async () => ({
+        bindingState: "invalid" as const,
+        repo: null,
+        branch: null,
+        provider: null,
+      }),
     } as unknown as SessionContext["sdk"],
     chatId: "chat-app-server-extra",
     log: opts.log ?? (() => {}),
@@ -804,21 +801,15 @@ describe("codex app-server handler extra branches", () => {
   });
 
   it("formats grouped injected bodies and emits app-server terminal item events with path metadata", async () => {
-    const contextTreePath = join(workspaceRoot, "context-tree");
-    const treeDoc = join(contextTreePath, "docs", "NODE.md");
+    const treeDoc = join(workspaceRoot, "context-tree", "docs", "NODE.md");
     mkdirSync(dirname(treeDoc), { recursive: true });
     writeFileSync(treeDoc, "tree node\n");
 
     const fake = new FakeAppServerClient();
     const emitEvent = vi.fn<(event: SessionEvent) => void>();
     const token = makeDeliveryToken();
-    const handler = makeHandler(fake, {
-      contextTreePath,
-      contextTreeRepoUrl: "https://github.com/acme/context-tree.git",
-      contextTreeBranch: "main",
-    });
+    const handler = makeHandler(fake);
     const ctx = makeContext({
-      contextTreeRepoUrl: "https://github.com/acme/context-tree.git",
       emitEvent,
       formatInboundContent: async (message) => `body:${message.id}:${message.content}`,
     });
@@ -901,31 +892,15 @@ describe("codex app-server handler extra branches", () => {
       ]),
     );
     expect(commandEvent?.payload.resultPreview).toHaveLength(400);
-    expect(commandEvent?.payload.toolFileRefs).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          origin: "tool_arg",
-          localPath: treeDoc,
-          repoUrl: "https://github.com/acme/context-tree.git",
-          repoBranch: "main",
-          repoRelativePath: "docs/NODE.md",
-          pathKind: "file",
-        }),
-      ]),
-    );
+    // First Tree manages no tree checkout, so paths carry no repository attribution.
+    expect(commandEvent?.payload.toolFileRefs ?? []).toEqual([]);
     expect(fileEvent?.payload.toolFileRefs).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({
-          origin: "file_change",
-          localPath: treeDoc,
-          repoUrl: "https://github.com/acme/context-tree.git",
-          repoBranch: "main",
-          repoRelativePath: "docs/NODE.md",
-          pathKind: "file",
-        }),
+        expect.objectContaining({ origin: "file_change", localPath: treeDoc, pathKind: "file" }),
         expect.objectContaining({ origin: "file_change", localPath: "src/local.ts", pathKind: "file" }),
       ]),
     );
+    for (const ref of fileEvent?.payload.toolFileRefs ?? []) expect(ref).not.toHaveProperty("repoUrl");
     expect(mcpEvent?.payload).toMatchObject({
       args: { query: "first-tree" },
       resultPreview: "error: missing document",

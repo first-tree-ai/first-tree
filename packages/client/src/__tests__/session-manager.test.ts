@@ -14,7 +14,6 @@ import type pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type FirstTreeHubSDK, SdkError } from "../cloud/sdk.js";
 import type { AgentConfigCache } from "../runtime/agent-config-cache.js";
-import type { ContextTreeBinding } from "../runtime/bootstrap.js";
 import type { ContextSource } from "../runtime/context-source.js";
 import type {
   AgentHandler,
@@ -223,7 +222,6 @@ function createSessionRuntime(opts: {
   handler?: AgentHandler;
   handlerConfig?: HandlerConfig;
   handlerFactory?: HandlerFactory;
-  resolveContextTreeBinding?: () => Promise<ContextTreeBinding | null>;
   resolveContextSource?: () => Promise<ContextSource>;
   ackEntry?: (entryId: number) => Promise<void>;
   session?: {
@@ -260,9 +258,6 @@ function createSessionRuntime(opts: {
     subprocessProbe: opts.subprocessProbe,
     handlerFactory: factory,
     handlerConfig: opts.handlerConfig ?? { workspaceRoot: "/tmp/test", runtimeProvider: "codex" },
-    // Tests never want the live git-backed resolver — default to a no-op so a
-    // tree-less handlerConfig stays tree-less unless a test opts in.
-    resolveContextTreeBinding: opts.resolveContextTreeBinding ?? (async () => null),
     resolveContextSource: opts.resolveContextSource,
     agentIdentity: {
       agentId: "agent-1",
@@ -2915,13 +2910,7 @@ describe("SessionRuntime ackEntry callback (deferred ack)", () => {
 });
 
 describe("SessionRuntime lazy Context Tree binding", () => {
-  const BINDING: ContextTreeBinding = {
-    path: "/clones/abc",
-    repoUrl: "https://github.com/acme/context-tree",
-    branch: "main",
-  };
-
-  it("upgrades a tree-less handler config to tree-bound on a new session", async () => {
+  it("upgrades a tree-less handler config to an external source on a new session", async () => {
     const handlerConfig: HandlerConfig = { workspaceRoot: "/tmp/test", runtimeProvider: "codex" };
     let builtWith: HandlerConfig | undefined;
     const sm = createSessionRuntime({
@@ -2930,37 +2919,34 @@ describe("SessionRuntime lazy Context Tree binding", () => {
         builtWith = cfg;
         return createMockHandler();
       },
-      resolveContextTreeBinding: async () => BINDING,
+      resolveContextSource: async () => ({ kind: "external", repository: "acme/context-tree", ref: "main" }),
     });
 
     await sm.dispatch(mockEntry({ id: 1, chatId: "c-bind", messageId: "m1" }));
 
     // Patched in place...
-    expect(handlerConfig.contextTreePath).toBe("/clones/abc");
-    expect(handlerConfig.contextTreeRepoUrl).toBe("https://github.com/acme/context-tree");
-    expect(handlerConfig.contextTreeBranch).toBe("main");
-    // ...so the handler for the new session is built tree-bound.
-    expect(builtWith?.contextTreePath).toBe("/clones/abc");
+    expect(handlerConfig).toMatchObject({
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/context-tree",
+      contextTreeRef: "main",
+      contextTreePath: null,
+    });
+    // ...so the handler for the new session is built against the external tree.
+    expect(builtWith?.contextTreeRepository).toBe("acme/context-tree");
 
     await sm.shutdown();
   });
 
-  it("re-resolves a prior Remote before a new route and can switch repositories", async () => {
+  it("re-resolves a prior external source before a new route and can switch repositories", async () => {
     const resolve = vi.fn(
-      async (): Promise<ContextSource> => ({
-        kind: "remote",
-        path: "/clones/new",
-        repoUrl: "https://github.com/acme/new-tree",
-        branch: "release",
-      }),
+      async (): Promise<ContextSource> => ({ kind: "external", repository: "acme/new-tree", ref: "release" }),
     );
     const handlerConfig: HandlerConfig = {
       workspaceRoot: "/tmp/test",
       runtimeProvider: "codex",
-      contextTreePath: "/already/bound",
-      contextTreeRepoUrl: "https://github.com/acme/old-tree",
-      contextTreeBranch: "main",
-      contextSourceKind: "remote",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/old-tree",
+      contextTreeRef: "main",
     };
     const sm = createSessionRuntime({ handlerConfig, resolveContextSource: resolve });
 
@@ -2968,27 +2954,25 @@ describe("SessionRuntime lazy Context Tree binding", () => {
 
     expect(resolve).toHaveBeenCalledTimes(1);
     expect(handlerConfig).toMatchObject({
-      contextTreePath: "/clones/new",
-      contextTreeRepoUrl: "https://github.com/acme/new-tree",
-      contextTreeBranch: "release",
-      contextSourceKind: "remote",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/new-tree",
+      contextTreeRef: "release",
     });
 
     await sm.shutdown();
   });
 
   it.each([
-    "unbound",
     "unknown",
-  ] as const)("blocks a new provider route when prior Remote authority becomes %s", async (reason) => {
+    "invalid",
+  ] as const)("blocks a new provider route when prior external authority becomes %s", async (reason) => {
     const handler = createMockHandler();
     const handlerConfig: HandlerConfig = {
       workspaceRoot: "/tmp/test",
       runtimeProvider: "codex",
-      contextTreePath: "/already/bound",
-      contextTreeRepoUrl: "https://github.com/acme/old-tree",
-      contextTreeBranch: "main",
-      contextSourceKind: "remote",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/old-tree",
+      contextTreeRef: "main",
     };
     const sm = createSessionRuntime({
       handler,
@@ -3001,16 +2985,16 @@ describe("SessionRuntime lazy Context Tree binding", () => {
     );
     expect(handler.start).not.toHaveBeenCalled();
     expect(handlerConfig).toMatchObject({
-      contextTreeRepoUrl: "https://github.com/acme/old-tree",
-      contextSourceKind: "remote",
+      contextTreeRepository: "acme/old-tree",
+      contextSourceKind: "external",
     });
     await sm.shutdown();
   });
 
   it("re-resolves once for the new session, not again for a same-chat inject", async () => {
-    const resolve = vi.fn(async () => null);
+    const resolve = vi.fn(async (): Promise<ContextSource> => ({ kind: "none", reason: "unbound" }));
     const handlerConfig: HandlerConfig = { workspaceRoot: "/tmp/test", runtimeProvider: "codex" };
-    const sm = createSessionRuntime({ handlerConfig, resolveContextTreeBinding: resolve });
+    const sm = createSessionRuntime({ handlerConfig, resolveContextSource: resolve });
 
     await sm.dispatch(mockEntry({ id: 1, chatId: "c-once", messageId: "m1" }));
     await sm.dispatch(mockEntry({ id: 2, chatId: "c-once", messageId: "m2" }));
@@ -3021,18 +3005,8 @@ describe("SessionRuntime lazy Context Tree binding", () => {
   });
 
   it("constructs interleaved cross-Chat handlers from each resolver completion's immutable source snapshot", async () => {
-    const sourceA: ContextSource = {
-      kind: "remote",
-      path: "/tree-a",
-      repoUrl: "https://github.com/acme/tree-a.git",
-      branch: "main",
-    };
-    const sourceB: ContextSource = {
-      kind: "remote",
-      path: "/tree-b",
-      repoUrl: "https://github.com/acme/tree-b.git",
-      branch: "release",
-    };
+    const sourceA: ContextSource = { kind: "external", repository: "acme/tree-a", ref: "main" };
+    const sourceB: ContextSource = { kind: "external", repository: "acme/tree-b", ref: "release" };
     const firstResolution = deferred<ContextSource>();
     let resolveCalls = 0;
     const captured = new Map<string, HandlerConfig>();
@@ -3061,33 +3035,21 @@ describe("SessionRuntime lazy Context Tree binding", () => {
     await chatA;
 
     expect(captured.get("chat-source-a")).toMatchObject({
-      contextSourceKind: "remote",
-      contextTreePath: sourceA.path,
-      contextTreeRepoUrl: sourceA.repoUrl,
-      contextTreeBranch: sourceA.branch,
+      contextSourceKind: "external",
+      contextTreeRepository: sourceA.repository,
+      contextTreeRef: sourceA.ref,
     });
     expect(captured.get("chat-source-b")).toMatchObject({
-      contextSourceKind: "remote",
-      contextTreePath: sourceB.path,
-      contextTreeRepoUrl: sourceB.repoUrl,
-      contextTreeBranch: sourceB.branch,
+      contextSourceKind: "external",
+      contextTreeRepository: sourceB.repository,
+      contextTreeRef: sourceB.ref,
     });
     await sm.shutdown();
   });
 
   it("recovers an initial start source transition without terminal settlement and admits a fresh-source handler", async () => {
-    const sourceA: ContextSource = {
-      kind: "remote",
-      path: "/tree-a",
-      repoUrl: "https://github.com/acme/tree-a.git",
-      branch: "main",
-    };
-    const sourceB: ContextSource = {
-      kind: "remote",
-      path: "/tree-b",
-      repoUrl: "https://github.com/acme/tree-b.git",
-      branch: "release",
-    };
+    const sourceA: ContextSource = { kind: "external", repository: "acme/tree-a", ref: "main" };
+    const sourceB: ContextSource = { kind: "external", repository: "acme/tree-b", ref: "release" };
     let current = sourceA;
     const first = createMockHandler({
       start: vi.fn().mockRejectedValue(new ContextSourceTransitionError()),
@@ -3123,28 +3085,17 @@ describe("SessionRuntime lazy Context Tree binding", () => {
     expect(replacement.start).toHaveBeenCalledTimes(1);
     expect(configs).toHaveLength(2);
     expect(configs[1]).toMatchObject({
-      contextSourceKind: "remote",
-      contextTreePath: sourceB.path,
-      contextTreeRepoUrl: sourceB.repoUrl,
-      contextTreeBranch: sourceB.branch,
+      contextSourceKind: "external",
+      contextTreeRepository: sourceB.repository,
+      contextTreeRef: sourceB.ref,
     });
     expect(events).toEqual([]);
     await sm.shutdown();
   });
 
   it("recovers a resume source transition without terminal settlement and resumes through a fresh-source handler", async () => {
-    const sourceA: ContextSource = {
-      kind: "remote",
-      path: "/tree-a",
-      repoUrl: "https://github.com/acme/tree-a.git",
-      branch: "main",
-    };
-    const sourceB: ContextSource = {
-      kind: "remote",
-      path: "/tree-b",
-      repoUrl: "https://github.com/acme/tree-b.git",
-      branch: "release",
-    };
+    const sourceA: ContextSource = { kind: "external", repository: "acme/tree-a", ref: "main" };
+    const sourceB: ContextSource = { kind: "external", repository: "acme/tree-b", ref: "release" };
     let current = sourceA;
     const first = createMockHandler({
       start: vi.fn(async (message, _ctx, token) => {
@@ -3187,34 +3138,18 @@ describe("SessionRuntime lazy Context Tree binding", () => {
     expect(replacement.resume).toHaveBeenCalledTimes(1);
     expect(configs).toHaveLength(2);
     expect(configs[1]).toMatchObject({
-      contextSourceKind: "remote",
-      contextTreePath: sourceB.path,
-      contextTreeRepoUrl: sourceB.repoUrl,
-      contextTreeBranch: sourceB.branch,
+      contextSourceKind: "external",
+      contextTreeRepository: sourceB.repository,
+      contextTreeRef: sourceB.ref,
     });
     expect(events).toEqual([]);
     await sm.shutdown();
   });
 
   it("re-resolves after retiring a stale suspended handler and creates the replacement from the latest source", async () => {
-    const sourceA: ContextSource = {
-      kind: "remote",
-      path: "/tree-a",
-      repoUrl: "https://github.com/acme/tree-a.git",
-      branch: "main",
-    };
-    const sourceB: ContextSource = {
-      kind: "remote",
-      path: "/tree-b",
-      repoUrl: "https://github.com/acme/tree-b.git",
-      branch: "main",
-    };
-    const sourceC: ContextSource = {
-      kind: "remote",
-      path: "/tree-c",
-      repoUrl: "https://github.com/acme/tree-c.git",
-      branch: "release",
-    };
+    const sourceA: ContextSource = { kind: "external", repository: "acme/tree-a", ref: "main" };
+    const sourceB: ContextSource = { kind: "external", repository: "acme/tree-b", ref: "main" };
+    const sourceC: ContextSource = { kind: "external", repository: "acme/tree-c", ref: "release" };
     let current = sourceA;
     const first = createMockHandler({
       start: vi.fn(async (message, _ctx, token) => {
@@ -3249,21 +3184,36 @@ describe("SessionRuntime lazy Context Tree binding", () => {
     expect(first.shutdown).toHaveBeenCalledTimes(1);
     expect(configs).toHaveLength(2);
     expect(configs[1]).toMatchObject({
-      contextSourceKind: "remote",
-      contextTreePath: "/tree-c",
-      contextTreeRepoUrl: "https://github.com/acme/tree-c.git",
-      contextTreeBranch: "release",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree-c",
+      contextTreeRef: "release",
     });
     await sm.shutdown();
   });
 
+  it("admits a known none (the Team unbound its tree) over an external source", async () => {
+    let current: ContextSource = { kind: "external", repository: "acme/tree-a", ref: "main" };
+    const configs: Record<string, unknown>[] = [];
+    const factory = vi.fn((config: Record<string, unknown>) => {
+      configs.push({ ...config });
+      return createMockHandler();
+    });
+    const sm = createSessionRuntime({
+      handlerConfig: { workspaceRoot: "/tmp/test", runtimeProvider: "codex" },
+      resolveContextSource: async () => current,
+      handlerFactory: factory,
+    });
+
+    await sm.dispatch(mockEntry({ id: 1, chatId: "c-unbound-a", messageId: "m1" }));
+    current = { kind: "none", reason: "unbound" };
+    await sm.dispatch(mockEntry({ id: 2, chatId: "c-unbound-b", messageId: "m2" }));
+
+    expect(configs.at(-1)).toMatchObject({ contextSourceKind: "none", contextTreeRepository: null });
+    await sm.shutdown();
+  });
+
   it("does not create a replacement when authority becomes unknown while the stale handler is stopping", async () => {
-    const sourceA: ContextSource = {
-      kind: "remote",
-      path: "/tree-a",
-      repoUrl: "https://github.com/acme/tree-a.git",
-      branch: "main",
-    };
+    const sourceA: ContextSource = { kind: "external", repository: "acme/tree-a", ref: "main" };
     let current: ContextSource = sourceA;
     const first = createMockHandler({
       start: vi.fn(async (message, _ctx, token) => {
@@ -3285,12 +3235,7 @@ describe("SessionRuntime lazy Context Tree binding", () => {
 
     await sm.dispatch(mockEntry({ id: 1, chatId: "c-source-freeze", messageId: "m1" }));
     await sm.handleCommand("c-source-freeze", "session:suspend");
-    current = {
-      kind: "remote",
-      path: "/tree-b",
-      repoUrl: "https://github.com/acme/tree-b.git",
-      branch: "main",
-    };
+    current = { kind: "external", repository: "acme/tree-b", ref: "main" };
     await expect(sm.handleCommand("c-source-freeze", "session:resume")).rejects.toThrow(
       /preserving the existing non-none projection/,
     );

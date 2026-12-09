@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-// Copy the canonical skill payloads from the repo-root `skills/` directory
-// (plus the privately registered variants under `skill-variants/`) into a
-// packaging target. Every write goes through a verified, unforgeable target
+// Copy the canonical skill payloads from the repo-root `skills/` directory into
+// a packaging target. Every write goes through a verified, unforgeable target
 // capability that lives only for the duration of a `withTrustedSkillsTarget`
-// transaction: the trusted parent and the three source roots are held open as
+// transaction: the trusted parent and the two source roots are held open as
 // non-following directory file descriptors whose fstat identity is pinned
 // into the capability, so a deleted directory can never be replaced by
 // another object that reuses its identity while the capability is alive.
@@ -29,11 +28,6 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 export const SKILL_PAYLOAD_REPO_ROOT = resolve(SCRIPT_DIR, "..");
 
-/** Single registry used by client prebuild, CLI prepack, and portable builds. */
-export const PRIVATE_SKILL_VARIANTS = Object.freeze({
-  "local-context": Object.freeze(["first-tree-read", "first-tree-write"]),
-});
-
 // Open directories without following a final-component symlink; the flags are
 // POSIX and present on the macOS/Linux release matrix, and degrade to a plain
 // read-only open where a platform does not define them.
@@ -56,16 +50,6 @@ function directoryNames(path) {
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort();
-}
-
-function assertExactNames(label, actual, expected) {
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-    fail(`${label} must contain exactly: ${expected.join(", ")}; found: ${actual.join(", ")}`);
-  }
-}
-
-export function privateSkillVariantEntries() {
-  return Object.entries(PRIVATE_SKILL_VARIANTS).flatMap(([variant, names]) => names.map((name) => ({ variant, name })));
 }
 
 function safeRealpath(path) {
@@ -192,7 +176,7 @@ function planTrustedSkillsTarget({
   }
   const canonicalParent = realpathSync(parent);
   // Validate the source repo with the same lstat discipline, never
-  // symlink-following existsSync/statSync: repoRoot and its two source roots
+  // symlink-following existsSync/statSync: repoRoot and its skills root
   // must be existing real non-symlink directories. Record canonical path +
   // dev/ino for each; the transaction then holds each one open so those
   // identities cannot be recycled underneath the capability.
@@ -217,14 +201,12 @@ function planTrustedSkillsTarget({
   }
   const canonicalRepoRoot = repoRootIdentity.path;
   const sourceSkillsIdentity = sourceIdentity("skills root", join(canonicalRepoRoot, "skills"));
-  const sourceVariantsIdentity = sourceIdentity("variants root", join(canonicalRepoRoot, "skill-variants"));
   const protectedParents = new Set(
     [
       parse(canonicalParent).root,
       safeRealpath(homedir()),
       canonicalRepoRoot,
       sourceSkillsIdentity.path,
-      sourceVariantsIdentity.path,
       ...additionalProtectedParents.map((entry) => safeRealpath(resolve(entry))),
     ].filter(Boolean),
   );
@@ -241,7 +223,7 @@ function planTrustedSkillsTarget({
   }
   // Component-aware containment (path.relative, never string prefixes): the
   // target must not equal/contain the source repo root, and must not overlap
-  // either source root in either direction. Only a complete `..` component
+  // the source skills root in either direction. Only a complete `..` component
   // means "outside" — a child legitimately named `..repo` must still count
   // as inside. In-repo targets such as `apps/cli/skills` and
   // `packages/client/skills` remain allowed.
@@ -252,10 +234,11 @@ function planTrustedSkillsTarget({
   if (isSameOrInside(targetSkillsRoot, canonicalRepoRoot)) {
     fail(`Refusing skills target that equals or contains the source repo root: ${targetSkillsRoot}`);
   }
-  for (const source of [sourceSkillsIdentity, sourceVariantsIdentity]) {
-    if (isSameOrInside(targetSkillsRoot, source.path) || isSameOrInside(source.path, targetSkillsRoot)) {
-      fail(`Refusing skills target overlapping a source directory: ${targetSkillsRoot} <-> ${source.path}`);
-    }
+  if (
+    isSameOrInside(targetSkillsRoot, sourceSkillsIdentity.path) ||
+    isSameOrInside(sourceSkillsIdentity.path, targetSkillsRoot)
+  ) {
+    fail(`Refusing skills target overlapping a source directory: ${targetSkillsRoot} <-> ${sourceSkillsIdentity.path}`);
   }
   // The target `skills` directory itself is NOT pinned: wiping and recreating
   // it is the legitimate purpose of the copy. Return the lexical plan plus
@@ -267,14 +250,12 @@ function planTrustedSkillsTarget({
     { path: canonicalParent, dev: parentStats.dev, ino: parentStats.ino },
     repoRootIdentity,
     sourceSkillsIdentity,
-    sourceVariantsIdentity,
   ];
   return {
     targetSkillsRoot,
     canonicalParent,
     canonicalRepoRoot,
     sourceSkillsRoot: sourceSkillsIdentity.path,
-    sourceVariantsRoot: sourceVariantsIdentity.path,
     expectedIdentities,
     handlePaths: expectedIdentities.map((entry) => entry.path),
   };
@@ -282,7 +263,7 @@ function planTrustedSkillsTarget({
 
 /**
  * Run `callback` with a verified, unforgeable skills-target capability. The
- * trusted parent and all three source roots are opened as non-following
+ * trusted parent and both source roots are opened as non-following
  * directory fds for the whole callback, and the capability records the fstat
  * identity of those open objects: while a guard is open its inode cannot be
  * recycled, so a delete + same-path recreate always yields a different
@@ -318,7 +299,6 @@ export function withTrustedSkillsTarget(options, callback) {
     parentIno: guards[0].ino,
     canonicalRepoRoot: plan.canonicalRepoRoot,
     sourceSkillsRoot: plan.sourceSkillsRoot,
-    sourceVariantsRoot: plan.sourceVariantsRoot,
     sourceIdentities: Object.freeze(
       guards.slice(1).map((guard) => Object.freeze({ path: guard.path, dev: guard.dev, ino: guard.ino })),
     ),
@@ -393,62 +373,12 @@ function assertVerifiedSkillsTarget(target) {
   return targetSkillsRoot;
 }
 
-// The `.variants` child is a destructive target too (the variants copy wipes
-// and recreates it). Before any mutation it must be absent or a real
-// directory — never a symlink (live or dangling) or special file that would
-// redirect the wipe.
-function assertVariantsChildSafe(targetSkillsRoot) {
-  const targetVariantsRoot = join(targetSkillsRoot, ".variants");
-  const stats = lstatIfPresent(targetVariantsRoot);
-  if (!stats) {
-    return;
-  }
-  if (stats.isSymbolicLink() || !stats.isDirectory()) {
-    fail(`Refusing skills variants target that is not a real directory: ${targetVariantsRoot}`);
-  }
-}
-
 /** Wipe + recreate the verified skills target directory (cap-only reset). */
 export function resetSkillsTarget(target) {
   const targetSkillsRoot = assertVerifiedSkillsTarget(target);
   rmSync(targetSkillsRoot, { recursive: true, force: true });
   mkdirSync(targetSkillsRoot, { recursive: true });
   return targetSkillsRoot;
-}
-
-export function copyPrivateSkillVariants(options = {}) {
-  if ("repoRoot" in Object(options)) {
-    fail("repoRoot is bound into the verified capability; pass only { target }");
-  }
-  const { target } = options;
-  const targetSkillsRoot = assertVerifiedSkillsTarget(target);
-  const { sourceVariantsRoot } = target;
-  const variantsEntry = lstatIfPresent(sourceVariantsRoot);
-  if (!variantsEntry || variantsEntry.isSymbolicLink() || !variantsEntry.isDirectory()) {
-    fail(`Source skill variants directory missing: ${sourceVariantsRoot}`);
-  }
-
-  const expectedVariants = Object.keys(PRIVATE_SKILL_VARIANTS).sort();
-  assertExactNames("Private Skill variant registry", directoryNames(sourceVariantsRoot), expectedVariants);
-  // No outer existsSync gate: the preflight itself distinguishes absent from
-  // dangling symlink, so it must run unconditionally before any mutation.
-  assertVariantsChildSafe(targetSkillsRoot);
-  mkdirSync(targetSkillsRoot, { recursive: true });
-  const targetVariantsRoot = join(targetSkillsRoot, ".variants");
-  rmSync(targetVariantsRoot, { recursive: true, force: true });
-  mkdirSync(targetVariantsRoot, { recursive: true });
-
-  let copied = 0;
-  for (const [variant, names] of Object.entries(PRIVATE_SKILL_VARIANTS)) {
-    const sourceVariantRoot = resolve(sourceVariantsRoot, variant);
-    const expectedNames = [...names].sort();
-    assertExactNames(`Skill variant ${variant}`, directoryNames(sourceVariantRoot), expectedNames);
-    for (const name of names) {
-      cpSync(resolve(sourceVariantRoot, name), resolve(targetVariantsRoot, variant, name), { recursive: true });
-      copied += 1;
-    }
-  }
-  return copied;
 }
 
 export function copyAllSkillPayloads(options = {}) {
@@ -465,22 +395,13 @@ export function copyAllSkillPayloads(options = {}) {
   if (sourceSkillsRoot === targetSkillsRoot) {
     fail(`Refusing source skills directory identical to the target: ${targetSkillsRoot}`);
   }
-  // Detect an illegal `.variants` child before any public copy or clean wipe,
-  // so a `clean:false` run cannot partially write before failing. No outer
-  // existsSync gate — the preflight itself handles absent vs dangling.
-  if (!clean) {
-    assertVariantsChildSafe(targetSkillsRoot);
-  }
   if (clean) rmSync(targetSkillsRoot, { recursive: true, force: true });
   cpSync(sourceSkillsRoot, targetSkillsRoot, { recursive: true });
   // Hidden dot-directories (e.g. `.experimental`) are copied verbatim like
   // any other source content, but they are not PUBLIC Skills, so they must
-  // not inflate the public count. Filter only here at the count site —
-  // `directoryNames` itself stays unfiltered because the private variant
-  // registry's exact-name assertions rely on its complete listing.
+  // not inflate the public count.
   const publicCount = directoryNames(sourceSkillsRoot).filter((name) => !name.startsWith(".")).length;
-  const variantCount = copyPrivateSkillVariants({ target });
-  return { publicCount, variantCount };
+  return { publicCount };
 }
 
 function parseArgs(argv) {
@@ -527,7 +448,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       targetSkillsRoot: target.targetSkillsRoot,
     }));
     process.stdout.write(
-      `copy-skill-payloads: copied ${result.publicCount} public skill(s) + ${result.variantCount} private variant(s) → ${result.targetSkillsRoot}\n`,
+      `copy-skill-payloads: copied ${result.publicCount} public skill(s) → ${result.targetSkillsRoot}\n`,
     );
   } catch (error) {
     process.stderr.write(`copy-skill-payloads: ${error instanceof Error ? error.message : String(error)}\n`);

@@ -13,9 +13,11 @@ The Client owns only runtime projection and its bookkeeping:
 - Narrow transaction, lock, and migration records under
   `.first-tree-workspace/`.
 
-Source repositories and the Context Tree checkout remain agent-managed. The
-runtime declares their coordinates but never creates, updates, or deletes
-their clones.
+Source repositories remain agent-managed. The runtime declares their
+coordinates but never creates, updates, or deletes their clones. The Context
+Tree connection is the workspace's `.context-tree.json`, written by
+`context-tree connect`; the `context-tree` CLI owns the tree checkout (see
+[Context Tree](../cli-reference.md#context-tree)).
 
 ## Managed Skill paths
 

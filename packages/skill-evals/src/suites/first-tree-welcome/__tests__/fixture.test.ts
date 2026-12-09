@@ -49,14 +49,7 @@ describe("first-tree-welcome fixture manifest layout", { timeout: 20_000 }, () =
       expect(manifest.sources).toEqual(["source-repo"]);
       expect(existsSync(join(paths.workspacePath, "source-repo"))).toBe(true);
 
-      const validation = validateFixture(
-        paths,
-        contextTreePath,
-        evalCase,
-        evalCase.id,
-        false,
-        createEvalReporter(evalCase.id, false),
-      );
+      const validation = validateFixture(paths, contextTreePath, evalCase, createEvalReporter(evalCase.id, false));
       expect(validation.errors).toEqual([]);
       expect(validation.ok).toBe(true);
     } finally {
@@ -73,14 +66,7 @@ describe("first-tree-welcome fixture manifest layout", { timeout: 20_000 }, () =
         "utf8",
       );
 
-      const validation = validateFixture(
-        paths,
-        contextTreePath,
-        evalCase,
-        evalCase.id,
-        false,
-        createEvalReporter(evalCase.id, false),
-      );
+      const validation = validateFixture(paths, contextTreePath, evalCase, createEvalReporter(evalCase.id, false));
       expect(validation.ok).toBe(false);
       expect(validation.errors.some((error) => error.includes('manifest declares source "missing-repo"'))).toBe(true);
     } finally {

@@ -1,5 +1,4 @@
 import { isRecord, isStringArray, previewText } from "./events.js";
-import type { CommandResult } from "./types.js";
 
 export type EvalReporter = {
   caseFinished(passed: boolean): void;
@@ -12,9 +11,7 @@ export type EvalReporter = {
   codexStdoutLine(line: string): void;
   fixtureSetupFinished(workspaceKind: string, contextTreePath: string | null): void;
   fixtureSetupStarted(workspaceKind: string): void;
-  fixtureValidationFinished(result: CommandResult): void;
   fixtureValidationSkipped(): void;
-  fixtureValidationStarted(args: readonly string[], contextTreePath: string): void;
   shimTraceLines(text: string): void;
   summaryWritten(summaryJsonPath: string, summaryMdPath: string): void;
 };
@@ -91,14 +88,8 @@ export function createEvalReporter(caseId: string, verbose: boolean): EvalReport
     fixtureSetupStarted(workspaceKind) {
       write(`fixture setup: ${workspaceKind}`);
     },
-    fixtureValidationFinished(result) {
-      write(`fixture validation ${result.exitCode === 0 ? "passed" : "failed"}: exit=${result.exitCode}`);
-    },
     fixtureValidationSkipped() {
       write("fixture validation skipped");
-    },
-    fixtureValidationStarted(args, contextTreePath) {
-      write(`fixture validation: ${formatCommand(["first-tree", ...args])} (${contextTreePath})`);
     },
     shimTraceLines(text) {
       for (const line of collectShimTraceLines(text)) {
@@ -321,9 +312,7 @@ const SILENT_REPORTER: EvalReporter = {
   codexStdoutLine() {},
   fixtureSetupFinished() {},
   fixtureSetupStarted() {},
-  fixtureValidationFinished() {},
   fixtureValidationSkipped() {},
-  fixtureValidationStarted() {},
   shimTraceLines() {},
   summaryWritten() {},
 };

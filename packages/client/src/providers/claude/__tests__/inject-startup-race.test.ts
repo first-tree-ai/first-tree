@@ -151,6 +151,12 @@ vi.mock("../../../runtime/source-repos.js", () => ({
   currentSourceRepoNamesFromPayload: vi.fn(() => null),
 }));
 
+// Connecting the workspace would spawn the context-tree CLI and reach GitHub.
+vi.mock("../../../runtime/external-context-tree.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../runtime/external-context-tree.js")>()),
+  prepareExternalContextTreeForSession: vi.fn(async () => {}),
+}));
+
 import { deliveryTokenFromSessionContext } from "../../../runtime/handler.js";
 import { createClaudeCodeHandler } from "../index.js";
 
@@ -273,10 +279,9 @@ describe("claude-code handler startup inject queue", () => {
       runtimeProvider: "claude-code",
       workspaceRoot,
       agentName: "test-agent",
-      contextSourceKind: "remote",
-      contextTreePath: join(workspaceRoot, "context-tree"),
-      contextTreeRepoUrl: repoA,
-      contextTreeBranch: "main",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree-a",
+      contextTreeRef: "main",
     });
     const ctx = makeContext(() => {}, {
       getAgentContextTreeConfig: async () => ({

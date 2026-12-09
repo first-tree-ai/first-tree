@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { copyAllSkillPayloads, privateSkillVariantEntries, withTrustedSkillsTarget } from "../copy-skill-payloads.mjs";
+import { copyAllSkillPayloads, withTrustedSkillsTarget } from "../copy-skill-payloads.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..", "..");
@@ -231,10 +231,7 @@ function assertInputBuildExists() {
     join(CLI_ROOT, "dist", "cli", "index.mjs"),
     join(CLI_ROOT, "dist", "index.mjs"),
     join(CLI_ROOT, "package.json"),
-    join(REPO_ROOT, "skills", "first-tree-write", "SKILL.md"),
-    ...privateSkillVariantEntries().map(({ variant, name }) =>
-      join(REPO_ROOT, "skill-variants", variant, name, "SKILL.md"),
-    ),
+    join(REPO_ROOT, "skills", "first-tree-welcome", "SKILL.md"),
     join(CLI_ROOT, "README.md"),
     join(CLI_ROOT, "LICENSE"),
   ];
@@ -683,13 +680,6 @@ async function prepareAppTemplate({ channel, channelConfig, version }) {
   const dependencies = resolvePinnedAppDependencies(sourcePackage);
   const packageManager = readWorkspacePackageManager();
   cpSync(join(CLI_ROOT, "dist"), appDir, { recursive: true });
-  const { buildContextIntegrationBundle } = await import("../build-context-integration-bundle.mjs");
-  const contextIntegration = buildContextIntegrationBundle({
-    outDir: join(appDir, "context-integration"),
-    version,
-    channel,
-    corePolicyPath: "runtime-assets/context-tree-policy.md",
-  });
   await rewriteBundleChannel(appDir, channel);
   copyPortableSkillPayloads(appDir);
   cpSync(join(CLI_ROOT, "README.md"), join(appDir, "README.md"));
@@ -725,7 +715,7 @@ async function prepareAppTemplate({ channel, channelConfig, version }) {
   const buildRoots = portableBuildRoots(appDir);
   sanitizePortableBinShims(appDir, buildRoots);
   assertNoBuildRootReferences(appDir, buildRoots);
-  return { root, appDir, contextIntegrationManifest: contextIntegration.manifest };
+  return { root, appDir };
 }
 
 export function normalizeNodeVersion(version) {
@@ -806,15 +796,7 @@ exec "$root/node/bin/node" "$root/${appEntry}" "$@"
   );
 }
 
-function buildMetadata({
-  channel,
-  channelConfig,
-  version,
-  gitSha,
-  nodeVersion,
-  generatedAt,
-  contextIntegrationManifest,
-}) {
+function buildMetadata({ channel, channelConfig, version, gitSha, nodeVersion, generatedAt }) {
   return {
     schemaVersion: 1,
     channel,
@@ -825,17 +807,6 @@ function buildMetadata({
     binName: channelConfig.binName,
     aliasName: channelConfig.aliasName,
     generatedAt,
-    ...(contextIntegrationManifest
-      ? {
-          contextIntegration: {
-            policyDigest: contextIntegrationManifest.policyDigest,
-            providers: {
-              "claude-code": contextIntegrationManifest.providers["claude-code"].adapterDigest,
-              codex: contextIntegrationManifest.providers.codex.adapterDigest,
-            },
-          },
-        }
-      : {}),
   };
 }
 
@@ -965,7 +936,6 @@ export async function buildPortableDistribution(rawOptions) {
           versionDir,
           baseUrl: options.downloadBaseUrl,
           nodeCacheDir,
-          contextIntegrationManifest: appTemplate.contextIntegrationManifest,
         }),
       );
     }
@@ -979,7 +949,6 @@ export async function buildPortableDistribution(rawOptions) {
       generatedAt,
       downloadBaseUrl: options.downloadBaseUrl,
       assets,
-      contextIntegrationManifest: appTemplate.contextIntegrationManifest,
     });
     writeJson(join(versionDir, "manifest.json"), manifest);
     writeJson(join(channelDir, "latest.json"), latest);

@@ -24,9 +24,9 @@ import { bootstrapWorkspace, type PredeclaredSourceRepo, writeAgentBriefing } fr
 import { type ChatContext, fetchChatContext } from "../chat-context.js";
 import {
   type ContextSourceKind,
+  type ContextSourceNoneReason,
   effectiveContextSourceKind,
-  inspectRemoteLatch,
-  recordRemoteBindingObservation,
+  isAuthoritativeNone,
   resolveAgentContextSource,
   runSourcePublicationTestHook,
   withSourcePublicationLock,
@@ -51,9 +51,8 @@ import { ensureTrustedChildDirectory, ensureTrustedWorkspaceRoot } from "../trus
 import { acquireAgentHome, markWorkspaceInitComplete } from "../workspace.js";
 import {
   AGENT_RUNTIME_STATE_DIRNAME,
-  CONTEXT_TREE_DIRNAME,
   ensureWorkspaceManifest,
-  LOCAL_CONTEXT_DIRNAME,
+  removeStaleWorkspaceManifest,
   type WorkspaceTreeName,
 } from "../workspace-manifest.js";
 
@@ -67,26 +66,29 @@ export type ContextTreeCoordinates = {
   repoUrl: string | null;
   branch: string | null;
   /**
-   * GitHub OWNER/REPO in external mode, null otherwise.
+   * GitHub OWNER/REPO when connected through the context-tree CLI, null otherwise.
    *
    * It travels with the coordinates rather than being re-read from config at
    * render time because the briefing is compared byte-for-byte during admission:
    * both the expected and the published briefing must derive it identically.
    */
   repository?: string | null;
+  /** Branch the Team binding pins; null falls back to `context_tree.ref` / the default branch. */
+  ref?: string | null;
+  /** Why `kind: "none"` has no tree; a known reason lets `none` replace an older projection. */
+  noneReason?: ContextSourceNoneReason;
 };
 
 function contextSourceKindFromCoordinates(tree: ContextTreeCoordinates): ContextSourceKind {
-  if (tree.kind === "local" || tree.kind === "remote" || tree.kind === "none" || tree.kind === "external") {
-    return tree.kind;
-  }
-  if (tree.path && tree.repoUrl) return "remote";
-  return "none";
+  return tree.kind === "external" ? "external" : "none";
 }
 
-function workspaceTreeName(kind: ContextSourceKind): WorkspaceTreeName | null {
-  if (kind === "remote") return CONTEXT_TREE_DIRNAME;
-  if (kind === "local") return LOCAL_CONTEXT_DIRNAME;
+/**
+ * The context-tree CLI owns its checkout outside the workspace, so no workspace
+ * manifest names a tree any more. Kept as the single point admission and
+ * publication agree on.
+ */
+function workspaceTreeName(_kind: ContextSourceKind): WorkspaceTreeName | null {
   return null;
 }
 
@@ -386,11 +388,9 @@ async function verifyCompleteCapturedProjection(
     payload: expected.payload,
     workspacePath: targetWorkspace,
     sourceRepos,
-    contextTreePath: expected.contextTree.path,
-    contextTreeRepoUrl: expected.contextTree.repoUrl,
-    contextTreeBranch: expected.contextTree.branch,
     contextSourceKind: kind,
     contextTreeRepository: expected.contextTree.repository ?? null,
+    contextTreeRef: expected.contextTree.ref ?? null,
     teamSkills: managed.teamSkills,
   });
   const agentsPath = join(targetWorkspace, "AGENTS.md");
@@ -554,24 +554,21 @@ function sameContextCoordinates(left: ContextTreeCoordinates, right: ContextTree
     left.path === right.path &&
     left.repoUrl === right.repoUrl &&
     left.branch === right.branch &&
-    // Retargeting external mode at a different repository is a source
+    // Retargeting the workspace at a different repository is a source
     // transition, not a no-op: the Agent's whole Context Tree changes.
-    (left.repository ?? null) === (right.repository ?? null)
+    (left.repository ?? null) === (right.repository ?? null) &&
+    (left.ref ?? null) === (right.ref ?? null)
   );
 }
 
 function coordinatesFromResolvedSource(
   source: Awaited<ReturnType<typeof resolveAgentContextSource>>,
 ): ContextTreeCoordinates {
-  return source.kind === "remote"
-    ? { kind: "remote", path: source.path, repoUrl: source.repoUrl, branch: source.branch }
-    : source.kind === "local"
-      ? { kind: "local", path: source.path, repoUrl: null, branch: null }
-      : source.kind === "external"
-        ? // External mode owns no workspace tree path; the coordinates carry the
-          // mode and repository so the projection and briefing can branch on it.
-          { kind: "external", path: null, repoUrl: null, branch: null, repository: source.repository }
-        : { kind: "none", path: null, repoUrl: null, branch: null };
+  return source.kind === "external"
+    ? // The context-tree CLI owns the checkout; the coordinates carry the
+      // repository and branch so the projection and briefing can branch on it.
+      { kind: "external", path: null, repoUrl: null, branch: null, repository: source.repository, ref: source.ref }
+    : { kind: "none", path: null, repoUrl: null, branch: null, noneReason: source.reason };
 }
 
 export type ProjectedManagedWorkspace = {
@@ -719,11 +716,9 @@ export async function projectManagedWorkspace(
       }
       contextTree = resolvedTree;
     }
-    // A provider the external installer cannot reach falls back to `none`, so it
-    // keeps First Tree's own Tree Skills instead of standing them down for
-    // `context-tree-*` Skills that were never installed there.
+    // A provider whose Skill roots never receive the `context-tree-*` Skills falls
+    // back to `none`, so its briefing never names Skills it does not have.
     const requestedKind = effectiveContextSourceKind(contextSourceKindFromCoordinates(contextTree), runtimeProvider);
-    const latch = inspectRemoteLatch(sourceAuthorityRoot);
 
     assertRuntimeConfigCanPublish(workspace, sourceAuthorityRoot, runtimeConfig, existingPayload !== undefined);
 
@@ -753,34 +748,13 @@ export async function projectManagedWorkspace(
         },
       );
       if (!captured) throw new ContextSourceTransitionError();
-      if (requestedKind === "local" && latch.status !== "absent") {
-        throw new ContextSourceTransitionError();
-      }
     }
 
-    if (latch.status === "unreadable" && requestedKind !== "none") {
-      throw new ManagedSkillsUnsafeDiscoveryError(
-        "Context source-state is unreadable; refusing to mutate last-known-safe projection",
-      );
-    }
-
-    if (requestedKind === "local" && latch.status !== "absent") {
-      throw new ManagedSkillsUnsafeDiscoveryError(
-        "Local Context publication cannot proceed after a remote binding has been observed or source-state is unreadable",
-      );
-    }
-
-    if (requestedKind === "remote") {
-      if (!contextTree.path || !contextTree.repoUrl || !contextTree.branch) {
-        throw new ManagedSkillsUnsafeDiscoveryError(
-          "Remote Context publication requires an explicit path, repository, and branch",
-        );
-      }
-      await recordRemoteBindingObservation(sourceAuthorityRoot, {
-        repoUrl: contextTree.repoUrl,
-        branch: contextTree.branch,
-      });
-    } else if (requestedKind === "none") {
+    // A known `none` (no Team binding, an unsupported one, or a provider without
+    // Context Tree Skills) republishes over whatever an earlier release
+    // projected; only an unresolved source preserves the last-known-good state.
+    const authoritativeNone = contextTree.kind === "external" || isAuthoritativeNone(contextTree.noneReason);
+    if (requestedKind === "none" && !authoritativeNone) {
       const projectionState = await existingProjectionState(
         sourceAuthorityRoot,
         workspace,
@@ -800,10 +774,10 @@ export async function projectManagedWorkspace(
         );
       }
       if (projectionState.kind === "consistent-none") {
-        if (existingPayload && latch.status === "absent") {
+        if (existingPayload) {
           // A healthy active handler may refresh its ordinary Agent config
           // under the same captured `none` source. The exact old projection
-          // was proven above; any remote observation stops this mutation.
+          // was proven above.
         } else {
           if (atProjectionEntry) {
             invokeSyncProjectionEntry(() => atProjectionEntry({ workspace }));
@@ -833,11 +807,6 @@ export async function projectManagedWorkspace(
           };
         }
       }
-      if (latch.status !== "absent") {
-        throw new ManagedSkillsUnsafeDiscoveryError(
-          "Remote source state exists without a complete safe none projection; refusing provider admission",
-        );
-      }
     }
 
     if (atProjectionEntry) {
@@ -853,12 +822,7 @@ export async function projectManagedWorkspace(
       ensureTrustedChildDirectory(trustedAuthority, WORKSPACE_STATE_DIRNAME, "Workspace manifest directory");
     }
 
-    // `local` selects the private Local Skill variants; `external` selects the
-    // reduced Core Skill set. Both must survive — the admission proof is keyed to
-    // the same mode, so collapsing `external` to `remote` here would project the
-    // superseded Skills and then fail the proof that expects them gone.
-    const skillKind: ContextSourceKind =
-      requestedKind === "local" || requestedKind === "external" ? requestedKind : "remote";
+    const skillKind: ContextSourceKind = requestedKind;
     const sourceRepos = suppressSourceRepos ? [] : declaredSourceRepos(workspace, payload);
 
     const { teamSkills, teamSkillCommands, resourceConfigVersion, staleTeamSnapshot } =
@@ -935,10 +899,15 @@ export async function projectManagedWorkspace(
       );
     }
 
-    // After the reconcile above, so the superseded Core Skills are already gone
-    // and the external `context-tree-*` Skills land beside a settled ledger.
+    // After the reconcile above, so the retired built-in Tree Skills are already
+    // gone and the `context-tree-*` Skills land beside a settled ledger.
     if (requestedKind === "external" && contextTree.repository) {
-      await prepareExternalContextTreeForSession(trustedTarget, contextTree.repository, sessionCtx.log);
+      await prepareExternalContextTreeForSession(
+        trustedTarget,
+        contextTree.repository,
+        sessionCtx.log,
+        contextTree.ref ?? null,
+      );
     }
 
     if (beforeBriefing) {
@@ -953,15 +922,17 @@ export async function projectManagedWorkspace(
       payload,
       workspacePath: workspace,
       sourceRepos,
-      contextTreePath: contextTree.path,
-      contextTreeRepoUrl: contextTree.repoUrl,
-      contextTreeBranch: contextTree.branch,
       contextSourceKind: requestedKind,
       contextTreeRepository: contextTree.repository ?? null,
+      contextTreeRef: contextTree.ref ?? null,
       teamSkills,
     });
     const publicationSourceNames = currentSourceRepoNamesFromPayload(payload, payloadResolved);
 
+    if (writeIdentityAndManifest || trustedAuthority !== trustedTarget) {
+      // Admission requires the manifest to be absent when no workspace tree exists.
+      removeStaleWorkspaceManifest(trustedAuthority, sessionCtx.log);
+    }
     if (writeIdentityAndManifest) {
       ensureAgentBootstrap({
         workspace,

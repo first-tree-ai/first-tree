@@ -43,10 +43,11 @@ Full CLI commands and env vars live in [docs/cli-reference.md](docs/cli-referenc
 
 ## Repo-Local Skills
 
-- `skills/first-tree-write/SKILL.md` — source-driven Context Tree authorship
-- `skills/first-tree-read/SKILL.md` — task-scoped Context Tree reading
-- `skills/first-tree-seed/SKILL.md` — one-time bootstrap for an empty tree
+- `skills/first-tree-welcome/SKILL.md` — first-run onboarding launcher
+- `skills/first-tree-file-bug/SKILL.md` — file a First Tree bug report
 - `skills/first-tree-qa/SKILL.md` — risk-tiered professional QA workflow
+
+Context Tree Skills are not repo-local: Agents get the `context-tree-*` Skills packaged in `@first-tree-ai/context-tree` (see [docs/cli-reference.md](docs/cli-reference.md#context-tree)).
 
 Operator-only flows such as `login`, `daemon install`, and `agent create` belong in [docs/cli-reference.md](docs/cli-reference.md) and [docs/onboarding-guide.md](docs/onboarding-guide.md), not in skills.
 

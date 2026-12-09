@@ -1,16 +1,8 @@
-export const SHIPPED_SKILLS = [
-  "first-tree-read",
-  "first-tree-write",
-  "first-tree-seed",
-  "first-tree-welcome",
-  "context-tree-review",
-  "context-tree-audit",
-  "first-tree-qa",
-] as const;
+export const SHIPPED_SKILLS = ["first-tree-welcome", "first-tree-qa"] as const;
 
 // Skills that ship in the runtime but are intentionally NOT modeled by this
 // eval harness. skill-evals is built around per-suite, model-graded live runners
-// for the Context-Tree / onboarding skill family (each suite carries a bespoke
+// for the onboarding and QA skills (each suite carries a bespoke
 // fixture + grader + gate runner). `first-tree-file-bug` performs an external
 // provider write by creating a public GitHub issue after human confirmation.
 // That side-effecting, credential-dependent flow belongs in isolated QA rather

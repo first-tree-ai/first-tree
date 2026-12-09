@@ -4,13 +4,7 @@ import { bootstrapWorkspace, deepEqualIdentity, IDENTITY_JSON_REL, writeAgentBri
 import type { ContextSourceKind } from "./context-source.js";
 import type { SessionContext } from "./handler.js";
 import { INIT_COMPLETE_SENTINEL_REL } from "./workspace.js";
-import {
-  CONTEXT_TREE_DIRNAME,
-  ensureWorkspaceManifest,
-  LOCAL_CONTEXT_DIRNAME,
-  type WorkspaceTreeName,
-  workspaceHasRemoteLatch,
-} from "./workspace-manifest.js";
+import { ensureWorkspaceManifest, type WorkspaceTreeName } from "./workspace-manifest.js";
 import { applyPendingMigrations } from "./workspace-migrations.js";
 
 export type AgentBootstrapParams = {
@@ -45,9 +39,11 @@ function inferredContextSourceKind(_path: string | null, kind?: ContextSourceKin
   return "none";
 }
 
-function manifestTreeName(kind: ContextSourceKind): WorkspaceTreeName | null {
-  if (kind === "remote") return CONTEXT_TREE_DIRNAME;
-  if (kind === "local") return LOCAL_CONTEXT_DIRNAME;
+/**
+ * The context-tree CLI owns its own checkout, so no Context Tree lives inside
+ * the workspace and the manifest records none.
+ */
+function manifestTreeName(_kind: ContextSourceKind): WorkspaceTreeName | null {
   return null;
 }
 
@@ -126,10 +122,6 @@ export function ensureAgentBootstrap(params: AgentBootstrapParams): void {
   const contextSourceKind = inferredContextSourceKind(contextTreePath, params.contextSourceKind);
 
   applyPendingMigrations(workspace, sessionCtx.log, { currentSourceRepoNames });
-
-  if (contextSourceKind === "local" && workspaceHasRemoteLatch(workspace)) {
-    return;
-  }
 
   const treeName = manifestTreeName(contextSourceKind);
   if (treeName !== null && currentSourceRepoNames !== null) {

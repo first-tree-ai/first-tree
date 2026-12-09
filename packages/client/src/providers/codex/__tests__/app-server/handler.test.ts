@@ -32,7 +32,7 @@ vi.mock("../../../../runtime/bootstrap.js", () => ({
       identity: SessionContext["agent"];
       agentName: string;
       contextTreePath: string | null;
-      contextSourceKind?: "remote" | "local" | "none";
+      contextSourceKind?: "external" | "none";
       serverUrl: string;
     }) => {
       const runtimeDir = join(options.workspacePath, ".first-tree-workspace");
@@ -52,7 +52,7 @@ vi.mock("../../../../runtime/bootstrap.js", () => ({
           contextSourceKind: options.contextSourceKind ?? "none",
         }),
       );
-      for (const name of ["first-tree-read", "first-tree-write"]) {
+      for (const name of ["first-tree-welcome", "first-tree-qa"]) {
         const skillDir = join(options.workspacePath, ".agents", "skills", name);
         mkdirSync(skillDir, { recursive: true });
         writeFileSync(join(skillDir, "SKILL.md"), `# ${name}\n`);
@@ -82,6 +82,12 @@ vi.mock("../../../../runtime/bootstrap.js", () => ({
   }),
   writeBundledCliVersion: vi.fn(),
   writeContextTreeHead: vi.fn(),
+}));
+
+// Connecting the workspace would spawn the context-tree CLI and reach GitHub.
+vi.mock("../../../../runtime/external-context-tree.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../runtime/external-context-tree.js")>()),
+  prepareExternalContextTreeForSession: vi.fn(async () => {}),
 }));
 
 vi.mock("../../../../runtime/chat-context.js", () => ({
@@ -1217,10 +1223,9 @@ describe("codex app-server handler", () => {
       releaseResolver = resolve;
     });
     const handler = makeHandler(fake, {
-      contextSourceKind: "remote",
-      contextTreePath: join(workspaceRoot, "context-tree"),
-      contextTreeRepoUrl: repoA,
-      contextTreeBranch: "main",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree-a",
+      contextTreeRef: "main",
       codexRuntimeBinaryResolver: async () => {
         markResolverEntered?.();
         await resolverGate;
@@ -1264,10 +1269,9 @@ describe("codex app-server handler", () => {
     const retryTurn = vi.fn<SessionContext["retryTurn"]>();
     const failSessionForRecovery = vi.fn<NonNullable<SessionContext["failSessionForRecovery"]>>();
     const handler = makeHandler(fake, {
-      contextSourceKind: "remote",
-      contextTreePath: join(workspaceRoot, "context-tree"),
-      contextTreeRepoUrl: repoA,
-      contextTreeBranch: "main",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree-a",
+      contextTreeRef: "main",
     });
     const ctx = makeContext({
       retryTurn,
@@ -1988,7 +1992,7 @@ describe("codex app-server handler", () => {
     // The pre-format refresh reconciles managed skills; make it fail closed.
     // Break the verified projection first so the refresh actually reconciles
     // instead of taking the consistent-none early return.
-    rmSync(join(workspaceRoot, ".agents", "skills", "first-tree-read"), { recursive: true, force: true });
+    rmSync(join(workspaceRoot, ".agents", "skills", "first-tree-qa"), { recursive: true, force: true });
     const { reconcileManagedSkillsForConfig, ManagedSkillsUnsafeDiscoveryError } = await import(
       "../../../../runtime/managed-skills.js"
     );

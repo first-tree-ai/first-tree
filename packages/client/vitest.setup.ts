@@ -40,17 +40,13 @@ vi.mock("./src/runtime/managed-skills.js", async (importOriginal) => {
         config: import("@first-tree/shared").AgentRuntimeConfig | null | undefined,
         _log?: (message: string) => void,
         _bundleResolver?: unknown,
-        contextSourceKind: "remote" | "local" | "none" = "remote",
       ) => {
         const root = join(workspace, actual.providerSkillRoot(provider, providerSkillRoots));
-        for (const name of ["first-tree-read", "first-tree-write"]) {
+        for (const name of ["first-tree-welcome", "first-tree-qa"]) {
           const skillDir = join(root, name);
           mkdirSync(skillDir, { recursive: true });
           writeFileSync(join(skillDir, "SKILL.md"), `# ${name}\n`);
-          writeFileSync(
-            join(skillDir, ".first-tree-managed.json"),
-            JSON.stringify({ revision: contextSourceKind === "local" ? "local-context:test" : "test-public:1" }),
-          );
+          writeFileSync(join(skillDir, ".first-tree-managed.json"), JSON.stringify({ revision: "test-public:1" }));
         }
         return {
           ok: true,

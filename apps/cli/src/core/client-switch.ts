@@ -25,12 +25,9 @@ import {
 } from "@first-tree/shared/config";
 import { confirm } from "@inquirer/prompts";
 import { fail } from "../cli/output.js";
+import { withAccountStateMutationLockAsync } from "./account-state-lock.js";
 import { saveCredentials } from "./bootstrap.js";
 import { channelConfig } from "./channel.js";
-import {
-  assertClientSwitchCanStart,
-  withAccountStateMutationLockAsync,
-} from "./context-integration/account-state-guard.js";
 import { print } from "./output.js";
 import { getClientServiceStatus, stopClientService } from "./service-install.js";
 
@@ -393,7 +390,6 @@ async function switchLocalClientForLoginLocked(opts: {
   targetOwnerSub: string;
 }): Promise<ClientConfig> {
   const home = defaultHome();
-  assertClientSwitchCanStart(home);
   const configDir = defaultConfigDir();
   const dataDir = defaultDataDir();
   const pendingJournal = readJournal(home);

@@ -1,61 +1,40 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { agentContextTreeInfoSchema, contextTreeActiveBindingSchema, type RuntimeProvider } from "@first-tree/shared";
 import {
-  agentContextTreeInfoSchema,
-  contextTreeActiveBindingSchema,
-  contextTreeBranchSchema,
-  contextTreeRepoSchema,
-  type RuntimeProvider,
-} from "@first-tree/shared";
-import { readContextTreeRepository } from "@first-tree/shared/config";
+  normalizeContextTreeRef,
+  normalizeContextTreeRepository,
+  readContextTreeRepository,
+} from "@first-tree/shared/config";
 import type { FirstTreeHubSDK } from "../cloud/sdk.js";
 import type { HandlerConfig } from "./handler.js";
-import {
-  atomicWriteTrustedFile,
-  ensureTrustedChildDirectory,
-  ensureTrustedWorkspaceRoot,
-} from "./trusted-workspace-paths.js";
+import { ensureTrustedChildDirectory, ensureTrustedWorkspaceRoot } from "./trusted-workspace-paths.js";
 import { acquireWorkspaceFileLock } from "./workspace-file-lock.js";
 import {
   AGENT_RUNTIME_STATE_DIRNAME,
   CONTEXT_SOURCE_LOCK_FILENAME,
   CONTEXT_SOURCE_LOCK_REL,
-  CONTEXT_TREE_DIRNAME,
-  inspectRemoteLatch,
-  LOCAL_CONTEXT_DIRNAME,
-  type RemoteLatchInspection,
-  type RemoteLatchState,
-  SOURCE_STATE_FILENAME,
-  SOURCE_STATE_SCHEMA_VERSION,
-  workspaceHasRemoteLatch,
 } from "./workspace-manifest.js";
 
 const SOURCE_PUBLICATION_LOCK_TIMEOUT_MS = 10_000;
 
-export const SOURCE_STATE_REL = join(AGENT_RUNTIME_STATE_DIRNAME, SOURCE_STATE_FILENAME);
-export type { RemoteLatchInspection, RemoteLatchState };
-export { CONTEXT_SOURCE_LOCK_REL, inspectRemoteLatch, workspaceHasRemoteLatch };
+export { CONTEXT_SOURCE_LOCK_REL };
 
-export type ContextSourceKind = "remote" | "local" | "none" | "external";
+export type ContextSourceKind = "none" | "external";
 
 /**
  * Runtime providers the external `context-tree` CLI can install Skills for.
  *
- * Its installer accepts exactly `claude` and `codex`; for anything else it
- * reports the host as skipped and installs nothing. The Claude family shares
- * `~/.claude`, so both entries map onto the one supported host.
+ * The packaged `context-tree-*` Skills are copied into the workspace Skill roots
+ * Claude Code (`.claude/skills`) and Codex (`.agents/skills`) read. Other
+ * providers get no Context Tree Skills and no tree briefing.
  */
 const EXTERNAL_INSTALLER_PROVIDERS = new Set<RuntimeProvider>(["claude-code", "claude-code-tui", "codex"]);
 
 /**
- * Narrow `external` to the providers the external installer actually supports.
- *
- * External mode stands down `first-tree-{read,write,seed}` on the promise that
- * `context-tree-*` replaces them. That promise only holds where the external
- * installer can place them: on any other provider the machine would end up with
- * no Context Tree Skills at all, plus a briefing naming Skills that were never
- * installed. Those providers therefore keep First Tree's own Skills.
+ * Narrow `external` to the providers whose Skill roots receive the packaged
+ * `context-tree-*` Skills; everything else runs without a Context Tree.
  *
  * Skill projection, briefing rendering, and admission MUST all derive the kind
  * through this function. The briefing is compared byte-for-byte during admission
@@ -67,20 +46,26 @@ export function effectiveContextSourceKind(kind: ContextSourceKind, provider: Ru
   return EXTERNAL_INSTALLER_PROVIDERS.has(provider) ? "external" : "none";
 }
 
-export type ContextSourceNoneReason = "unknown" | "invalid" | "frozen" | "unbound";
+/**
+ * Why an Agent runs without a Context Tree. `unsupported` is a Team binding the
+ * `context-tree` CLI cannot connect (it accepts GitHub OWNER/REPO sources only).
+ */
+export type ContextSourceNoneReason = "unknown" | "invalid" | "unbound" | "unsupported";
 
+/**
+ * The Context Tree source for one Agent workspace.
+ *
+ * The `@first-tree-ai/context-tree` CLI and its `context-tree-*` Skills are the
+ * only Context Tree implementation: First Tree declares a GitHub OWNER/REPO (and
+ * optionally a branch) per workspace, and the CLI owns the checkout under
+ * `~/.context-tree/trees/` and resolves it per project.
+ *
+ * `ref` is the Team binding's branch; null means `context_tree.ref`, or the
+ * repository's default branch when that is unset too.
+ */
 export type ContextSource =
-  | { kind: "remote"; path: string; repoUrl: string; branch: string }
-  | { kind: "local"; path: string }
   | { kind: "none"; reason: ContextSourceNoneReason }
-  /**
-   * External Context Tree mode: this machine delegates Context Tree reads and
-   * writes to the `@first-tree-ai/context-tree` CLI and its `context-tree-*`
-   * Skills, keyed by a GitHub OWNER/REPO. First Tree projects no Context Tree
-   * path of its own — the external CLI owns the checkout under
-   * `~/.context-tree/trees/` and resolves it per project.
-   */
-  | { kind: "external"; repository: string };
+  | { kind: "external"; repository: string; ref: string | null };
 
 export type ContextTreeCoordinates = {
   kind?: ContextSourceKind;
@@ -88,19 +73,30 @@ export type ContextTreeCoordinates = {
   repoUrl: string | null;
   branch: string | null;
   /**
-   * GitHub OWNER/REPO in external mode, null otherwise.
+   * GitHub OWNER/REPO when connected through the context-tree CLI, null otherwise.
    *
    * It travels with the coordinates rather than being re-read from config at
    * render time because the briefing is compared byte-for-byte during admission:
    * both the expected and the published briefing must derive it identically.
    */
   repository?: string | null;
+  /** Branch the Team binding pins; null falls back to `context_tree.ref` / the default branch. */
+  ref?: string | null;
+  /** Why `kind: "none"` has no tree; see {@link isAuthoritativeNone}. */
+  noneReason?: ContextSourceNoneReason;
 };
 
+/**
+ * True when `none` is a known answer (the Agent has no Team binding, or one the
+ * context-tree CLI cannot connect) rather than a failure to find out. A known
+ * `none` may replace an existing projection; an unknown one must preserve it.
+ */
+export function isAuthoritativeNone(reason: ContextSourceNoneReason | undefined): boolean {
+  return reason === "unbound" || reason === "unsupported";
+}
+
 export function contextSourceKey(source: ContextSource): string {
-  if (source.kind === "remote") return `remote\0${source.path}\0${source.repoUrl}\0${source.branch}`;
-  if (source.kind === "local") return `local\0${source.path}`;
-  if (source.kind === "external") return `external\0${source.repository}`;
+  if (source.kind === "external") return `external\0${source.repository}\0${source.ref ?? ""}`;
   return "none";
 }
 
@@ -116,18 +112,9 @@ export type ContextSourceAdmissionSnapshot = Readonly<{
 
 export function captureContextSourceAdmission(source: ContextSource): ContextSourceAdmissionSnapshot {
   const captured: ContextSource =
-    source.kind === "remote"
-      ? Object.freeze({
-          kind: "remote",
-          path: source.path,
-          repoUrl: source.repoUrl,
-          branch: source.branch,
-        })
-      : source.kind === "local"
-        ? Object.freeze({ kind: "local", path: source.path })
-        : source.kind === "external"
-          ? Object.freeze({ kind: "external", repository: source.repository })
-          : Object.freeze({ kind: "none", reason: source.reason });
+    source.kind === "external"
+      ? Object.freeze({ kind: "external", repository: source.repository, ref: source.ref })
+      : Object.freeze({ kind: "none", reason: source.reason });
   return Object.freeze({ source: captured, sourceKey: contextSourceKey(captured) });
 }
 
@@ -242,63 +229,6 @@ export function classifyAgentContextTreeInfo(config: unknown): {
   return { status: "bound", repoUrl: binding.data.repo, branch: binding.data.branch };
 }
 
-export function hasRemoteLatch(workspaceRoot: string): boolean {
-  return workspaceHasRemoteLatch(workspaceRoot);
-}
-
-function persistRemoteLatch(workspaceRoot: string, coords: { repoUrl: string; branch: string }): void {
-  const repoUrl = contextTreeRepoSchema.parse(coords.repoUrl);
-  const branch = contextTreeBranchSchema.parse(coords.branch);
-  const inspection = inspectRemoteLatch(workspaceRoot);
-  if (inspection.status === "observed") return;
-  if (inspection.status === "unreadable") {
-    throw new Error(`refusing to overwrite unreadable Context source state (${inspection.reason})`);
-  }
-  const trustedWorkspaceRoot = ensureTrustedWorkspaceRoot(workspaceRoot);
-  const runtimeDir = ensureTrustedChildDirectory(
-    trustedWorkspaceRoot,
-    AGENT_RUNTIME_STATE_DIRNAME,
-    "Context source runtime directory",
-  );
-  const payload: RemoteLatchState = {
-    schemaVersion: SOURCE_STATE_SCHEMA_VERSION,
-    remoteObserved: true,
-    observedAt: new Date().toISOString(),
-    repoUrl,
-    branch,
-  };
-  atomicWriteTrustedFile(join(runtimeDir, SOURCE_STATE_FILENAME), `${JSON.stringify(payload, null, 2)}\n`);
-}
-
-/**
- * Record a remote-observed latch under the workspace source-publication lock.
- *
- * CLI Local resolve and runtime source resolution must both go through this
- * helper so a stale Local session cannot publish after the latch is on disk.
- * The sync latch writer is module-private; this is the only public writer.
- */
-export async function recordRemoteBindingObservation(
-  workspaceRoot: string,
-  coords: { repoUrl: string; branch: string },
-): Promise<void> {
-  await withSourcePublicationLock(workspaceRoot, async () => {
-    persistRemoteLatch(workspaceRoot, coords);
-  });
-}
-
-function sourceFromLatchOrReason(
-  workspaceRoot: string,
-  reason: ContextSourceNoneReason,
-  log: (msg: string) => void,
-  frozenMessage: string,
-): ContextSource {
-  if (inspectRemoteLatch(workspaceRoot).status !== "absent") {
-    log(frozenMessage);
-    return { kind: "none", reason: "frozen" };
-  }
-  return { kind: "none", reason };
-}
-
 export async function resolveAgentContextSource(
   sdk: FirstTreeHubSDK,
   workspaceRoot: string,
@@ -309,78 +239,55 @@ export async function resolveAgentContextSource(
   // a symlink/non-directory root remains a hard fail-closed error.
   ensureTrustedWorkspaceRoot(workspaceRoot);
 
-  // External mode wins outright, before the server binding is even fetched:
-  // the operator has delegated this machine's Context Tree to the external CLI,
-  // so a Team binding must not also project First Tree's own Tree Skills. The
-  // remote latch is deliberately not consulted — it exists to stop a stale Local
-  // session publishing the private Local Skill variants after a remote binding
-  // was seen, and external mode publishes neither.
-  const externalRepository = readContextTreeRepository();
-  if (externalRepository) {
-    log(`Context source external: delegating to the context-tree CLI for ${externalRepository}`);
-    return { kind: "external", repository: externalRepository };
+  // A machine-wide `context_tree.repository` wins outright, before the server
+  // binding is even fetched: the operator has pointed every Agent on this
+  // machine at one tree.
+  const configuredRepository = readContextTreeRepository();
+  if (configuredRepository) {
+    log(`Context source: context-tree CLI for ${configuredRepository} (context_tree.repository)`);
+    return { kind: "external", repository: configuredRepository, ref: null };
   }
 
-  const frozenMessage = "Context source frozen: remote binding was previously observed or source-state is unreadable";
   let classified: ReturnType<typeof classifyAgentContextTreeInfo>;
   try {
     classified = classifyAgentContextTreeInfo(await sdk.getAgentContextTreeConfig());
   } catch {
     log("Context source unresolved: failed to fetch agent Context Tree config");
-    return sourceFromLatchOrReason(workspaceRoot, "unknown", log, frozenMessage);
+    return { kind: "none", reason: "unknown" };
   }
 
   if (classified.status === "unknown") {
     log("Context source unresolved: missing, conflicting, or unreadable bindingState");
-    return sourceFromLatchOrReason(workspaceRoot, "unknown", log, frozenMessage);
+    return { kind: "none", reason: "unknown" };
   }
   if (classified.status === "invalid") {
     log("Context source unresolved: server reported an invalid Context Tree binding");
-    return sourceFromLatchOrReason(workspaceRoot, "invalid", log, frozenMessage);
-  }
-  if (classified.status === "bound" && classified.repoUrl) {
-    if (!classified.branch) {
-      log("Context source unresolved: bound response omitted an explicit branch");
-      return sourceFromLatchOrReason(workspaceRoot, "unknown", log, frozenMessage);
-    }
-    await recordRemoteBindingObservation(workspaceRoot, {
-      repoUrl: classified.repoUrl,
-      branch: classified.branch,
-    });
-    return {
-      kind: "remote",
-      path: join(workspaceRoot, CONTEXT_TREE_DIRNAME),
-      repoUrl: classified.repoUrl,
-      branch: classified.branch,
-    };
-  }
-  if (inspectRemoteLatch(workspaceRoot).status !== "absent") {
-    log(frozenMessage);
-    return { kind: "none", reason: "frozen" };
+    return { kind: "none", reason: "invalid" };
   }
   if (classified.status === "unbound") {
-    return { kind: "local", path: join(workspaceRoot, LOCAL_CONTEXT_DIRNAME) };
+    return { kind: "none", reason: "unbound" };
   }
-  return { kind: "none", reason: "unknown" };
+  if (!classified.repoUrl || !classified.branch) {
+    log("Context source unresolved: bound response omitted the repository or an explicit branch");
+    return { kind: "none", reason: "unknown" };
+  }
+  // The Team binding names a Git URL; the context-tree CLI takes GitHub OWNER/REPO.
+  const repository = normalizeContextTreeRepository(classified.repoUrl);
+  const ref = normalizeContextTreeRef(classified.branch);
+  if (!repository || !ref) {
+    log(`Context source unsupported: the context-tree CLI cannot connect ${classified.repoUrl}@${classified.branch}`);
+    return { kind: "none", reason: "unsupported" };
+  }
+  log(`Context source: context-tree CLI for ${repository}@${ref} (Team binding)`);
+  return { kind: "external", repository, ref };
 }
 
 export function applyContextSourceToHandlerConfig(config: HandlerConfig, source: ContextSource): HandlerConfig {
   config.contextSourceKind = source.kind;
   config.contextTreeRepository = source.kind === "external" ? source.repository : null;
-  if (source.kind === "remote") {
-    config.contextTreePath = source.path;
-    config.contextTreeRepoUrl = source.repoUrl;
-    config.contextTreeBranch = source.branch;
-    return config;
-  }
-  if (source.kind === "local") {
-    config.contextTreePath = source.path;
-    config.contextTreeRepoUrl = null;
-    config.contextTreeBranch = null;
-    return config;
-  }
-  // External mode projects no First Tree Tree path: the external CLI owns its
-  // own checkout under `~/.context-tree/trees/` and resolves it per project.
+  config.contextTreeRef = source.kind === "external" ? source.ref : null;
+  // The context-tree CLI owns its own checkout under `~/.context-tree/trees/`
+  // and resolves it per project, so First Tree projects no Tree path.
   config.contextTreePath = null;
   config.contextTreeRepoUrl = null;
   config.contextTreeBranch = null;
@@ -388,61 +295,37 @@ export function applyContextSourceToHandlerConfig(config: HandlerConfig, source:
 }
 
 export function contextSourceFromHandlerConfig(config: HandlerConfig): ContextSource {
-  const kind = config.contextSourceKind;
-  const path =
-    typeof config.contextTreePath === "string" && config.contextTreePath.length > 0 ? config.contextTreePath : null;
-  const repoUrl =
-    typeof config.contextTreeRepoUrl === "string" && config.contextTreeRepoUrl.length > 0
-      ? config.contextTreeRepoUrl
+  if (config.contextSourceKind !== "external") return { kind: "none", reason: "unknown" };
+  const repository =
+    typeof config.contextTreeRepository === "string" && config.contextTreeRepository.length > 0
+      ? config.contextTreeRepository
       : null;
-  const branch =
-    typeof config.contextTreeBranch === "string" && config.contextTreeBranch.length > 0
-      ? config.contextTreeBranch
-      : null;
-
-  if (kind === "external") {
-    const repository =
-      typeof config.contextTreeRepository === "string" && config.contextTreeRepository.length > 0
-        ? config.contextTreeRepository
-        : null;
-    if (!repository) return { kind: "none", reason: "unknown" };
-    return { kind: "external", repository };
-  }
-  if (kind === "local") {
-    if (!path) return { kind: "none", reason: "unknown" };
-    return { kind: "local", path };
-  }
-  if (kind === "none") {
-    return { kind: "none", reason: "unknown" };
-  }
-  if (kind === "remote") {
-    if (!path || !repoUrl || !branch) return { kind: "none", reason: "unknown" };
-    return { kind: "remote", path, repoUrl, branch };
-  }
-  if (path && repoUrl && branch) {
-    return { kind: "remote", path, repoUrl, branch };
-  }
-  return { kind: "none", reason: "unknown" };
+  if (!repository) return { kind: "none", reason: "unknown" };
+  const ref =
+    typeof config.contextTreeRef === "string" && config.contextTreeRef.length > 0 ? config.contextTreeRef : null;
+  return { kind: "external", repository, ref };
 }
 
 export function preparationCoordinatesFromSource(source: ContextSource): ContextTreeCoordinates {
-  if (source.kind === "remote") {
-    return { kind: "remote", path: source.path, repoUrl: source.repoUrl, branch: source.branch };
-  }
-  if (source.kind === "local") {
-    return { kind: "local", path: source.path, repoUrl: null, branch: null };
-  }
   if (source.kind === "external") {
-    return { kind: "external", path: null, repoUrl: null, branch: null, repository: source.repository };
+    return {
+      kind: "external",
+      path: null,
+      repoUrl: null,
+      branch: null,
+      repository: source.repository,
+      ref: source.ref,
+    };
   }
-  return { kind: "none", path: null, repoUrl: null, branch: null };
+  return { kind: "none", path: null, repoUrl: null, branch: null, noneReason: source.reason };
 }
 
-export function remoteGitAttributionFromSource(source: ContextSource): RemoteGitAttribution {
-  if (source.kind !== "remote" || !source.repoUrl) {
-    return { contextTreePath: null, contextTreeRepoUrl: null };
-  }
-  return { contextTreePath: source.path, contextTreeRepoUrl: source.repoUrl };
+/**
+ * Tool-call file attribution against a First Tree-managed tree checkout. The
+ * context-tree CLI owns the checkout now, so there is none to attribute against.
+ */
+export function remoteGitAttributionFromSource(_source: ContextSource): RemoteGitAttribution {
+  return { contextTreePath: null, contextTreeRepoUrl: null };
 }
 
 export function requireSlotAgentName(config: HandlerConfig): string {

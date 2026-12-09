@@ -214,11 +214,11 @@ describe("first-tree-welcome floor invariants", () => {
     expect(skillMarkdown).not.toContain("the qualified tree bridge");
     expect(skillMarkdown).toContain("the user explicitly asks to build\nthe team's Context Tree");
     expect(skillMarkdown).toMatch(/persist current decisions as\s+shared team context/u);
-    // Explicit Tree requests route by tree state, not unconditionally to Seed:
-    // persist/write on a populated tree is a source-backed first-tree-write.
-    expect(skillMarkdown).toContain("read the Context Tree → `first-tree-read`");
-    expect(skillMarkdown).toContain("first-tree-write` behind its\n  source gate");
-    expect(skillMarkdown).toContain("never Seed, which refuses non-empty trees");
+    // Explicit Tree requests route by tree state, not unconditionally to init:
+    // persist/write on a populated tree is a context-tree-write.
+    expect(skillMarkdown).toContain("read the Context Tree → `context-tree-read`");
+    expect(skillMarkdown).toContain("populated tree → `context-tree-write`");
+    expect(skillMarkdown).toMatch(/never `context-tree-init`, which is for\s+a new tree/u);
     expect(skillMarkdown).toContain("Do not inspect or surface Automatic Review");
     expect(skillMarkdown).toContain(
       "does not automatically\n  register the session project as a durable Team repository",
@@ -272,19 +272,16 @@ describe("first-tree-welcome floor invariants", () => {
   });
 
   it("hardens every agent-briefing welcome skill-map row with the scan / tree-setup exclusion", () => {
-    // agent-briefing.ejs ships FOUR `first-tree-welcome` "Load when" rows (the
-    // remote, Local, external, and no-safe-source briefing variants) — routing
+    // agent-briefing.ejs ships `first-tree-welcome` "Load when" rows — routing
     // hints the agent reads. If any omits the scan / tree-setup exclusion it can
-    // misroute a scan-first chat into the welcome launcher. Bind all four so none
-    // drifts back to an un-hardened hint.
+    // misroute a scan-first chat into the welcome launcher. Bind every row so
+    // none drifts back to an un-hardened hint.
     const briefingTemplate = readFileSync(
       join(process.cwd(), "../client/src/runtime/templates/agent-briefing.ejs"),
       "utf8",
     );
     const welcomeRows = briefingTemplate.match(/^\|[ \t]*`first-tree-welcome`[ \t]*\|[^\n]*$/gm) ?? [];
-    expect(welcomeRows, "template must contain remote, Local, external, and no-safe-source welcome rows").toHaveLength(
-      4,
-    );
+    expect(welcomeRows.length, "template must contain a welcome skill-map row").toBeGreaterThan(0);
     for (const row of welcomeRows) {
       expect(row, "every welcome row must carry the scan/tree-setup exclusion").toContain(
         "not a repo scan or tree setup chat",
@@ -295,10 +292,10 @@ describe("first-tree-welcome floor invariants", () => {
     expect(briefingTemplate).not.toContain("onboarding system messages ask for welcome");
   });
 
-  it("keeps the Context Tree launcher brief user-visible and leaves implementation to seed", () => {
+  it("keeps the Context Tree launcher brief user-visible and leaves implementation to context-tree-init", () => {
     expect(skillMarkdown).toContain("Build our team's\n  Context Tree from the connected code");
-    expect(skillMarkdown).toMatch(/load `first-tree-seed` from\s+the task itself/u);
-    expect(skillMarkdown).toMatch(/this launcher does none of\s+that/u);
+    expect(skillMarkdown).toMatch(/load `context-tree-init` from\s+the task itself/u);
+    expect(skillMarkdown).toMatch(/this\s+launcher does none of\s+that/u);
     expect(skillMarkdown).toContain("Open the Structure PR/MR first");
     expect(skillMarkdown).toContain("preserve any existing Reviewer");
     expect(skillMarkdown).toMatch(/use this same\s+Agent as the default/u);

@@ -317,7 +317,7 @@ export const createOpenCodeHandler: HandlerFactory = (config) => {
   const gitAttribution = remoteGitAttributionFromSource(contextSource);
   const contextTreePath = gitAttribution.contextTreePath;
   const contextTreeRepoUrl = gitAttribution.contextTreeRepoUrl;
-  const contextTreeBranch = contextTree.kind === "remote" ? contextTree.branch : null;
+  const contextTreeBranch: string | null = null;
   const resolveBinary =
     (config.opencodeBinaryResolver as typeof resolveOpenCodeRuntimeBinary | undefined) ?? resolveOpenCodeRuntimeBinary;
   const processSupervisor =

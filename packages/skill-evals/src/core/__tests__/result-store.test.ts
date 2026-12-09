@@ -45,7 +45,7 @@ function entry(overrides: Partial<ResultStoreEntry> = {}): ResultStoreEntry {
     provider: "codex",
     runGroupId: "20260629T010000000Z-eval-gate",
     schemaVersion: 1,
-    skill: "first-tree-write",
+    skill: "first-tree-qa",
     startedAt: "2026-06-29T01:00:00.000Z",
     status: "passed",
     tier: "gate",
@@ -123,9 +123,7 @@ describe("result store", () => {
       "20260629T010000000Z-eval-gate",
       "20260629T020000000Z-eval-gate",
     ]);
-    expect(comparison.newFailures.map((delta) => delta.caseKey)).toEqual([
-      "first-tree-write:gate:durable-source-writes",
-    ]);
+    expect(comparison.newFailures.map((delta) => delta.caseKey)).toEqual(["first-tree-qa:gate:durable-source-writes"]);
     expect(comparison.recovered.map((delta) => delta.caseKey)).toEqual([
       "first-tree-welcome:quality:first-tree-welcome-first-task-quality",
     ]);
@@ -136,8 +134,8 @@ describe("result store", () => {
   });
 
   it("creates stable run group ids from timestamps and labels", () => {
-    expect(createRunGroupId("2026-06-29T02:00:00.000Z", "eval:gate first-tree-write")).toBe(
-      "20260629T020000000Z-eval-gate-first-tree-write",
+    expect(createRunGroupId("2026-06-29T02:00:00.000Z", "eval:gate first-tree-qa")).toBe(
+      "20260629T020000000Z-eval-gate-first-tree-qa",
     );
   });
 
@@ -212,7 +210,7 @@ describe("result store", () => {
     });
     expect(summary?.countsBySkill).toEqual({
       "first-tree-welcome": 2,
-      "first-tree-write": 1,
+      "first-tree-qa": 1,
     });
     expect(summary?.countsByTier).toEqual({
       gate: 1,
@@ -233,7 +231,7 @@ describe("result store", () => {
     expect(formatted).toContain("Git: branch=feat/test sha=abc123 base=n/a");
     expect(formatted).toContain("Counts by command: eval:gate=1, eval:periodic=1, eval:quality=1");
     expect(formatted).toContain("Counts by tier: gate=1, periodic=1, quality=1");
-    expect(formatted).toContain("Counts by skill: first-tree-welcome=2, first-tree-write=1");
+    expect(formatted).toContain("Counts by skill: first-tree-qa=1, first-tree-welcome=2");
     expect(formatted).toContain("First response latency: 350 ms");
     expect(formatted).toContain("first-tree-welcome:periodic:welcome-full-matrix command=eval:periodic");
     expect(formatted).toContain("provider=codex");

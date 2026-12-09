@@ -1,6 +1,5 @@
 import type { AgentProviderName } from "../../core/provider/types.js";
 import type { SkillCaseGrading } from "../../core/result-schema.js";
-import type { CommandResult } from "../../core/types.js";
 
 export type WelcomeRole = "admin" | "invitee";
 export type WelcomeChatScenario = "onboarding" | "post-result" | "selected-task" | "team-onboarding" | "tree-setup";
@@ -76,7 +75,6 @@ export type CliOptions = {
 };
 
 export type FixtureValidation = {
-  contextTreeVerifyResult: CommandResult | null;
   errors: readonly string[];
   ok: boolean;
   requiredFilesOk: boolean;

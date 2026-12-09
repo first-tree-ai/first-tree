@@ -1,13 +1,13 @@
 ---
 name: meeting-to-tree
-description: Turn exact meeting records that the user supplies into durable Context Tree updates. Use when a user asks to sync meeting minutes, transcripts, AI notes, decision records, or related meeting artifacts into the team's Context Tree: read the exact sources, reconcile chronology, identify durable decisions and constraints, map relevant participants to First Tree members, confirm only unsettled claims, and hand the meeting source material to first-tree-write. Do not use for a summary-only request, calendar discovery, meeting search, provider authorization, or scheduled capture.
+description: Turn exact meeting records that the user supplies into durable Context Tree updates. Use when a user asks to sync meeting minutes, transcripts, AI notes, decision records, or related meeting artifacts into the team's Context Tree: read the exact sources, reconcile chronology, identify durable decisions and constraints, map relevant participants to First Tree members, confirm only unsettled claims, and hand the meeting source material to context-tree-write. Do not use for a summary-only request, calendar discovery, meeting search, provider authorization, or scheduled capture.
 ---
 
 # Meeting to Tree
 
 Turn one logical meeting's exact source artifacts into reviewable Context Tree
 updates. Use existing readers, First Tree member communication, and
-`first-tree-write`; do not build a parallel reader, confirmation store, or Tree
+`context-tree-write`; do not build a parallel reader, confirmation store, or Tree
 writer.
 
 ## Establish the meeting source
@@ -72,8 +72,8 @@ Evidence strength matters:
 Before mapping members or sending any confirmation, apply the Context Tree
 Double Test as a preliminary filter. Keep a claim only when it both establishes
 or changes context future agents must respect and would remain durable if the
-meeting's implementation work were rewritten. `first-tree-write` will reapply
-the normal write gate after any confirmation reply.
+meeting's implementation work were rewritten. `context-tree-write` will apply
+its own write principles after any confirmation reply.
 
 ## Match members and confirm unsettled claims
 
@@ -109,10 +109,10 @@ the normal write gate after any confirmation reply.
 ## Sync durable context
 
 - Treat the exact meeting artifacts, relevant confirmation replies, and the
-  user's Tree-write intent as one meeting source bundle for `first-tree-write`.
+  user's Tree-write intent as one meeting source bundle for `context-tree-write`.
   Do not reimplement its Tree-read, target-selection, verification, branch, or
   PR workflow.
-- Let `first-tree-write` apply the Context Tree Double Test. Sync only durable
+- Let `context-tree-write` apply its write principles. Sync only durable
   decisions, constraints, ownership or responsibility changes confirmed by the
   affected humans, and cross-domain relationships that future agents must
   respect.
@@ -120,8 +120,8 @@ the normal write gate after any confirmation reply.
   temporary plans, task lists, or transient blockers into normal Tree content.
   Those remain in their source systems unless they establish durable context.
 - If nothing passes the Tree write bar, create no Tree change and explain why.
-- Let `first-tree-write` verify the Tree and prepare the Tree PR or MR. Stop
-  before review or merge.
+- Let `context-tree-write` validate and publish the Tree change. Stop before
+  review or merge.
 
 ## Finish
 

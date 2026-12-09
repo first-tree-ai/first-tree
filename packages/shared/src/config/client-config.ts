@@ -13,11 +13,10 @@ export const updatePolicySchema = z.enum(UPDATE_POLICIES);
  *
  * The owner segment follows GitHub's own rule — alphanumeric and hyphens, no
  * leading or trailing hyphen, at most 39 characters — and the repository segment
- * starts alphanumeric. It deliberately matches what the external
- * `@first-tree-ai/context-tree` CLI accepts: setting this key alone switches the
- * runtime into external mode and stands down First Tree's own Tree Skills, so a
- * value the external CLI can never connect to would disable working Skills in
- * exchange for nothing.
+ * starts alphanumeric. It deliberately matches what the
+ * `@first-tree-ai/context-tree` CLI accepts: setting this key overrides every
+ * Agent's Team Context Tree binding on this machine, so a value the CLI can never
+ * connect to would replace a working tree with nothing.
  */
 export const CONTEXT_TREE_REPOSITORY_PATTERN =
   /^[A-Za-z\d](?:[A-Za-z\d-]{0,37}[A-Za-z\d])?\/[A-Za-z\d][A-Za-z\d._-]{0,99}$/;
@@ -89,12 +88,10 @@ export const clientConfigSchema = defineConfig({
     }),
   },
   context_tree: {
-    // GitHub OWNER/REPO of the Context Tree this machine should use through the
-    // external `@first-tree-ai/context-tree` CLI. Setting it is the single switch
-    // into external mode: the CLI installs the `context-tree-*` Skills and the
-    // Client stands down the overlapping `first-tree-{read,write,seed}`
-    // projection, so the Agent is never offered two ways to do the same job.
-    // Unset means this machine keeps First Tree's own Context Tree Skills.
+    // GitHub OWNER/REPO of the Context Tree every Agent on this machine uses
+    // through the `@first-tree-ai/context-tree` CLI, overriding each Agent's Team
+    // Context Tree binding. Unset means each Agent uses its Team binding (when it
+    // is a GitHub repository) or runs without a tree.
     repository: field(
       z
         .string()
@@ -142,14 +139,13 @@ export function getClientConfig(): ClientConfig {
  * because the callers that need it — the CLI's `login` path and the standalone
  * `AgentRuntime` boot path — do not always initialize the config singleton.
  *
- * Never throws: an unreadable or malformed config means "external mode off",
- * which is a healthy state, so resolution falls through to the server-bound
- * behaviour rather than failing a login or a session start.
+ * Never throws: an unreadable or malformed config means "no machine-wide tree",
+ * which is a healthy state, so resolution falls through to the Team binding
+ * rather than failing a login or a session start.
  *
  * The pattern is re-checked here rather than left to the field schema because
  * `resolveConfigReadonly` returns file values unvalidated. Without this check a
- * repository the external CLI rejects would still switch the machine into
- * external mode and stand down the Skills it was meant to replace.
+ * repository the CLI rejects would still override every Agent's Team binding.
  */
 export function readContextTreeRepository(): string | null {
   return readContextTreeRepositorySetting().repository;

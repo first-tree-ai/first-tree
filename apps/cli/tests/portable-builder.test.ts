@@ -179,29 +179,20 @@ afterEach(() => {
 });
 
 describe("portable builder helpers", () => {
-  it("ships private Local Context Skill variants without adding public duplicate names", () => {
+  it("ships the public repo Skills and no private variants", () => {
     const appDir = tempDir("first-tree-portable-skills-");
 
     copyPortableSkillPayloads(appDir);
 
     const publicNames = readdirSync(join(appDir, "skills"), { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-      .map((entry) => entry.name);
-    expect(publicNames.filter((name) => name === "first-tree-read")).toHaveLength(1);
-    expect(publicNames.filter((name) => name === "first-tree-write")).toHaveLength(1);
-    expect(
-      readdirSync(join(appDir, "skills", ".variants", "local-context"), { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)
-        .sort(),
-    ).toEqual(["first-tree-read", "first-tree-write"]);
-    for (const name of ["first-tree-read", "first-tree-write"]) {
-      expect(existsSync(join(appDir, "skills", ".variants", "local-context", name, "SKILL.md"))).toBe(true);
-      expect(existsSync(join(appDir, "skills", ".variants", "local-context", name, "VERSION"))).toBe(true);
-      expect(existsSync(join(appDir, "skills", ".variants", "local-context", name, "agents", "openai.yaml"))).toBe(
-        true,
-      );
+      .map((entry) => entry.name)
+      .sort();
+    expect(publicNames).toEqual(["first-tree-file-bug", "first-tree-qa", "first-tree-welcome"]);
+    for (const name of publicNames) {
+      expect(existsSync(join(appDir, "skills", name, "SKILL.md"))).toBe(true);
     }
+    expect(existsSync(join(appDir, "skills", ".variants"))).toBe(false);
   });
 
   it("validates channel/version pairs", () => {

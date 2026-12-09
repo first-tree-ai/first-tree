@@ -27,7 +27,6 @@
   },
   "files": [
     "dist",
-    "context-integration",
     "skills",
     "scripts/prune-codex-runtime-binary.mjs",
     "scripts/prune-claude-runtime-binary.mjs",
@@ -40,12 +39,12 @@
   },
   "scripts": {
     "dev": "tsx src/cli/index.ts",
-    "build": "tsdown src/cli/index.ts src/index.ts --format esm --no-dts --external @anthropic-ai/claude-agent-sdk --external @botiverse/kimi-code-sdk --external @openai/codex-sdk --external @deepseek-ai/dsh-sdk-client --external @deepseek-ai/dsh-session --external @deepseek-ai/dsh-sdk-jsonrpc-demo --external fs-native-extensions && node ../../scripts/copy-client-runtime-templates.mjs apps/cli && node ../../scripts/copy-cli-tree-templates.mjs && node ../../scripts/build-context-integration-bundle.mjs --out-dir context-integration",
+    "build": "tsdown src/cli/index.ts src/index.ts --format esm --no-dts --external @anthropic-ai/claude-agent-sdk --external @botiverse/kimi-code-sdk --external @openai/codex-sdk --external @deepseek-ai/dsh-sdk-client --external @deepseek-ai/dsh-session --external @deepseek-ai/dsh-sdk-jsonrpc-demo --external fs-native-extensions && node ../../scripts/copy-client-runtime-templates.mjs apps/cli",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-vitest-batches.mjs",
     "coverage": "pnpm run build && vitest run --coverage --passWithNoTests",
     "prepack": "node ../../scripts/copy-skill-payloads.mjs --target skills --clean && node scripts/materialize-bundled-deps.mjs prepare",
-    "postpack": "node scripts/materialize-bundled-deps.mjs restore && rm -rf skills context-integration",
+    "postpack": "node scripts/materialize-bundled-deps.mjs restore && rm -rf skills",
     "postinstall": "node scripts/prune-codex-runtime-binary.mjs && node scripts/prune-claude-runtime-binary.mjs && node scripts/prune-claude-sdk-deps.mjs"
   },
   "license": "Apache-2.0",

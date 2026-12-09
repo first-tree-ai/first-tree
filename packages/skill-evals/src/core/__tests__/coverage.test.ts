@@ -23,7 +23,7 @@ describe("skill eval coverage matrix", () => {
           expected: {},
           fixture: {},
           id: "static-floor",
-          skill: "first-tree-read",
+          skill: "first-tree-qa",
           status: "implemented",
           tier: "floor",
         },
@@ -34,13 +34,13 @@ describe("skill eval coverage matrix", () => {
           id: "live-gate",
           prompt: "Run a gate case.",
           provider: "codex",
-          skill: "first-tree-read",
+          skill: "first-tree-qa",
           status: "implemented",
           tier: "gate",
         },
       ],
       coverage: {
-        skill: "first-tree-read",
+        skill: "first-tree-qa",
         tiers: [
           {
             caseIds: ["live-gate"],
@@ -56,15 +56,15 @@ describe("skill eval coverage matrix", () => {
           },
         ],
       },
-      skill: "first-tree-read",
+      skill: "first-tree-qa",
     };
 
     const validation = validateCoverageMatrix([
       invalidSuite,
-      ...SKILL_EVAL_SUITES.filter((suite) => suite.skill !== "first-tree-read"),
+      ...SKILL_EVAL_SUITES.filter((suite) => suite.skill !== "first-tree-qa"),
     ]);
 
     expect(validation.ok).toBe(false);
-    expect(validation.errors).toContain("first-tree-read: floor coverage references gate case live-gate.");
+    expect(validation.errors).toContain("first-tree-qa: floor coverage references gate case live-gate.");
   });
 });

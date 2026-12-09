@@ -163,11 +163,13 @@ first-tree
 ├── chat ...                Chats and messaging
 ├── org ...                 Organization-level operations
 ├── daemon ...              Background daemon lifecycle
-├── config ...              View / modify this machine's client.yaml
-└── tree ...                Context Tree onboarding, validation, automation
+└── config ...              View / modify this machine's client.yaml
 ```
 
 Run `first-tree <namespace> --help` for the full list under any namespace.
+Context Tree work uses the `context-tree` CLI and Skills from
+[`@first-tree-ai/context-tree`](https://github.com/first-tree-ai/context-tree),
+which First Tree installs for each Agent.
 
 ## Repo Layout
 
@@ -188,7 +190,7 @@ Run `first-tree <namespace> --help` for the full list under any namespace.
 - [Portable Node Runtime](docs/development/portable-node-runtime.md) — bundled Node policy for portable releases
 - [docs/development/](docs/development/) — contributor reference
 - [docs/troubleshooting/](docs/troubleshooting/) — environment-specific gotchas
-- [docs/migration/](docs/migration/) — coming from `first-tree@0.4.x`
+- [docs/migration/](docs/migration/) — coming from `first-tree@0.4.x` or from First Tree's built-in Context Tree
 
 ## Development
 
