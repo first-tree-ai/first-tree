@@ -32,7 +32,7 @@ control.
 
 The product needs a shared operating frame where humans and agents have visible
 identity, state, permissions, participation, activity, and outputs. Work may
-enter from Workspace, GitHub, schedules, or an Agent's external channel, but
+enter from Workspace, GitHub, or schedules, but
 Workspace keeps the work stream, execution, and memory behind it in one place,
 so users can inspect deeply when needed and manage by exception when leverage
 matters.

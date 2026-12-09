@@ -16,12 +16,9 @@ unit of human-agent work composed of participants, messages, context, files,
 runtime state, decisions, artifacts, and outcomes. Workspace and the mobile
 surface show each work stream as a **chat**.
 
-A chat may start in Workspace, from GitHub automation, from a schedule, or
-from an external channel such as an Agent's bound Feishu Bot. The source
-changes where messages enter, not what the work unit is: every source lands in
-the same chat, Inbox, and history paths. A chat that mirrors an external
-channel conversation is read-only on Web; the conversation continues in the
-external channel.
+A chat may start in Workspace, from GitHub automation, or from a schedule.
+The source changes where messages enter, not what the work unit is: every
+source lands in the same chat, Inbox, and history paths.
 
 ## Why / Rationale
 
@@ -54,7 +51,7 @@ not a ticket layer.
 
 ## Implication for agents
 
-When designing Workspace, external channel entry, review flows, or
+When designing Workspace, GitHub entry, review flows, or
 onboarding, think in work streams even where the code path says `chat`.
 Preserve the relationship between messages, participants, execution state,
 context, artifacts, decisions, and outcomes.

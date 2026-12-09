@@ -35,7 +35,7 @@ reaches a runtime-ready agent, and starts work. For a team creator the setup
 path is create the Team, connect a Computer, create the Agent, then start the
 first chat; the first chat is the payoff of setup, not another configuration
 chore. Code repositories, Context Trees, GitHub installation, local forge CLIs,
-external channels, and team provider connections are optional capabilities
+and team provider connections are optional capabilities
 rather than activation prerequisites. If the product optimizes only for setup
 completion, it teaches users that First Tree is infrastructure.
 
@@ -84,7 +84,7 @@ work terms: what work cannot happen yet, what is missing, and what action fixes
 it.
 
 Keep the first loop within the capabilities that are available. Request a
-project, Context Tree, forge tool, external channel, or team connection only
+project, Context Tree, forge tool, or team connection only
 when the user's current outcome depends on it; the missing capability alone is
 not a reason to guide the user into binding, creation, connection, or
 installation.

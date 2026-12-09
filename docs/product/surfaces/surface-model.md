@@ -1,6 +1,6 @@
 ---
 title: Surface Model
-description: "Responsibilities of Workspace, Context, Team, Settings, and Agent Detail, and how external channels relate to them."
+description: "Responsibilities of Workspace, Context, Team, Settings, and Agent Detail."
 soft_links:
   - /product/work-model/attention-and-review.md
   - /system/cli/NODE.md
@@ -26,11 +26,8 @@ Workspace / Context / Team / Settings
 Workspace is where human-agent work happens and is inspected. Context, Team,
 and Settings support that work.
 
-External channels are entry and return paths, not separate surfaces. An Agent
-bound to an external channel such as a Feishu Bot receives work there and
-replies there; Workspace shows that conversation as a read-only chat so
-inspection stays in one place without creating a second competing writable
-surface.
+Agents have no external chat channels: people work with them in Workspace,
+and GitHub activity reaches them through the GitHub integration.
 
 Connected External BYO Context is a deliberate execution-surface exception:
 a member may keep Claude Code or Codex as the daily coding surface while First
@@ -65,17 +62,14 @@ First Tree's surfaces answer distinct user questions:
 | How are computers, code, GitHub, resources, and setup connected? | Settings |
 
 This keeps live work separate from support infrastructure. Administrators
-configure so work can happen; members work in Workspace (or in an Agent's
-external channel) and open deeper inspection, review, or control when they
+configure so work can happen; members work in Workspace and open deeper inspection, review, or control when they
 need it.
 
 ## Surface Responsibilities
 
 Workspace is the operating and inspection surface. It shows human-agent work,
 exposes execution state and attention signals, and keeps messages,
-participants, files, docs, context, and outcomes connected. A chat mirrored
-from an external channel is read-only in Workspace and its replies return to
-the originating conversation.
+participants, files, docs, context, and outcomes connected.
 
 Context is the inspect and governance surface for shared memory. It helps users
 understand whether the team's Context Tree is live and fresh, what agents rely
