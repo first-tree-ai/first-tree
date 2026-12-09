@@ -41,7 +41,6 @@ const allOk = (): ClientCapabilities => ({
   grok: ok(),
   antigravity: ok(),
   "kimi-code": ok(),
-  "lark-cli": ok(),
   opencode: ok(),
   pi: ok(),
 });
@@ -56,7 +55,6 @@ const codexMissing = (): ClientCapabilities => ({
   grok: ok(),
   antigravity: ok(),
   "kimi-code": ok(),
-  "lark-cli": ok(),
   opencode: ok(),
   pi: ok(),
 });
@@ -91,7 +89,6 @@ const codexPendingSnapshot = (): ClientCapabilities => ({
   grok: ok(),
   antigravity: ok(),
   "kimi-code": ok(),
-  "lark-cli": ok(),
   opencode: ok(),
   pi: ok(),
 });
@@ -107,7 +104,6 @@ const codexUnauthSnapshot = (): ClientCapabilities => ({
   grok: ok(),
   antigravity: ok(),
   "kimi-code": ok(),
-  "lark-cli": ok(),
   opencode: ok(),
   pi: ok(),
 });

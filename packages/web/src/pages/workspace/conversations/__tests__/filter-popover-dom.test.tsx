@@ -120,7 +120,7 @@ function StatefulFilter({
   onResetAll: () => void;
   initialParticipants?: string[];
 }) {
-  const [origin, setOrigin] = useState<ChatSource[]>(["github", "gitlab", "agent", "feishu"]);
+  const [origin, setOrigin] = useState<ChatSource[]>(["github", "gitlab", "agent"]);
   const [engagement, setEngagement] = useState<ChatEngagementView>("archived");
   const [participants, setParticipants] = useState<string[]>(initialParticipants);
   return (
@@ -204,7 +204,6 @@ describe("FilterPopover", () => {
     expect(checkboxByLabel("GitHub").checked).toBe(true);
     expect(checkboxByLabel("GitLab").checked).toBe(true);
     expect(checkboxByLabel("Agent").checked).toBe(true);
-    expect(checkboxByLabel("Feishu").checked).toBe(true);
     expect(checkboxByLabel("Human").checked).toBe(false);
 
     // Status is EXCLUSIVE — picking Active sets engagement to exactly "active".
@@ -222,12 +221,10 @@ describe("FilterPopover", () => {
 
     // Narrow again by unchecking down toward a single source.
     await click(checkboxByLabel("Human"));
-    expect(onOriginChange).toHaveBeenLastCalledWith(["github", "gitlab", "agent", "feishu"]);
+    expect(onOriginChange).toHaveBeenLastCalledWith(["github", "gitlab", "agent"]);
     await click(checkboxByLabel("Agent"));
-    expect(onOriginChange).toHaveBeenLastCalledWith(["github", "gitlab", "feishu"]);
+    expect(onOriginChange).toHaveBeenLastCalledWith(["github", "gitlab"]);
     await click(checkboxByLabel("GitLab"));
-    expect(onOriginChange).toHaveBeenLastCalledWith(["github", "feishu"]);
-    await click(checkboxByLabel("Feishu"));
     expect(onOriginChange).toHaveBeenLastCalledWith(["github"]);
 
     // The last checked source CANNOT be removed — no zero-source state.

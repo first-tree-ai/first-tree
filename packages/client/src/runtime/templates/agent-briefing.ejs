@@ -571,7 +571,7 @@ harness skills (`tdoc`, `review`, `simplify`, `update-config`, …).
 
 | Skill | Load when |
 |---|---|
-| `first-tree-welcome` | the First Tree onboarding first chat — a natural welcome / "help me get started" message from the user; not a repo scan or tree setup chat, and never an external-channel or `type=integration` message such as Feishu, even when it is a new chat or greeting |
+| `first-tree-welcome` | the First Tree onboarding first chat — a natural welcome / "help me get started" message from the user; not a repo scan or tree setup chat |
 | `first-tree-read`    | read relevant Context Tree files before acting from task / path / feature signals |
 | `first-tree-write`   | reflect a concrete source artifact (PR/MR, design doc, meeting note, review thread, or pasted source) into the Context Tree |
 | `first-tree-seed`    | bootstrap the team's Context Tree from readable sources (declared repos or a local Git repo / GitHub or GitLab URL supplied in chat); create + bind if none exists, fill a bound-but-empty tree, or continue Phase 2 after Phase 1 merges |
@@ -588,7 +588,7 @@ Do not load Seed, Reviewer, or Audit against the Local tree.
 
 | Skill | Load when |
 |---|---|
-| `first-tree-welcome` | the First Tree onboarding first chat — a natural welcome / "help me get started" message from the user; not a repo scan or tree setup chat, and never an external-channel or `type=integration` message such as Feishu, even when it is a new chat or greeting |
+| `first-tree-welcome` | the First Tree onboarding first chat — a natural welcome / "help me get started" message from the user; not a repo scan or tree setup chat |
 | `first-tree-read`    | read relevant Local Context Tree files before acting from task / path / feature signals |
 | `first-tree-write`   | reflect a concrete source artifact into this Agent's Local Context Tree |
 | `first-tree-qa` | test, validate, reproduce, release-qualify, or assess performance by establishing the complete product harness before task-specific execution |
@@ -614,7 +614,7 @@ The remaining First Tree Skills, routing exactly as they do in any other mode:
 
 | Skill | Load when |
 |---|---|
-| `first-tree-welcome` | the First Tree onboarding first chat — a natural welcome / "help me get started" message from the user; not a repo scan or tree setup chat, and never an external-channel or `type=integration` message such as Feishu, even when it is a new chat or greeting |
+| `first-tree-welcome` | the First Tree onboarding first chat — a natural welcome / "help me get started" message from the user; not a repo scan or tree setup chat |
 | `first-tree-qa` | test, validate, reproduce, release-qualify, or assess performance by establishing the complete product harness first |
 | `first-tree-file-bug` | you hit a bug in First Tree itself and want it reported on First Tree's own repo, not the user's |<% } else { %>
 
@@ -628,7 +628,7 @@ and error signals never route into them. An explicit build/set-up request loads
 
 | Skill | Load when |
 |---|---|
-| `first-tree-welcome` | the First Tree onboarding first chat — a natural welcome / "help me get started" message from the user; value-first intro, not a repo scan or tree setup chat, and never an external-channel or `type=integration` message such as Feishu, even when it is a new chat or greeting |
+| `first-tree-welcome` | the First Tree onboarding first chat — a natural welcome / "help me get started" message from the user; value-first intro, not a repo scan or tree setup chat |
 | `first-tree-read`    | read relevant Context Tree files only for an explicit Tree read request with a bound tree — ordinary code/repo signals do not route here |
 | `first-tree-write`   | reflect a concrete source artifact (PR/MR, design doc, meeting note, review thread, or pasted source) into the Context Tree only for an explicit Tree write request with a bound tree |
 | `first-tree-seed` | set up the team's Context Tree from readable sources — declared workspace repos or a local Git repo / GitHub or GitLab URL supplied in chat; creates + binds the tree if none exists, fills a bound-but-empty tree, and can continue Phase 2 after Phase 1 merges |

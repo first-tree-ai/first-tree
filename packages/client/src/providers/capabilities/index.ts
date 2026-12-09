@@ -5,14 +5,7 @@ import {
   RUNTIME_PROVIDER_IDS,
   type RuntimeProvider,
 } from "@first-tree/shared";
-import {
-  BUILTIN_PROVIDER_PROBES,
-  type BuiltinProviderProbeTable,
-  probedRuntimeProviders,
-  probeExternalTool,
-} from "../builtin-probes.js";
-
-export const LARK_CLI_CAPABILITY_KEY = "lark-cli";
+import { BUILTIN_PROVIDER_PROBES, type BuiltinProviderProbeTable, probedRuntimeProviders } from "../builtin-probes.js";
 
 /** Periodic full re-probe ceiling: re-detect at most this often on reconnect to
  * catch silent drift (a provider uninstalled while connected). Detection is
@@ -38,10 +31,7 @@ export const CAPABILITY_REFRESH_MAX_MS = 5 * 60 * 1000;
  * a background re-probe scheduled while it stays connected.
  */
 export function hasNonOkProvider(caps: ClientCapabilities): boolean {
-  return (
-    caps[LARK_CLI_CAPABILITY_KEY]?.state !== "ok" ||
-    PROBED_RUNTIME_PROVIDERS.some((provider) => caps[provider]?.state !== "ok")
-  );
+  return PROBED_RUNTIME_PROVIDERS.some((provider) => caps[provider]?.state !== "ok");
 }
 
 /**
@@ -91,8 +81,6 @@ export type ProbeCapabilitiesOptions = {
    * use the immutable {@link BUILTIN_PROVIDER_PROBES} composition table.
    */
   probes?: BuiltinProviderProbeTable;
-  /** Test seam for the machine-level lark-cli check. Custom provider tables skip it unless explicitly supplied. */
-  externalToolProbe?: (name: string) => CapabilityEntry;
 };
 
 /**
@@ -108,10 +96,6 @@ export async function probeCapabilities(options: ProbeCapabilitiesOptions = {}):
   for (const provider of RUNTIME_PROVIDER_IDS) {
     if (!isRuntimeProviderEnabled(provider)) continue;
     probes.push([provider, probeTable[provider]()]);
-  }
-  const externalToolProbe = options.externalToolProbe ?? (options.probes ? null : probeExternalTool);
-  if (externalToolProbe) {
-    probes.push([LARK_CLI_CAPABILITY_KEY, Promise.resolve(externalToolProbe("lark-cli"))]);
   }
   return aggregate(probes);
 }

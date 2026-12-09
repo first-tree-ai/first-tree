@@ -21,9 +21,8 @@ export const ORPHAN_ATTACHMENT_AGE_MS = 24 * 60 * 60 * 1_000;
  * Deployment-resolved attachment object quota. Every creation path must pass
  * the value parsed at server startup
  * (`attachments.organizationObjectQuota`, env
- * `FIRST_TREE_ATTACHMENT_ORG_QUOTA_COUNT`) so HTTP uploads, Feishu inbound
- * hydration, Skill bundle backfills, and Template adoption copies all enforce
- * the same limit.
+ * `FIRST_TREE_ATTACHMENT_ORG_QUOTA_COUNT`) so HTTP uploads, Skill bundle
+ * backfills, and Template adoption copies all enforce the same limit.
  */
 export type AttachmentObjectQuota = {
   maxOrganizationAttachments: number;
@@ -552,7 +551,7 @@ export async function sweepOrphanAttachments(
 }
 
 /**
- * Message-class attachments (chat images/documents, Feishu inbound resources)
+ * Message-class attachments (chat images/documents)
  * expire after {@link MESSAGE_ATTACHMENT_RETENTION_DAYS} even while historical
  * messages still reference them — messages stay immutable and render an
  * explicit expired/unavailable state. Eligibility is positive: a row must

@@ -247,9 +247,8 @@ export const serverConfigSchema = defineConfig({
     /**
      * Maximum number of attachment objects (rows in `uploading`, `ready`, or
      * `deleting` state) one organization may hold. The count covers every
-     * creation path — chat uploads, Feishu inbound resources, Team Skill
-     * bundle backfills, and Agent Template adoption copies all share the same
-     * pool. Default 10,000; the 2 GiB byte quota remains the storage
+     * creation path — chat uploads, Team Skill bundle backfills, and Agent
+     * Template adoption copies all share the same pool. Default 10,000; the 2 GiB byte quota remains the storage
      * backstop regardless of this value.
      */
     organizationObjectQuota: field(z.number().int().min(1).default(10_000), {
@@ -257,8 +256,8 @@ export const serverConfigSchema = defineConfig({
     }),
     /**
      * 14-day retention sweep for message-class attachments (chat images /
-     * documents, Feishu inbound resources). Attachments held by a Team Skill
-     * Resource or an Agent Template bundle never expire. The sweep runs once
+     * documents). Attachments held by a Team Skill Resource or an Agent
+     * Template bundle never expire. The sweep runs once
      * at Server startup and then every 24 hours, and is a dry-run unless
      * deletion is explicitly enabled: dry-run only counts and logs eligible
      * rows, so operators can size the impact before flipping the switch.
