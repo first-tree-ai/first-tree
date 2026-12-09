@@ -757,14 +757,16 @@ describe("ContextPage DOM behavior", () => {
     await act(async () => root.unmount());
   });
 
-  it("routes a no-tree admin to the dedicated settings page", async () => {
+  it("offers a no-tree admin the create flow and keeps existing-repo binding in settings", async () => {
     authMock.value = { organizationId: "org-1", role: "admin" };
     const { ContextPage } = await import("../context.js");
     contextApiMocks.getContextTreeSnapshot.mockResolvedValue(unavailableSnapshot());
 
     const { container, root } = await renderDom(<ContextPage />);
-    await waitForText(container, "Set up Context Tree");
-    expect(container.textContent).toContain("Set it up in Settings when your team is ready.");
+    await waitForText(container, "Create Context Tree");
+    expect(container.textContent).toContain("Use an existing repo instead");
+    // Nothing GitHub-side is queried, and nothing is created, until the click.
+    expect(contextApiMocks.initializeContextTree).not.toHaveBeenCalled();
     expect(agentApiMocks.listManagedAgents).not.toHaveBeenCalled();
     expect(resourceApiMocks.listTeamResourcesForOrg).not.toHaveBeenCalled();
     expect(githubAppMocks.getGithubAppInstallation).not.toHaveBeenCalled();
@@ -805,7 +807,7 @@ describe("ContextPage DOM behavior", () => {
     contextApiMocks.getContextTreeSnapshot.mockResolvedValue(unavailableSnapshot());
 
     const { container, root } = await renderDom(<ContextPage />);
-    await waitForText(container, "Set up Context Tree");
+    await waitForText(container, "Use an existing repo instead");
     expect(agentApiMocks.listManagedAgents).not.toHaveBeenCalled();
     await click(container.querySelector('a[href="/settings/context#binding"]'));
     expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/settings/context#binding");
