@@ -991,6 +991,56 @@ describe("ChatView", () => {
     await act(async () => root.unmount());
   });
 
+  it("renders historical Feishu integration messages as ordinary rows with a readable sender", async () => {
+    const { ChatView } = await import("../chat-view.js");
+    const named = message({
+      id: "historical-feishu-named",
+      senderId: "integration:feishu",
+      senderKind: "integration",
+      senderProvider: "feishu",
+      source: "feishu",
+      content: "Can someone look at the release notes?",
+      metadata: {
+        feishu: {
+          version: 1,
+          direction: "inbound",
+          externalAuthor: { openId: "ou_external", displayName: "Lin Wei" },
+        },
+      },
+      createdAt: "2026-05-28T11:55:00.000Z",
+    });
+    const unnamed = message({
+      id: "historical-feishu-unnamed",
+      senderId: "integration:feishu",
+      senderKind: "integration",
+      senderProvider: "feishu",
+      source: "feishu",
+      content: "Following up on the release notes.",
+      metadata: {},
+      createdAt: "2026-05-28T11:56:00.000Z",
+    });
+    const historicalChat = chatDetail({ id: "chat-1", metadata: { source: "feishu" } });
+    const page = messages([named, unnamed]);
+    chatMocks.listChatMessages.mockResolvedValue(page);
+    const { container, root } = await renderDom(
+      <ChatView agentId="agent-1" chatId="chat-1" initialChatDetail={historicalChat} />,
+      (queryClient) => seedChat(queryClient, historicalChat, page),
+      "/",
+    );
+
+    await waitForText(container, "Following up on the release notes.");
+    const namedRow = container.querySelector('[data-message-id="historical-feishu-named"]');
+    const unnamedRow = container.querySelector('[data-message-id="historical-feishu-unnamed"]');
+    expect(namedRow?.textContent).toContain("Lin Wei");
+    expect(unnamedRow?.textContent).toContain("External user");
+    expect(container.textContent).not.toContain("integration:feishu");
+    expect(namedRow?.querySelector("[data-historical-integration-sender]")).not.toBeNull();
+    expect(namedRow?.querySelector("a")).toBeNull();
+    expect(container.querySelector('a[href*="/channels"]')).toBeNull();
+
+    await act(async () => root.unmount());
+  });
+
   it("does not advertise a removed Orientation target in the composer", async () => {
     const { ChatView } = await import("../chat-view.js");
     const bootstrap = message({

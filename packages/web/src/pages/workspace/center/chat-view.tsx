@@ -202,6 +202,7 @@ import { ChatRightSidebar } from "../right-sidebar/index.js";
 import { ParticipantsSection } from "../right-sidebar/participants-section.js";
 import { ChatSummary } from "./chat-summary.js";
 import { chatTokenUsageQueryOptions } from "./chat-token-usage-query.js";
+import { historicalIntegrationSenderName } from "./historical-sender.js";
 
 const SIDEBAR_OPEN_STORAGE_KEY = "first-tree:chat-right-sidebar:open:v1";
 const LANDING_TRIAL_CHAT_ENDED_PLACEHOLDER =
@@ -1037,7 +1038,9 @@ const MessageRow = memo(function MessageRow({
     ? GITHUB_SYSTEM_SENDER_NAME
     : isGitlabSystem
       ? GITLAB_SYSTEM_SENDER_NAME
-      : agentNameFn(msg.senderId);
+      : isIntegrationSender
+        ? historicalIntegrationSenderName(msg.metadata)
+        : agentNameFn(msg.senderId);
   const isSelf = !isSystem && myAgentId === msg.senderId;
   const orientationTargetAgentId = firstChatOrientationTargetAgentId(msg);
   const orientationTargetName = orientationTargetAgentId ? agentNameFn(orientationTargetAgentId) : null;
@@ -1081,6 +1084,10 @@ const MessageRow = memo(function MessageRow({
         <GithubSystemAvatar size={20} />
       ) : isGitlabSystem ? (
         <GitlabSystemAvatar size={20} />
+      ) : isIntegrationSender ? (
+        <span className="block self-start rounded-full" data-historical-integration-sender>
+          <Avatar name={senderName} seed={senderName} />
+        </span>
       ) : isTrial ? (
         <span className="block self-start rounded-full">
           <Avatar
