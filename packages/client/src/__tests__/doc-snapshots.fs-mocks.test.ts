@@ -40,9 +40,11 @@ describe("buildMessageDocumentSnapshots — filesystem failure edges", () => {
       const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
       return {
         ...actual,
-        readFile: (path: string) => {
-          if (path === targetReal) throw new Error("blocked read");
-          return actual.readFile(path);
+        // Capture reads through `open` (stat-first, bounded read), so block
+        // the handle instead of `readFile`.
+        open: (path: string, flags?: string) => {
+          if (path === targetReal) throw new Error("blocked open");
+          return actual.open(path, flags);
         },
       };
     });
@@ -58,6 +60,49 @@ describe("buildMessageDocumentSnapshots — filesystem failure edges", () => {
       expect(refs).toEqual([]);
       expect(skipped).toBe(1);
       expect(failedMentions).toEqual([{ raw: "unreadable.md", reason: "unreadable" }]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a file that grows past the cap between stat and read as too-large", async () => {
+    const root = await mkdtemp(join(tmpdir(), "doc-snap-grow-race-"));
+    const target = join(root, "growing.md");
+    const grownBuf = Buffer.from(`# grown\n${"g".repeat(10 * 1024 * 1024 + 1)}`, "utf8");
+    await writeFile(target, "# ok\n", "utf8");
+    const targetReal = await realpath(target);
+
+    vi.resetModules();
+    vi.doMock("node:fs/promises", async () => {
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      // The capture-time `stat` reports the grown file while the
+      // resolution-time `stat` still sees the small one: the capture path
+      // must then reject via its own stat/limit checks, not read 10 MiB.
+      let captureStatSeen = false;
+      return {
+        ...actual,
+        stat: (path: string) => {
+          if (path === targetReal && captureStatSeen)
+            return Promise.resolve({ size: grownBuf.byteLength, isFile: () => true });
+          if (path === targetReal) captureStatSeen = true;
+          return actual.stat(path);
+        },
+      };
+    });
+
+    try {
+      await writeFile(join(root, "grown.md"), grownBuf);
+
+      const { buildMessageDocumentSnapshots } = await import("../runtime/doc-snapshots.js");
+      const { refs, failedMentions, skipped } = await buildMessageDocumentSnapshots(
+        "see growing.md",
+        root,
+        noopUploader(),
+      );
+
+      expect(refs).toEqual([]);
+      expect(skipped).toBe(1);
+      expect(failedMentions).toEqual([{ raw: "growing.md", reason: "too-large" }]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
