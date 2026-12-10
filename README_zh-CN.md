@@ -145,7 +145,8 @@ first-tree
 
 ```bash
 pnpm install                                # 安装依赖
-docker compose up -d                        # 启动开发用 PostgreSQL
+cp .env.example .env                        # 然后设置 POSTGRES_PASSWORD（任意本地开发值）
+docker compose up -d                        # 启动开发用 PostgreSQL（仅绑定 127.0.0.1）
 pnpm --filter @first-tree/server dev        # 服务端
 pnpm --filter @first-tree/web dev           # Web 工作空间
 pnpm check && pnpm typecheck                # Lint + 类型检查

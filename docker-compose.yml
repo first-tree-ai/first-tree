@@ -2,11 +2,15 @@ services:
   postgres:
     image: postgres:16-alpine
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      # Loopback by default; set POSTGRES_HOST explicitly (with non-default
+      # credentials) to expose the database beyond the local machine.
+      - "${POSTGRES_HOST:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-firsttree}
       POSTGRES_USER: ${POSTGRES_USER:-firsttree}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-firsttree}
+      # No built-in default: fails to start until POSTGRES_PASSWORD is set
+      # (e.g. `cp .env.example .env` and edit it).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
