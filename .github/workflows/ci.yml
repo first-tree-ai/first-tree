@@ -21,8 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Validate branch name
+        env:
+          BRANCH_NAME: ${{ github.head_ref }}
         run: |
-          BRANCH="${{ github.head_ref }}"
+          BRANCH="$BRANCH_NAME"
           # hub-session-* branches are auto-created by the in-tree hub agent
           # runtime when a coder session opens a PR. The agent doesn't pick
           # the name, so the convention check skips them. Long-term fix is
