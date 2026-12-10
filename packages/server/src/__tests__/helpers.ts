@@ -16,7 +16,6 @@ import { createAgent } from "../services/agents/identity.js";
 import { bindAgentRuntimeSession } from "../services/agents/runtime/session.js";
 import { MemoryAttachmentBlobStore } from "../services/attachment-blob-store.js";
 import { signTokensForUser } from "../services/auth/tokens.js";
-import type { FeishuSdkDependencies } from "../services/integrations/feishu/manager.js";
 import { resolveDefaultOrgId } from "../services/team/organization.js";
 import { uuidv7 } from "../uuid.js";
 
@@ -105,7 +104,6 @@ export type CreateTestAppOptions = {
   gitlabEgressAllowlist?: NonNullable<Config["gitlab"]>["egressAllowlist"];
   /** Per-organization attachment object quota. Defaults to the production default. */
   attachmentObjectQuota?: number;
-  feishuSdk?: FeishuSdkDependencies;
   /**
    * Drop `oauth.githubApp.slug` from the test config. Used by the
    * `/github-app-installation/install-url` 503 test — the slug is the
@@ -289,7 +287,6 @@ export async function createTestApp(opts: CreateTestAppOptions = {}): Promise<Fa
       cronSchedulerEnabled: opts.cronSchedulerEnabled ?? false,
       attachmentRetentionSweepEnabled: opts.attachmentRetentionSweepEnabled ?? false,
     },
-    ...(opts.feishuSdk ? { feishuSdk: opts.feishuSdk } : {}),
   });
   await app.ready();
   return app;

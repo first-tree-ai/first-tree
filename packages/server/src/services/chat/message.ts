@@ -13,7 +13,6 @@ import {
   FIRST_CHAT_ORIENTATION_CHAT_STATES,
   FIRST_CHAT_ORIENTATION_CONTINUATION_METADATA_KEY,
   FIRST_CHAT_ORIENTATION_METADATA_KEY,
-  feishuMessageMetadataSchema,
   imageBatchRefContentSchema,
   imageRefContentSchema,
   MAX_BATCH_ATTACHMENTS,
@@ -100,7 +99,9 @@ function stripUntrustedMetadataKeys(
   const shouldStripFirstChatOrientationContinuation = FIRST_CHAT_ORIENTATION_CONTINUATION_METADATA_KEY in meta;
   const shouldStripFirstChatOrientation =
     !options.allowFirstChatOrientation && FIRST_CHAT_ORIENTATION_METADATA_KEY in meta;
-  const shouldStripFeishu = !options.allowFeishuMetadata && "feishu" in meta;
+  // `metadata.feishu` only exists on historical rows written by the removed
+  // Feishu channel; no caller may author it on a new message.
+  const shouldStripFeishuDeliveryHistory = FEISHU_DELIVERY_HISTORY_METADATA_KEY in meta;
   if (
     !shouldStripSystemSender &&
     !shouldStripAddressedAgentIds &&
@@ -109,7 +110,7 @@ function stripUntrustedMetadataKeys(
     !shouldStripEditedAt &&
     !shouldStripFirstChatOrientationContinuation &&
     !shouldStripFirstChatOrientation &&
-    !shouldStripFeishu
+    !shouldStripFeishuDeliveryHistory
   ) {
     return meta;
   }
@@ -121,11 +122,30 @@ function stripUntrustedMetadataKeys(
         key !== CLI_BODY_ORIGIN_METADATA_KEY &&
         key !== "editedAt" &&
         key !== FIRST_CHAT_ORIENTATION_CONTINUATION_METADATA_KEY &&
-        (options.allowFeishuMetadata || key !== "feishu") &&
+        key !== FEISHU_DELIVERY_HISTORY_METADATA_KEY &&
         (options.allowFirstChatOrientation || key !== FIRST_CHAT_ORIENTATION_METADATA_KEY) &&
         (options.allowSystemSender || key !== "systemSender"),
     ),
   );
+}
+
+/**
+ * Metadata key under which the removed Feishu channel stored the delivery
+ * record of a bridged message (`direction: "inbound" | "outbound"`).
+ */
+const FEISHU_DELIVERY_HISTORY_METADATA_KEY = "feishu";
+
+/**
+ * Whether a stored message is Feishu delivery history. Such rows mirror what
+ * was actually delivered to or received from Feishu, so they stay immutable
+ * even though the channel is gone. Reads stored metadata only — no binding
+ * table and no provider connection.
+ */
+function isFeishuDeliveryHistory(metadata: Record<string, unknown> | null | undefined): boolean {
+  const record: unknown = metadata?.[FEISHU_DELIVERY_HISTORY_METADATA_KEY];
+  if (typeof record !== "object" || record === null || Array.isArray(record)) return false;
+  const direction: unknown = Reflect.get(record, "direction");
+  return direction === "inbound" || direction === "outbound";
 }
 
 /**
@@ -433,14 +453,6 @@ export type DeferredSendMessagePostCommitEffects = {
 export type SendMessageOptions = {
   /** Trusted caller-provided UUIDv7, used when external delivery metadata must derive its idempotency key before insert. */
   messageId?: string;
-  /** Trusted Feishu ingress identity. Never exposed through an HTTP request body. */
-  integrationSender?: {
-    kind: "integration";
-    provider: "feishu";
-    organizationId: string;
-  };
-  /** Allow the trusted integration/CLI bridge to persist server-authored `metadata.feishu`. */
-  allowFeishuMetadata?: boolean;
   /**
    * Trusted internal delivery mode that persists an explicitly addressed
    * message as replayable context without waking any recipient. The ordinary
@@ -641,21 +653,11 @@ export function preflightMessageSendIntent(input: {
   // `effectiveContent`, not `data.content`: the receipt is derived from the
   // body that actually gets persisted, so a double-encoded send cannot store a
   // note the reader sees while the Server parsed a JSON string around it.
-  let incomingMeta = applyContextDecisionTrustBoundary(
+  const incomingMeta = applyContextDecisionTrustBoundary(
     stripUntrustedMetadataKeys(rawIncomingMeta, options),
     senderType,
     effectiveContent,
   );
-  if (options.allowFeishuMetadata && "feishu" in incomingMeta) {
-    const parsedFeishu = feishuMessageMetadataSchema.safeParse(incomingMeta.feishu);
-    if (!parsedFeishu.success) throw new BadRequestError("Malformed trusted Feishu message metadata");
-    if (Boolean(options.integrationSender) !== (parsedFeishu.data.direction === "inbound")) {
-      throw new BadRequestError(
-        "Feishu integration senders are inbound-only; outbound intents require a member sender",
-      );
-    }
-    incomingMeta = { ...incomingMeta, feishu: parsedFeishu.data };
-  }
   validateDocumentContext(incomingMeta);
   const parsedResolution = requestResolutionSchema.safeParse(incomingMeta.resolves);
   if (incomingMeta.resolves !== undefined && !parsedResolution.success) {
@@ -936,7 +938,7 @@ async function sendMessageInner(
     //    v2: `chat_membership.mode` is **not** SELECTed — fan-out no longer
     //    reads it. Likewise `chats.type` is locked to 'group' since
     //    first-tree-context PR #465 and no longer drives any decision here.
-    const [participants, [storedSenderRow], [chatRowSnapshot]] = await Promise.all([
+    const [participants, [senderRow], [chatRowSnapshot]] = await Promise.all([
       tx
         .select({
           agentId: chatMembership.agentId,
@@ -960,15 +962,6 @@ async function sendMessageInner(
         .where(eq(chats.id, chatId))
         .limit(1),
     ]);
-    const senderRow =
-      storedSenderRow ??
-      (options.integrationSender
-        ? {
-            inboxId: "",
-            organizationId: options.integrationSender.organizationId,
-            type: "integration",
-          }
-        : undefined);
     if (!senderRow) {
       throw new NotFoundError(`Sender agent "${senderId}" not found`);
     }
@@ -1282,8 +1275,6 @@ async function sendMessageInner(
         id: messageId,
         chatId,
         senderId,
-        senderKind: options.integrationSender?.kind ?? "member",
-        senderProvider: options.integrationSender?.provider ?? null,
         format: data.format,
         content: outboundContent,
         metadata: metadataToStore,
@@ -1622,7 +1613,7 @@ export async function editMessage(
     if (!msg) throw new NotFoundError(`Message "${messageId}" not found`);
     if (msg.chatId !== chatId) throw new NotFoundError(`Message "${messageId}" not found in this chat`);
     if (msg.senderId !== senderId) throw new ForbiddenError("Only the sender can edit a message");
-    if (feishuMessageMetadataSchema.safeParse(msg.metadata.feishu).success) {
+    if (isFeishuDeliveryHistory(msg.metadata)) {
       throw new ForbiddenError("Feishu message history cannot be edited");
     }
     const protectedContextReviewKey = Object.keys(msg.metadata).find(

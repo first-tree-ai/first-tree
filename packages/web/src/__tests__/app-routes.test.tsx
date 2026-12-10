@@ -163,7 +163,6 @@ vi.mock("../pages/agent-detail.js", async () => {
   };
 });
 vi.mock("../pages/agent-detail/profile-tab.js", () => ({ ProfileTab: () => <div>profile tab</div> }));
-vi.mock("../pages/agent-detail/channels-tab.js", () => ({ ChannelsTab: () => <div>channels tab</div> }));
 vi.mock("../pages/agent-detail/runtime-tab.js", () => ({ RuntimeTab: () => <div>runtime tab</div> }));
 vi.mock("../pages/agent-detail/prompt-tab.js", () => ({ PromptTab: () => <div>prompt tab</div> }));
 vi.mock("../pages/agent-detail/resources-tab.js", () => ({ ResourcesTab: () => <div>resources tab</div> }));
@@ -349,9 +348,6 @@ describe("App routes", () => {
     await resetRenderedApp();
 
     expect(await renderAppAt("/agents/agent-1/usage")).toContain("usage tab");
-    await resetRenderedApp();
-
-    expect(await renderAppAt("/agents/agent-1/channels")).toContain("channels tab");
     await resetRenderedApp();
 
     expect(await renderAppAt("/agents/agent-1/responsibilities")).toContain("profile tab");

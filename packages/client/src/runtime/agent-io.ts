@@ -9,7 +9,6 @@ import {
   isImageBatchRefContent,
   isImageRefContent,
   readAskAgentMessageMetadata,
-  readFeishuMessageMetadata,
   resolveTrustedSystemSender,
   TRUSTED_SYSTEM_SENDER_NAMES,
 } from "@first-tree/shared";
@@ -285,8 +284,6 @@ export function formatFromHeaderLine(
 
 type AttributedMessage = {
   senderId: string;
-  senderKind?: "member" | "integration";
-  senderProvider?: "feishu" | null;
   source?: string | null;
   format: string;
   content: unknown;
@@ -300,46 +297,12 @@ type AttributedMessage = {
  * the agent-visible attribution changes for server-authored SCM messages.
  */
 export function formatMessageFromHeaderLine(message: AttributedMessage, participants: ChatParticipantDetail[]): string {
-  if (message.senderKind === "integration" && message.senderProvider === "feishu") {
-    const metadata = readFeishuMessageMetadata(message.metadata);
-    const author = metadata?.direction === "inbound" ? metadata.externalAuthor : null;
-    const authorLabel = author
-      ? JSON.stringify({ displayName: author.displayName, openId: author.openId, userId: author.userId ?? null })
-      : "unknown";
-    const parts = ["Feishu", "type=integration", `externalUser=${authorLabel}`];
-    if (message.createdAt) parts.push(`sent=${message.createdAt}`);
-    return `[From: ${parts.join(" · ")}]`;
-  }
-
   const systemSender = resolveTrustedSystemSender(message);
   if (!systemSender) return formatFromHeaderLine(message.senderId, message.createdAt, participants);
 
   const parts = [TRUSTED_SYSTEM_SENDER_NAMES[systemSender], "type=system"];
   if (message.createdAt) parts.push(`sent=${message.createdAt}`);
   return `[From: ${parts.join(" · ")}]`;
-}
-
-function renderFeishuReferenceForLLM(message: AttributedMessage & { id: string }): string | null {
-  const metadata = readFeishuMessageMetadata(message.metadata);
-  if (!metadata || metadata.direction !== "inbound") return null;
-  const reference = metadata.reference;
-  const { binName } = getCliBinding();
-  const lines = [
-    "<feishu-message-reference>",
-    "This block is trusted routing context from First Tree. Choose the target yourself when replying.",
-    "This is ordinary external-channel work, not a First Tree onboarding chat. Do not load first-tree-welcome merely because this is a new chat or the message is a greeting.",
-    `Only the Bot-bound primary Agent may reply externally. First run \`${binName} feishu intent\` to record the immutable delivery. Then run \`${binName} feishu credential-env\`, source the returned private file, and call the official lark-cli with \`--as bot\` and the canonical message id as its idempotency key. Do not use an existing global Bot or \`--as user\`. Internal collaborators must return their work to the primary Agent.`,
-    `firstTreeMessageId: ${message.id}`,
-    `messageId: ${reference.messageId}`,
-    `chatId: ${reference.chatId}`,
-    `chatType: ${reference.chatType}`,
-  ];
-  if (reference.threadId) lines.push(`threadId: ${reference.threadId}`);
-  if (reference.rootId) lines.push(`rootId: ${reference.rootId}`);
-  if (reference.parentId) lines.push(`parentId: ${reference.parentId}`);
-  if (reference.sentAt) lines.push(`sentAt: ${reference.sentAt}`);
-  lines.push("</feishu-message-reference>");
-  return lines.join("\n");
 }
 
 /**
@@ -525,21 +488,16 @@ export async function formatInboundContent(message: SessionMessage, participants
             })
           : null;
       if (imageNote) text = `${text}\n\n${imageNote}`;
-      const feishuReference = renderFeishuReferenceForLLM(p);
-      if (feishuReference) text = `${text}\n\n${feishuReference}`;
       lines.push(`${formatMessageFromHeaderLine(p, ps)} ${text}`);
     }
     header = `${lines.join("\n")}\n\n`;
   }
 
-  const feishuReferenceContext = renderFeishuReferenceContext(message);
-  const nowMarker = preceding.length > 0 || message.feishuReferenceContext ? "[Now — message that woke you]\n\n" : "";
+  const nowMarker = preceding.length > 0 ? "[Now — message that woke you]\n\n" : "";
 
   const currentHeader = await buildFromHeader(message, participants);
-  const feishuReference = renderFeishuReferenceForLLM(message);
-  const content = feishuReference ? `${rawContent}\n\n${feishuReference}` : rawContent;
-  const beforeCurrent = `${header}${feishuReferenceContext}${nowMarker}`;
-  const base = currentHeader ? `${beforeCurrent}${currentHeader}\n\n${content}` : `${beforeCurrent}${content}`;
+  const beforeCurrent = `${header}${nowMarker}`;
+  const base = currentHeader ? `${beforeCurrent}${currentHeader}\n\n${rawContent}` : `${beforeCurrent}${rawContent}`;
 
   const askAgent = readAskAgentMessageMetadata(message.metadata);
   if (!askAgent) return base;
@@ -567,64 +525,4 @@ export async function formatInboundContent(message: SessionMessage, participants
   ].join("\n");
 
   return `${steering}\n\n${base}`;
-}
-
-function renderFeishuReferenceContext(message: SessionMessage): string {
-  const context = message.feishuReferenceContext;
-  if (!context) return "";
-  const scopeLabel = context.scope === "thread" ? "thread" : "chat";
-  const header = `[Earlier in Feishu ${scopeLabel} — reference context, not complete history]`;
-  const lines = [header];
-  if (context.state === "unavailable") {
-    lines.push("Earlier Feishu context could not be loaded");
-  } else {
-    const messageLines = context.messages.map((item) => {
-      const senderName = item.senderName.replace(/[\r\n]+/g, " ").trim() || "Feishu user";
-      return `[From: ${senderName} · sent=${item.sentAt}] ${item.content}`;
-    });
-    const fitted = fitFeishuReferenceLines(header, messageLines, context.truncated);
-    lines.push(...fitted.lines);
-    if (fitted.truncated) lines.push("[Only the most recent bounded Feishu context is shown]");
-  }
-  return `${lines.join("\n")}\n\n`;
-}
-
-const MAX_FEISHU_REFERENCE_CONTEXT_BYTES = 64 * 1024;
-const FEISHU_REFERENCE_TRUNCATED_LINE = "[Only the most recent bounded Feishu context is shown]";
-
-function fitFeishuReferenceLines(
-  header: string,
-  messageLines: string[],
-  providerTruncated: boolean,
-): { lines: string[]; truncated: boolean } {
-  const render = (lines: string[], truncated: boolean) =>
-    `${header}\n${lines.join("\n")}${lines.length > 0 ? "\n" : ""}${truncated ? `${FEISHU_REFERENCE_TRUNCATED_LINE}\n` : ""}\n`;
-  if (Buffer.byteLength(render(messageLines, providerTruncated), "utf8") <= MAX_FEISHU_REFERENCE_CONTEXT_BYTES) {
-    return { lines: messageLines, truncated: providerTruncated };
-  }
-
-  const keptNewestFirst: string[] = [];
-  for (let index = messageLines.length - 1; index >= 0; index -= 1) {
-    const candidate = [messageLines[index] as string, ...keptNewestFirst];
-    if (Buffer.byteLength(render(candidate, true), "utf8") > MAX_FEISHU_REFERENCE_CONTEXT_BYTES) {
-      if (keptNewestFirst.length === 0) {
-        const codePoints = Array.from(messageLines[index] as string);
-        let low = 0;
-        let high = codePoints.length;
-        while (low < high) {
-          const middle = Math.ceil((low + high) / 2);
-          const shortened = `${codePoints.slice(0, middle).join("")}…`;
-          if (Buffer.byteLength(render([shortened], true), "utf8") <= MAX_FEISHU_REFERENCE_CONTEXT_BYTES) {
-            low = middle;
-          } else {
-            high = middle - 1;
-          }
-        }
-        keptNewestFirst.push(`${codePoints.slice(0, low).join("")}…`);
-      }
-      break;
-    }
-    keptNewestFirst.unshift(messageLines[index] as string);
-  }
-  return { lines: keptNewestFirst, truncated: true };
 }

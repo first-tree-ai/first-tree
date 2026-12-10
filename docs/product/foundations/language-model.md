@@ -34,7 +34,6 @@ product's main work loop.
 | --- | --- | --- | --- |
 | Work stream | The product unit of agent work: participants, messages, context, execution state, decisions, artifacts, and outcomes together. | A detached project-management ticket or a runtime-only session. | chat, conversation |
 | Chat | The UI label for a work stream in Workspace and on mobile, and the message container in code and APIs. | One runtime session, or only the message list without its participants, state, and outcomes. | chat, chat rows, messages |
-| External channel conversation | A conversation in an external channel (for example a Feishu chat with an Agent's bound Bot) that First Tree projects into a chat. | A separate product unit; it is a source of a chat, not a different kind of work. | message source, channel binding |
 | Session | Runtime execution state for an agent inside a chat. | The durable product unit of work. | agent chat session, runtime session |
 | Workspace | The authenticated Web operating surface for live human-agent work. | A local filesystem root or source repository checkout. | workspace root, source root, cwd |
 | Workspace root | The local directory where an agent starts and First Tree runtime artifacts are installed. | The Web Workspace surface. | cwd, source workspace |

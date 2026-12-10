@@ -26,8 +26,7 @@ An attachment row carries the immutable payload bytes together with identity,
 owning organization, uploader, filename, declared MIME and measured size,
 timestamps, and lifecycle state. The uploader is a stable organization-scoped
 actor: ordinarily the managing-human identity that authorizes a human or agent
-upload, or a trusted Integration service identity when an external channel
-ingests the bytes. PostgreSQL is the system of record for both the blob and
+upload. PostgreSQL is the system of record for both the blob and
 every reference to it.
 
 This keeps the Cloud on one persistence, backup, and deployment boundary.
@@ -40,16 +39,15 @@ attachments raise the row-count allowance without removing the byte backstop.
 
 Upload is organization-scoped so the uploader resolves to a stable actor owned
 by that organization, and the route accepts an octet-stream body with MIME and
-filename metadata supplied out of band. A trusted Integration uploader is not
-an Agent lifecycle entity and is accepted only through its server-owned ingress
-path; ordinary upload APIs cannot claim Integration identity. Storage is
+filename metadata supplied out of band. Upload APIs cannot claim an
+Integration identity. Storage is
 quota-governed with hard rejection: an over-limit upload fails with a
 machine-readable error, and there is no soft-warn mode. Current limits are 10
 MiB per file, 2 GiB total bytes per organization, and 10,000 objects per
 organization by default. Deployments may change the object-count ceiling while
 the per-file and byte limits remain fixed. Per-caller concurrency uses the same
-stable actor identifier, so separate external Bot bindings do not share an
-accidental global caller bucket.
+stable actor identifier, so separate uploaders do not share an accidental
+global caller bucket.
 
 Download uses an authenticated capability model: a valid user session plus the
 unguessable attachment id is enough to fetch the bytes. There is no independent
@@ -65,17 +63,12 @@ Ordinary chat image sends upload bytes first, then send one `format: "file"`
 message whose content references the uploaded image attachment ids and
 user-facing metadata. Message visibility and routing decide who learns those
 ids; the blob layer does not re-check chat membership. Image bytes may enter
-from a human composer upload, an agent's `chat send` that captures an explicit
-markdown image inside the sender's workspace, or a trusted external-channel
-Integration ingesting a message that is admitted into canonical chat history.
-In the agent case the sending host captures the embed at send time under the
-same provenance fence as document capture. In the Integration case, the
-server-owned ingress downloads bytes using the external Bot binding and records
-a stable Integration uploader identifier scoped to that Bot binding.
-The external human remains the message's external author, while the Integration
-is only the binary importer and the Bot-bound Agent remains the work recipient.
-Only storage and rendering converge — sender identity, external authorship and
-message provenance stay distinct.
+from a human composer upload or an agent's `chat send` that captures an explicit
+markdown image inside the sender's workspace. In the agent case the sending
+host captures the embed at send time under the same provenance fence as
+document capture. Historical attachments imported by the retired Feishu
+channel keep their stored Integration uploader and render like any other
+attachment.
 
 A tracked request keeps its decision-self-sufficient question as textual
 `request` content. Images accompanying that question are generic attachment
@@ -184,11 +177,6 @@ message itself as corrupt.
 - Human composer uploads resolve their organization before the message write, so
   an initial message that creates a new chat can carry non-image metadata
   attachments.
-- Trusted Integration uploads resolve the organization and Integration actor
-  from a validated channel/Bot binding. The actor identifier is stable for that
-  binding, participates in the existing per-caller upload concurrency boundary,
-  and cannot be supplied by an untrusted caller. External authorship stays on
-  the carrying message rather than being inferred from `uploadedBy`.
 - PostgreSQL is authoritative for attachment payload bytes. New binary-content
   features reuse this attachment primitive instead of adding an external blob
   service or feature-specific payload storage.

@@ -144,9 +144,9 @@ describe("parseOriginList", () => {
     // the checkbox UI) is semantically unrestricted, like no `?origin=`.
     // lists every source → semantically unrestricted, same as no `?origin=`. It
     // must NOT render a chip per source + a badge, so the parser collapses it to [].
-    expect(parseOriginList(paramsOf("origin=manual,github,gitlab,agent,feishu"))).toEqual([]);
+    expect(parseOriginList(paramsOf("origin=manual,github,gitlab,agent"))).toEqual([]);
     // Order / dupes don't matter — a full set in any form collapses to [].
-    expect(parseOriginList(paramsOf("origin=agent,manual,feishu,gitlab,github,manual"))).toEqual([]);
+    expect(parseOriginList(paramsOf("origin=agent,manual,gitlab,github,manual"))).toEqual([]);
   });
 });
 
@@ -178,7 +178,7 @@ describe("nextParamsForOrigin", () => {
   });
 
   it("drops the key when handed the full valid set (== unrestricted)", () => {
-    const result = nextParamsForOrigin(paramsOf(""), ["manual", "github", "gitlab", "agent", "feishu"]);
+    const result = nextParamsForOrigin(paramsOf(""), ["manual", "github", "gitlab", "agent"]);
     expect(result.has("origin")).toBe(false);
   });
 

@@ -20,32 +20,6 @@ import { createChat } from "./chat/conversation.js";
 import { runDeferredSendMessagePostCommitEffects, sendMessage } from "./chat/message.js";
 import { stampOnboardingCompleted } from "./onboarding-completion.js";
 
-/**
- * Shared idempotency key for the Agent's own Feishu CLI setup Task.
- *
- * The Task is a system mechanism, not a step the member performs, so every way
- * of reaching it — the Agent Detail repair action, a reload, a second tab,
- * and a retry — has to converge on one conversation instead of leaving a
- * trail of identical Tasks.
- *
- * The Client is part of the key because the capability the Task establishes is
- * a fact about one machine: moving the Agent to another Computer genuinely
- * needs a new check there, and reusing the old machine's Task would answer a
- * question nobody asked. An Agent with no Client cannot run the check at all,
- * so those callers share one inert key rather than minting a fresh Task per
- * request.
- *
- * The surface token stays last. `clients.id` is client-supplied free text, and
- * this column is read by suffix elsewhere — `hasTreeSetupKickoffMessage` scans
- * for `%:tree-setup` and `%:tree` — so a key ending in an arbitrary client id
- * could impersonate another namespace and, in that case, silently retire the
- * organization's Context Tree setup prompt. A fixed suffix cannot. The two
- * UUIDs ahead of it keep the client segment unambiguous.
- */
-export function feishuCliSetupKickoffKey(humanAgentId: string, agentId: string, clientId: string | null): string {
-  return `${humanAgentId}:${agentId}:${clientId ?? "unbound"}:feishu-cli`;
-}
-
 /** Shared idempotency key for a landing-campaign action launcher. */
 export function campaignActionKickoffKey(humanAgentId: string, action: LandingCampaignActionContext): string {
   // GitHub owner/repo are case-insensitive, and the two paths derive the slug
