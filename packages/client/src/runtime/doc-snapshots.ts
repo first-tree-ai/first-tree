@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { open, readFile, realpath, stat } from "node:fs/promises";
+import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
   type AttachmentRef,
@@ -294,9 +294,9 @@ async function captureAndUpload(
     // full allocation just to be rejected (same defense as image-snapshots).
     const st = await stat(file);
     if (st.size > MAX_DOC_CAPTURE_BYTES) return { ref: null, reason: "too-large" };
-    // Read at most stat-size+1 bytes: the +1 fills only if the file grew
-    // between stat and read, and that race falls back to a plain read below.
-    const readBuf = Buffer.allocUnsafe(st.size + 1);
+    // First pass reads at most min(stat-size, cap)+1 bytes: the +1 fills only
+    // if the file grew after stat. Every buffer below stays within cap+1.
+    const readBuf = Buffer.allocUnsafe(Math.min(st.size, MAX_DOC_CAPTURE_BYTES) + 1);
     let total = 0;
     const fh = await open(file, "r");
     try {
@@ -305,20 +305,32 @@ async function captureAndUpload(
         if (bytesRead === 0) break;
         total += bytesRead;
       }
+      if (total === readBuf.length && total > MAX_DOC_CAPTURE_BYTES) {
+        // cap+1 bytes read without EOF — the file grew past the cap.
+        return { ref: null, reason: "too-large" };
+      }
+      if (total === readBuf.length) {
+        // Buffer filled exactly at stat-size+1 — the file grew after stat but
+        // has not proven to exceed the cap. Re-stat for the verdict: over the
+        // cap now means too-large; otherwise keep reading on the SAME handle
+        // into a second buffer sized by the re-stat (still ≤ cap+1 total).
+        // The unbounded `readFile` fallback this replaces allocated the whole
+        // grown file before its size check.
+        const re = await stat(file);
+        if (re.size > MAX_DOC_CAPTURE_BYTES) return { ref: null, reason: "too-large" };
+        const restBuf = Buffer.allocUnsafe(re.size - total);
+        let rest = 0;
+        while (rest < restBuf.length) {
+          const { bytesRead } = await fh.read(restBuf, rest, restBuf.length - rest, total + rest);
+          if (bytesRead === 0) break;
+          rest += bytesRead;
+        }
+        content = Buffer.concat([readBuf.subarray(0, total), restBuf.subarray(0, rest)], total + rest).toString("utf8");
+      } else {
+        content = readBuf.subarray(0, total).toString("utf8");
+      }
     } finally {
       await fh.close();
-    }
-    if (total === readBuf.length) {
-      // Buffer filled without EOF — the file grew after stat. Re-check the
-      // cap, then finish with a plain read (its own post-read check below
-      // still bounds a second race).
-      const re = await stat(file);
-      if (re.size > MAX_DOC_CAPTURE_BYTES) return { ref: null, reason: "too-large" };
-      const buf = await readFile(file);
-      if (buf.byteLength > MAX_DOC_CAPTURE_BYTES) return { ref: null, reason: "too-large" };
-      content = buf.toString("utf8");
-    } else {
-      content = readBuf.subarray(0, total).toString("utf8");
     }
     // Re-encode so `size` matches what the server measures from the uploaded
     // bytes (invalid UTF-8 → U+FFFD substitution can change byte length).

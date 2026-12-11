@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,6 +104,72 @@ describe("buildMessageDocumentSnapshots — filesystem failure edges", () => {
       expect(refs).toEqual([]);
       expect(skipped).toBe(1);
       expect(failedMentions).toEqual([{ raw: "growing.md", reason: "too-large" }]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the growth fallback bounded: uploads a file that grew within the cap without a full-size re-read", async () => {
+    const root = await mkdtemp(join(tmpdir(), "doc-snap-grow-bounded-"));
+    const target = join(root, "grew-slightly.md");
+    // Both stat calls (resolution + capture) see 5 bytes; `open` exposes a
+    // file that has grown to ~2 MiB — past the stat-size buffer but within
+    // the 10 MiB cap — and the re-stat inside the fallback reports the
+    // grown size. The fallback must finish on the SAME handle, bounded.
+    const smallBuf = Buffer.from("# ok\n", "utf8");
+    const grownBuf = Buffer.from(`# grown within cap\n${"w".repeat(2 * 1024 * 1024)}\n`, "utf8");
+    await writeFile(target, smallBuf, "utf8");
+    const targetReal = await realpath(target);
+
+    vi.resetModules();
+    vi.doMock("node:fs/promises", async () => {
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      let statCalls = 0;
+      return {
+        ...actual,
+        stat: (path: string) => {
+          if (path === targetReal && statCalls < 2) {
+            statCalls += 1;
+            return Promise.resolve({ size: smallBuf.byteLength, isFile: () => true });
+          }
+          if (path === targetReal && statCalls === 2) {
+            statCalls += 1;
+            return Promise.resolve({ size: grownBuf.byteLength, isFile: () => true });
+          }
+          return actual.stat(path);
+        },
+        // The growth fallback must NOT re-read through readFile: the old
+        // implementation allocated the whole grown file here.
+        readFile: (path: string) => {
+          if (path === targetReal) {
+            throw new Error("readFile must not be used on the growth-fallback path");
+          }
+          return actual.readFile(path);
+        },
+        open: (path: string, flags?: string) => {
+          if (path === targetReal) return actual.open(join(root, "grown.md"), flags);
+          return actual.open(path, flags);
+        },
+      };
+    });
+
+    try {
+      await writeFile(join(root, "grown.md"), grownBuf);
+
+      const { buildMessageDocumentSnapshots } = await import("../runtime/doc-snapshots.js");
+      const { refs, failedMentions, skipped } = await buildMessageDocumentSnapshots(
+        "see grew-slightly.md",
+        root,
+        noopUploader(),
+      );
+
+      // The grown-but-in-cap file uploads successfully through the bounded
+      // fallback, with the full grown byte length and matching sha.
+      expect(refs).toHaveLength(1);
+      expect(refs[0]?.size).toBe(grownBuf.byteLength);
+      expect(refs[0]?.sha256).toBe(createHash("sha256").update(grownBuf).digest("hex"));
+      expect(failedMentions).toEqual([]);
+      expect(skipped).toBe(0);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
