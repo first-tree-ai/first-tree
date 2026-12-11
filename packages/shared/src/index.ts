@@ -1724,6 +1724,7 @@ export {
   serverCapabilitiesSchema,
   serverWelcomeFrameSchema,
   WS_AUTH_FRAME_TIMEOUT_MS,
+  WS_CLIENT_MAX_PAYLOAD_BYTES,
   wsAuthFrameSchema,
 } from "./schemas/ws-auth.js";
 export {

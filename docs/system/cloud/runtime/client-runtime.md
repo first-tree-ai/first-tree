@@ -867,6 +867,13 @@ metadata, and a single heartbeat covers the multiplexed connection.
   healthy live handler, the Client asks the server to reset delivered-but-
   unacked rows for that chat and redeliver the chat backlog before resuming or
   starting a handler.
+- **Inbound frame cap:** the client sets `ws`'s `maxPayload` to
+  `WS_CLIENT_MAX_PAYLOAD_BYTES` (1 MiB, override via
+  `ClientConnectionConfig.maxPayload`). Without it, `ws` accepts frames up to
+  its 100 MiB default and buffers the whole payload before it is stringified
+  and parsed. An oversized frame is rejected on the frame header and surfaces
+  as an `error` with code `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`; the socket then
+  closes and the normal reconnect path takes over.
 
 ### Activity Reporting
 
