@@ -19,36 +19,44 @@ From the repository root:
 
 ```bash
 pnpm install
-cp .env.example .env   # then CHOOSE a POSTGRES_PASSWORD — the template ships it empty
+cp .env.example .env   # then CHOOSE a POSTGRES_PASSWORD and put the same value in FIRST_TREE_DATABASE_URL
 docker compose up -d   # PostgreSQL binds to 127.0.0.1 on the host
-DATABASE_URL="postgresql://firsttree:$POSTGRES_PASSWORD@localhost:5432/firsttree" pnpm --filter @first-tree/server db:migrate
+DATABASE_URL="$(grep -m1 '^FIRST_TREE_DATABASE_URL=' .env | cut -d= -f2-)" pnpm --filter @first-tree/server db:migrate
 pnpm --filter @first-tree/server dev
 pnpm --filter @first-tree/web dev --host 127.0.0.1
 ```
 
 `POSTGRES_PASSWORD` has no default: `docker compose up -d` fails until you
-replace the empty value in `.env` with a password you chose, and the
-migration command reads the same `POSTGRES_PASSWORD` so its connection URL
-always matches what Postgres was initialized with. In `.env`, write the
-chosen password directly into `FIRST_TREE_DATABASE_URL` — dotenv does not
-expand `${...}` references.
+replace the empty value in `.env` with a password you chose. Compose reads
+`.env` for its own interpolation only and does not export those values to
+your shell, so the migration command above takes the configured URL straight
+from `.env` instead of interpolating `$POSTGRES_PASSWORD` (a fresh shell has
+no such variable). In `.env`, write the chosen password directly into
+`FIRST_TREE_DATABASE_URL` — dotenv does not expand `${...}` references.
 
 ### Exposing PostgreSQL beyond localhost (explicit opt-in)
 
-To let another machine connect, override the bind host **and** set a real,
-non-default password in `.env` — Compose refuses to start until one exists —
-for example:
+To let another machine connect, choose your own password first — generate
+one, put it in `.env`, and only then start Compose:
+
+```bash
+openssl rand -hex 16   # copy the output into both places below
+```
 
 ```dotenv
 POSTGRES_HOST=0.0.0.0
 POSTGRES_USER=firsttree_remote
-POSTGRES_PASSWORD=change-me-local-dev
+POSTGRES_PASSWORD=<paste-the-password-you-generated>
+# ...and the same password in the connection URL:
+# FIRST_TREE_DATABASE_URL=postgresql://firsttree_remote:<same-password>@localhost:5432/firsttree
 ```
 
-then `docker compose up -d`. Only do this on a trusted network; the
+`docker compose up -d` refuses to start until `POSTGRES_PASSWORD` is
+non-empty, so set it before this step. Do not reuse an example value: a
+copyable default plus `POSTGRES_HOST=0.0.0.0` would expose Postgres with a
+password published in this repository. Only do this on a trusted network; the
 container also listens on the Compose network regardless of `POSTGRES_HOST`,
-so sibling containers are unaffected. Point `FIRST_TREE_DATABASE_URL` (and
-the `DATABASE_URL` used by migration commands) at the same user/password.
+so sibling containers are unaffected.
 
 Run the server and web commands in separate terminals. The server command
 loads the root `.env` file and enables the local dev GitHub callback stub via
@@ -132,14 +140,17 @@ pnpm build
 ### Migration Env Var Naming
 
 The running server reads `FIRST_TREE_DATABASE_URL`. Drizzle's CLI config reads
-`DATABASE_URL`, so migration commands must pass `DATABASE_URL` explicitly even
-when `.env` already contains `FIRST_TREE_DATABASE_URL`:
+`DATABASE_URL`, so migration commands must pass `DATABASE_URL` explicitly,
+reading the configured URL out of `.env`:
 
 ```bash
-DATABASE_URL="postgresql://firsttree:$POSTGRES_PASSWORD@localhost:5432/firsttree" pnpm --filter @first-tree/server db:migrate
+DATABASE_URL="$(grep -m1 '^FIRST_TREE_DATABASE_URL=' .env | cut -d= -f2-)" pnpm --filter @first-tree/server db:migrate
 ```
 
-Use the same rule for `db:generate`, `db:migrate`, and `db:studio`.
+Use the same pattern for `db:generate`, `db:migrate`, and `db:studio`. This
+works in a fresh shell: Compose reads `.env` for its own interpolation and
+never exports it to the invoking shell, so `$POSTGRES_PASSWORD` would expand
+to an empty string there.
 
 ### Port Conflicts
 
