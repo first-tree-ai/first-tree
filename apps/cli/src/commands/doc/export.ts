@@ -18,7 +18,7 @@ export const EXPORT_CONCURRENCY = 6;
 /** listDocs page size. Only one page of summaries is held in memory at a time. */
 const PAGE_SIZE = 200;
 
-/** Retries after the first failed getDoc. A document that still fails goes to manifest.failed. */
+/** Retries after the first failed getDoc. A document that still fails ends the run with a non-zero exit. */
 const FETCH_RETRIES = 2;
 const RETRY_BASE_DELAY_MS = 200;
 
@@ -79,11 +79,9 @@ function indentBlock(text: string, spaces: number): string {
 }
 
 /**
- * Writes manifest.json incrementally. Each entry is appended right after its file is on disk, so
- * the manifest never lists a document whose file is missing, and no list of entries is kept in
- * memory. The file is built as manifest.json.partial and renamed into place only when the run
- * finishes, so an interrupted run never leaves a manifest.json that looks complete. Entries are
- * in completion order.
+ * Writes manifest.json incrementally as a JSON array, one entry per file successfully written.
+ * The file is built as manifest.json.partial and renamed into place only when the run finishes,
+ * so an interrupted run never leaves a manifest that looks complete. Entries are in completion order.
  */
 class ManifestWriter {
   private readonly partialPath: string;
@@ -97,40 +95,60 @@ class ManifestWriter {
   }
 
   async open(): Promise<void> {
-    await writeFile(this.partialPath, '{\n  "documents": [', "utf8");
+    await writeFile(this.partialPath, "[\n", "utf8");
   }
 
   add(entry: ReturnType<typeof toManifestEntry>): Promise<void> {
-    const text = (this.count === 0 ? "\n" : ",\n") + indentBlock(JSON.stringify(entry, null, 2), 4);
+    const text = (this.count === 0 ? "" : ",\n") + indentBlock(JSON.stringify(entry, null, 2), 2);
     this.count += 1;
     this.chain = this.chain.then(() => appendFile(this.partialPath, text, "utf8"));
     return this.chain;
   }
 
-  async finish(failed: ExportFailure[], complete: boolean): Promise<void> {
+  async finish(): Promise<void> {
     await this.chain;
-    const failedJson = indentBlock(JSON.stringify(failed, null, 2), 2).trimStart();
-    await appendFile(this.partialPath, `\n  ],\n  "failed": ${failedJson},\n  "complete": ${complete}\n}\n`, "utf8");
+    await appendFile(this.partialPath, "\n]\n", "utf8");
+    await rename(this.partialPath, this.finalPath);
+  }
+}
+
+/**
+ * Writes failure details to a separate file so manifest.json stays a backwards-compatible array.
+ * Written with the same partial/rename pattern as the manifest.
+ */
+class FailureWriter {
+  private readonly partialPath: string;
+  private readonly finalPath: string;
+
+  constructor(dir: string) {
+    this.partialPath = join(dir, "manifest.failures.json.partial");
+    this.finalPath = join(dir, "manifest.failures.json");
+  }
+
+  async finish(failures: ExportFailure[]): Promise<void> {
+    await writeFile(this.partialPath, `${JSON.stringify(failures, null, 2)}\n`, "utf8");
     await rename(this.partialPath, this.finalPath);
   }
 }
 
 /**
  * Exports the library with a bounded pool of EXPORT_CONCURRENCY workers that share one lazy listing.
- * A document that still fails after retries is recorded as failed and skipped; the rest of the export
- * continues. If listing itself fails, in-flight documents still finish, the manifest is finalized with
- * complete: false, and the listing error is rethrown.
+ * Documents that keep failing after retries are recorded in manifest.failures.json; the rest of the
+ * export continues, and the caller reports a non-zero exit when any document failed. If listing itself
+ * fails, in-flight documents still finish and both the manifest and failure file are finalized.
  */
 async function exportLibrary(
   dir: string,
   sdk: Sdk,
   filters: ListOptions,
-): Promise<{ exported: number; failed: ExportFailure[] }> {
+): Promise<{ exported: number; failures: ExportFailure[]; listingError?: unknown }> {
   const manifest = new ManifestWriter(dir);
+  const failureWriter = new FailureWriter(dir);
   await manifest.open();
   const summaries = iterateSummaries(sdk, filters);
-  const failed: ExportFailure[] = [];
-  const listState: { error?: { value: unknown } } = {};
+  const failures: ExportFailure[] = [];
+  let listingError: unknown;
+  let listingFailed = false;
   let exported = 0;
 
   const worker = async (): Promise<void> => {
@@ -139,7 +157,8 @@ async function exportLibrary(
       try {
         next = await summaries.next();
       } catch (error) {
-        listState.error = { value: error };
+        listingError = error;
+        listingFailed = true;
         return;
       }
       if (next.done) return;
@@ -148,7 +167,7 @@ async function exportLibrary(
         const content = await fetchContent(sdk, summary.id);
         await writeFile(join(dir, `${summary.slug}.md`), content);
       } catch (error) {
-        failed.push({
+        failures.push({
           id: summary.id,
           slug: summary.slug,
           title: summary.title,
@@ -162,9 +181,9 @@ async function exportLibrary(
   };
 
   await Promise.all(Array.from({ length: EXPORT_CONCURRENCY }, () => worker()));
-  await manifest.finish(failed, listState.error === undefined);
-  if (listState.error) throw listState.error.value;
-  return { exported, failed };
+  await manifest.finish();
+  await failureWriter.finish(failures);
+  return { exported, failures, listingError: listingFailed ? listingError : undefined };
 }
 
 export function registerDocExportCommand(doc: Command): void {
@@ -187,12 +206,26 @@ export function registerDocExportCommand(doc: Command): void {
         fail("DIR_UNWRITABLE", `Cannot create directory "${dir}": ${msg}`, 2);
       }
 
+      let failures: ExportFailure[] = [];
       try {
         const sdk = createSdk(options.agent);
-        const { exported, failed } = await exportLibrary(dir, sdk, { project: options.project, status });
-        success({ exported, failed: failed.length, dir });
+        const result = await exportLibrary(dir, sdk, { project: options.project, status });
+        failures = result.failures;
+        if (result.listingError !== undefined) {
+          handleSdkError(result.listingError);
+        }
+        success({ exported: result.exported, failed: failures.length, dir });
       } catch (error) {
         handleSdkError(error);
+      }
+
+      // Called outside the try/catch: fail() exits the process and must not be reinterpreted as an SDK error.
+      if (failures.length > 0) {
+        fail(
+          "DOC_EXPORT_FAILED",
+          `${failures.length} document(s) could not be exported; see manifest.failures.json`,
+          1,
+        );
       }
     });
 }

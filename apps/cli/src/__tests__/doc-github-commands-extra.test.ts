@@ -558,10 +558,13 @@ describe("doc command actions", () => {
       sdk.getDoc.mockRejectedValue(new Error("download failed"));
       sdk.listDocs.mockResolvedValueOnce({ items: [first], nextCursor: null });
       const failDir = join(base, "sdk-fails");
-      await subcommand(root, "export").parseAsync([failDir], { from: "user" });
-      const failManifest = JSON.parse(await readFile(join(failDir, "manifest.json"), "utf8"));
-      expect(failManifest.failed).toEqual([expect.objectContaining({ id: "doc_1", slug: "one" })]);
-      expect(outputMocks.success.mock.calls.at(-1)?.[0]).toEqual({ exported: 0, failed: 1, dir: failDir });
+      await expect(subcommand(root, "export").parseAsync([failDir], { from: "user" })).rejects.toThrow(
+        "DOC_EXPORT_FAILED",
+      );
+      const failManifest: unknown = JSON.parse(await readFile(join(failDir, "manifest.json"), "utf8"));
+      expect(failManifest).toEqual([]);
+      const failures = JSON.parse(await readFile(join(failDir, "manifest.failures.json"), "utf8"));
+      expect(failures).toEqual([expect.objectContaining({ id: "doc_1", slug: "one" })]);
     } finally {
       await rm(base, { recursive: true, force: true });
     }

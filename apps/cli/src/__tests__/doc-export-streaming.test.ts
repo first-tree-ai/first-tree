@@ -1,4 +1,6 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -6,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const outputMocks = vi.hoisted(() => ({
   fail: vi.fn((code: string, message: string, exitCode: number) => {
-    throw new Error(`${code}:${message}:${exitCode}`);
+    throw Object.assign(new Error(`${code}:${message}:${exitCode}`), { code, exitCode });
   }),
   success: vi.fn(),
 }));
@@ -94,6 +96,12 @@ async function runExport(outDir: string): Promise<void> {
   await cmd.parseAsync([outDir], { from: "user" });
 }
 
+function readArrayManifest(text: string): Record<string, unknown>[] {
+  const parsed: unknown = JSON.parse(text);
+  if (!Array.isArray(parsed)) throw new Error("manifest.json is not an array");
+  return parsed as Record<string, unknown>[];
+}
+
 describe("doc export streaming", () => {
   let base: string;
 
@@ -101,6 +109,7 @@ describe("doc export streaming", () => {
     base = await mkdtemp(join(tmpdir(), "cli-doc-export-stream-"));
     localAgentMocks.createSdk.mockReset();
     outputMocks.success.mockReset();
+    outputMocks.fail.mockClear();
   });
 
   afterEach(async () => {
@@ -132,7 +141,7 @@ describe("doc export streaming", () => {
     expect(firstGet).toBeLessThan(lastList);
   });
 
-  it("writes every document and a manifest that matches the files on disk", async () => {
+  it("writes every document and a legacy array manifest that matches the files on disk", async () => {
     const { sdk } = makeSdk(25, 10);
     localAgentMocks.createSdk.mockReturnValue(sdk);
     const outDir = join(base, "out");
@@ -146,11 +155,10 @@ describe("doc export streaming", () => {
       .sort();
     expect(markdown).toHaveLength(25);
 
-    const manifest = JSON.parse(await readFile(join(outDir, "manifest.json"), "utf8"));
-    expect(manifest.complete).toBe(true);
-    expect(manifest.failed).toEqual([]);
-    expect(manifest.documents.map((doc: { slug: string }) => doc.slug).sort()).toEqual(markdown);
+    const manifest = readArrayManifest(await readFile(join(outDir, "manifest.json"), "utf8"));
+    expect(manifest.map((doc) => doc.slug).sort()).toEqual(markdown);
     expect(outputMocks.success).toHaveBeenLastCalledWith({ exported: 25, failed: 0, dir: outDir });
+    expect(outputMocks.fail).not.toHaveBeenCalled();
   });
 
   it("retries a transient fetch failure and keeps the document", async () => {
@@ -161,46 +169,130 @@ describe("doc export streaming", () => {
     await runExport(outDir);
 
     expect(await readFile(join(outDir, "doc-3.md"), "utf8")).toBe("# doc_3\n");
-    const manifest = JSON.parse(await readFile(join(outDir, "manifest.json"), "utf8"));
-    expect(manifest.failed).toEqual([]);
-    expect(manifest.documents).toHaveLength(5);
+    expect(readArrayManifest(await readFile(join(outDir, "manifest.json"), "utf8"))).toHaveLength(5);
     expect(outputMocks.success).toHaveBeenLastCalledWith({ exported: 5, failed: 0, dir: outDir });
+    expect(outputMocks.fail).not.toHaveBeenCalled();
   });
 
-  it("records a document that keeps failing and finishes the rest", async () => {
+  it("records a permanently failed document in a separate file and signals failure", async () => {
     const { sdk, attempts } = makeSdk(5, 5, { shouldFail: (id) => id === "doc_2" });
     localAgentMocks.createSdk.mockReturnValue(sdk);
     const outDir = join(base, "out");
 
-    await runExport(outDir);
+    await expect(runExport(outDir)).rejects.toMatchObject({ code: "DOC_EXPORT_FAILED", exitCode: 1 });
 
     expect(attempts.get("doc_2")).toBe(3);
-    const manifest = JSON.parse(await readFile(join(outDir, "manifest.json"), "utf8"));
-    expect(manifest.failed).toHaveLength(1);
-    expect(manifest.failed[0]).toMatchObject({ id: "doc_2", slug: "doc-2" });
-    expect(manifest.failed[0].error).toContain("boom doc_2");
-    expect(manifest.documents.map((doc: { slug: string }) => doc.slug).sort()).toEqual([
-      "doc-0",
-      "doc-1",
-      "doc-3",
-      "doc-4",
-    ]);
-    expect(manifest.complete).toBe(true);
+    const manifest = readArrayManifest(await readFile(join(outDir, "manifest.json"), "utf8"));
+    expect(manifest.map((doc) => doc.slug).sort()).toEqual(["doc-0", "doc-1", "doc-3", "doc-4"]);
+    const failures = JSON.parse(await readFile(join(outDir, "manifest.failures.json"), "utf8"));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({ id: "doc_2", slug: "doc-2" });
+    expect(failures[0].error).toContain("boom doc_2");
     await expect(readFile(join(outDir, "doc-2.md"), "utf8")).rejects.toThrow();
-    expect(outputMocks.success).toHaveBeenLastCalledWith({ exported: 4, failed: 1, dir: outDir });
   });
 
-  it("keeps the progress already written when listing fails partway", async () => {
+  it("keeps progress and the array manifest when listing fails partway", async () => {
     const { sdk } = makeSdk(25, 10, { failListCursor: "10" });
     localAgentMocks.createSdk.mockReturnValue(sdk);
     const outDir = join(base, "out");
 
     await expect(runExport(outDir)).rejects.toThrow("list down");
 
-    const manifest = JSON.parse(await readFile(join(outDir, "manifest.json"), "utf8"));
-    expect(manifest.complete).toBe(false);
-    expect(manifest.documents).toHaveLength(10);
+    expect(readArrayManifest(await readFile(join(outDir, "manifest.json"), "utf8"))).toHaveLength(10);
     const files = (await readdir(outDir)).filter((name) => name.endsWith(".md"));
     expect(files).toHaveLength(10);
+  });
+});
+
+/**
+ * A real Node process drives the actual `registerDocExportCommand` with only the SDK stubbed.
+ * fail() calls process.exit(), so an in-process Commander test cannot see the CLI exit status.
+ */
+type CliRun = { status: number | null; stdout: string; stderr: string };
+
+/**
+ * Spawn a real `vitest run` subprocess using the project's own config. The child test imports the
+ * real export command and real output layer, with only createSdk mocked via vi.mock. This checks
+ * the default CLI fail() -> process.exit() status, which an in-process Commander test cannot see.
+ */
+function spawnCliRunner(dir: string, failDoc: string | null): CliRun {
+  const cliRoot = process.cwd();
+  const runnerDir = join(cliRoot, "src/__tests__/.doc-export-runner");
+  mkdirSync(runnerDir, { recursive: true });
+  const testPath = join(runnerDir, "exit-status.spec.ts");
+  const failId = failDoc === null ? "no-such-doc" : failDoc;
+  writeFileSync(
+    testPath,
+    `import { expect, it, vi } from "vitest";
+import { Command } from "commander";
+vi.mock("../../commands/_shared/local-agent.js", () => ({
+  createSdk: () => ({
+    listDocs: async () => ({
+      items: [0, 1, 2].map((i) => ({
+        id: "doc_" + i, slug: "doc-" + i, title: "Doc " + i, project: "alpha",
+        status: "draft", latestVersion: 1, openCommentCount: 0, createdBy: "agent",
+        updatedAt: "2026-01-01T00:00:00Z",
+      })),
+      nextCursor: null,
+    }),
+    getDoc: async (id) => {
+      if (id === ${JSON.stringify(failId)}) throw new Error("boom " + id);
+      return { id, version: { content: "# " + id + "\\n" } };
+    },
+  }),
+  handleSdkError: (error) => {
+    process.stderr.write((error instanceof Error ? error.message : String(error)) + "\\n");
+    process.exit(1);
+  },
+}));
+import { registerDocExportCommand } from "../../commands/doc/export.js";
+it("drives the CLI", async () => {
+  const root = new Command();
+  const doc = root.command("doc");
+  registerDocExportCommand(doc);
+  await root.parseAsync(["doc", "export", ${JSON.stringify(dir)}], { from: "user" });
+});
+`,
+  );
+  const result = spawnSync(
+    join(cliRoot, "node_modules/.bin/vitest"),
+    ["run", testPath, "--config", join(cliRoot, "vitest.config.ts")],
+    {
+      encoding: "utf8",
+      cwd: cliRoot,
+      env: { ...process.env, FIRST_TREE_JSON: "1" },
+      timeout: 30_000,
+    },
+  );
+  if (result.error) throw result.error;
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+describe("doc export CLI default exit status", () => {
+  let base: string;
+
+  beforeEach(async () => {
+    base = await mkdtemp(join(tmpdir(), "cli-doc-export-exit-"));
+  });
+
+  afterEach(async () => {
+    await rm(base, { recursive: true, force: true });
+    rmSync(join(process.cwd(), "src/__tests__/.doc-export-runner"), { recursive: true, force: true });
+  });
+
+  it("exits 0 and writes a legacy array manifest on the success path", async () => {
+    const outDir = join(base, "out");
+    const result = spawnCliRunner(outDir, null);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readArrayManifest(await readFile(join(outDir, "manifest.json"), "utf8"))).toHaveLength(3);
+  });
+
+  it("exits non-zero, keeps an array manifest, and writes failure details on a document failure", async () => {
+    const outDir = join(base, "out");
+    const result = spawnCliRunner(outDir, "doc_2");
+    expect(result.status, result.stderr).not.toBe(0);
+    expect(readArrayManifest(await readFile(join(outDir, "manifest.json"), "utf8"))).toHaveLength(2);
+    const failures = JSON.parse(await readFile(join(outDir, "manifest.failures.json"), "utf8"));
+    expect(failures).toEqual([expect.objectContaining({ id: "doc_2", slug: "doc-2" })]);
   });
 });
