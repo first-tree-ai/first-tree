@@ -29,7 +29,9 @@ pnpm --filter @first-tree/web dev --host 127.0.0.1
 `POSTGRES_PASSWORD` has no default: `docker compose up -d` fails until you
 replace the empty value in `.env` with a password you chose, and the
 migration command reads the same `POSTGRES_PASSWORD` so its connection URL
-always matches what Postgres was initialized with.
+always matches what Postgres was initialized with. In `.env`, write the
+chosen password directly into `FIRST_TREE_DATABASE_URL` — dotenv does not
+expand `${...}` references.
 
 ### Exposing PostgreSQL beyond localhost (explicit opt-in)
 
@@ -71,7 +73,7 @@ curl http://127.0.0.1:8000/api/v1/health
 For basic server and web development, these values are enough:
 
 ```dotenv
-FIRST_TREE_DATABASE_URL=postgresql://firsttree:$POSTGRES_PASSWORD@localhost:5432/firsttree
+FIRST_TREE_DATABASE_URL=postgresql://firsttree:<your-password>@localhost:5432/firsttree
 FIRST_TREE_HOST=127.0.0.1
 FIRST_TREE_PORT=8000
 FIRST_TREE_CHANNEL=dev
