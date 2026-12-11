@@ -43,6 +43,14 @@ import { type VerifySummary, verifyTreeRoot } from "./verify.js";
 const REPO_SUFFIX = "-context-tree";
 const GITHUB_REPO_NAME_MAX_LENGTH = 100;
 const DEFAULT_BRANCH = "main";
+/**
+ * Budget for one irreversible forge write (`repo create` / the first `git push`).
+ * Creating the remote and uploading the whole scaffold crosses user networks and
+ * credential helpers, so the 60s default for ordinary tree commands is too short;
+ * a timeout after the remote was created is reconciled below instead of retried.
+ * 10 minutes still bounds a hung process.
+ */
+const REMOTE_WRITE_TIMEOUT_MS = 10 * 60_000;
 
 export type TreeInitOptions = {
   provider?: ContextTreeProvider;
@@ -157,6 +165,119 @@ function ghApiJson(endpoint: string): Record<string, unknown> {
     throw new Error(`Unexpected GitHub API response for ${endpoint}`);
   }
   return parsed;
+}
+
+function isRemoteWrite(command: string, args: readonly string[]): boolean {
+  return (
+    (command === "git" && args[0] === "push") ||
+    ((command === "gh" || command === "glab") && args[0] === "repo" && args[1] === "create")
+  );
+}
+
+/** Forge runner that keeps reads on the default budget and gives irreversible writes their own. */
+function runForgeCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: Readonly<Record<string, string>> = {},
+): string {
+  return runCommand(
+    command,
+    args,
+    cwd,
+    env,
+    isRemoteWrite(command, args) ? { timeoutMs: REMOTE_WRITE_TIMEOUT_MS } : {},
+  );
+}
+
+function isTimedOutCommand(error: unknown): boolean {
+  return isRecord(error) && error.code === "ETIMEDOUT";
+}
+
+function githubBranchHead(repoFullName: string, branch: string): string | null {
+  try {
+    const commit = ghApiJson(`repos/${repoFullName}/commits/${encodeURIComponent(branch)}`);
+    return typeof commit.sha === "string" && commit.sha.length > 0 ? commit.sha : null;
+  } catch {
+    return null;
+  }
+}
+
+function ensureOriginRemote(treeRoot: string, repoUrl: string): void {
+  let current: string | null = null;
+  try {
+    current = runCommand("git", ["remote", "get-url", "origin"], treeRoot).trim();
+  } catch {
+    current = null;
+  }
+  if (current === null || current.length === 0) {
+    runCommand("git", ["remote", "add", "origin", repoUrl], treeRoot);
+    return;
+  }
+  if (canonicalGitRepoUrl(current) !== canonicalGitRepoUrl(repoUrl)) {
+    runCommand("git", ["remote", "set-url", "origin", repoUrl], treeRoot);
+  }
+}
+
+type GitHubCreateRecovery =
+  | { kind: "converged"; htmlUrl: string }
+  | { kind: "push-incomplete"; reason: string }
+  | { kind: "not-created" };
+
+/**
+ * A timed-out `gh repo create --push` may have created the remote before the
+ * initial push ran out of budget. Confirm the remote and its target ref, and
+ * finish the push when only the ref is missing; never recreate the repository.
+ */
+function recoverTimedOutGitHubCreate(args: {
+  repoFullName: string;
+  repoUrl: string;
+  branch: string;
+  treeRoot: string;
+}): GitHubCreateRecovery {
+  let repo: Record<string, unknown>;
+  try {
+    repo = ghApiJson(`repos/${args.repoFullName}`);
+  } catch {
+    return { kind: "not-created" };
+  }
+  const htmlUrl = typeof repo.html_url === "string" ? repo.html_url : "";
+  if (htmlUrl !== args.repoUrl) {
+    return { kind: "not-created" };
+  }
+  let localHead: string;
+  try {
+    localHead = runCommand("git", ["rev-parse", "HEAD"], args.treeRoot).trim();
+  } catch {
+    return { kind: "push-incomplete", reason: "could not read the local HEAD" };
+  }
+  if (localHead.length > 0 && githubBranchHead(args.repoFullName, args.branch) === localHead) {
+    return { kind: "converged", htmlUrl };
+  }
+  try {
+    ensureOriginRemote(args.treeRoot, args.repoUrl);
+    runForgeCommand("git", ["push", "--set-upstream", "origin", args.branch], args.treeRoot);
+  } catch (error) {
+    return {
+      kind: "push-incomplete",
+      reason: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+    };
+  }
+  return githubBranchHead(args.repoFullName, args.branch) === localHead
+    ? { kind: "converged", htmlUrl }
+    : { kind: "push-incomplete", reason: "the pushed ref still does not match the local HEAD" };
+}
+
+function githubCreateRecoveryNote(
+  recovery: Exclude<GitHubCreateRecovery, { kind: "converged" }>,
+  repoUrl: string,
+  branch: string,
+  treeRoot: string,
+): string {
+  if (recovery.kind === "push-incomplete") {
+    return ` The remote ${repoUrl} exists but branch ${branch} is not at the local HEAD (${recovery.reason}); the scaffold in ${treeRoot} was preserved. Finish the push with \`git -C ${shellQuote(treeRoot)} push --set-upstream origin ${shellQuote(branch)}\` before binding or retrying.`;
+  }
+  return ` The remote ${repoUrl} was not confirmed created; the scaffold in ${treeRoot} was preserved. A retry will refuse that non-empty directory, so remove it or pass --dir.`;
 }
 
 function canonicalizeGithubOwnerLogin(owner: string): string {
@@ -824,7 +945,7 @@ async function runProviderInitCommand(context: CommandContext, options: TreeInit
 
   try {
     if (input.mode === "create") {
-      createContextTreeRemote({ coordinate, branch: input.branch, public: options.public, treeRoot }, runCommand);
+      createContextTreeRemote({ coordinate, branch: input.branch, public: options.public, treeRoot }, runForgeCommand);
     } else {
       adoptContextTreeRemote({ coordinate, branch: input.branch, treeRoot }, runCommand);
       const verifySummary = verifyTreeRoot(treeRoot);
@@ -1028,9 +1149,12 @@ async function runInitCommand(context: CommandContext): Promise<void> {
     const title = options.title?.trim() || repoOwner;
     const repoName = options.name?.trim() || defaultRepoName(title);
     const repoFullName = `${repoOwner}/${repoName}`;
+    const intendedRepoUrl = `https://github.com/${repoFullName}`;
     const treeRoot = resolve(process.cwd(), options.dir?.trim() || repoName);
     if (existsSync(treeRoot) && readdirSync(treeRoot).length > 0) {
-      throw new Error(`Target directory is not empty: ${treeRoot}. Pass --dir to choose another path.`);
+      throw new Error(
+        `Target directory is not empty: ${treeRoot}. Pass --dir to choose another path. If a previous \`tree init\` created ${intendedRepoUrl} but was interrupted before the push finished, keep this directory and run \`git -C ${shellQuote(treeRoot)} push --set-upstream origin ${shellQuote(treeBranch)}\` before retrying.`,
+      );
     }
     const coverage = lookup ? buildCoverage(lookup, repoFullName) : null;
 
@@ -1053,7 +1177,6 @@ async function runInitCommand(context: CommandContext): Promise<void> {
     runCommand("git", ["add", "-A"], treeRoot);
     runCommand("git", ["commit", "-m", "chore: bootstrap context tree"], treeRoot);
 
-    const intendedRepoUrl = `https://github.com/${repoFullName}`;
     if (seedReader && seedTeamId) {
       const fresh = await preflightContextTreeSeed(seedReader, { teamId: seedTeamId });
       if (fresh.state.status === "bound") {
@@ -1078,11 +1201,13 @@ async function runInitCommand(context: CommandContext): Promise<void> {
       }
     }
 
-    // Irreversible remote write: create + push in one shot.
+    // Irreversible remote write: create + push in one shot. The first push gets
+    // the remote-write budget; a timeout after the create is reconciled instead
+    // of retried, because the local scaffold can no longer be recreated.
     const visibility = options.public ? "--public" : "--private";
     let htmlUrl: string;
     try {
-      runCommand(
+      runForgeCommand(
         "gh",
         ["repo", "create", repoFullName, visibility, "--source", treeRoot, "--remote", "origin", "--push"],
         treeRoot,
@@ -1094,33 +1219,46 @@ async function runInitCommand(context: CommandContext): Promise<void> {
         throw new Error(`GitHub did not confirm the expected URL for ${repoFullName}.`);
       }
     } catch (error) {
-      if (!seedReader || !seedTeamId) throw error;
-      let current: ContextTreeSeedPreflight;
-      try {
-        current = await preflightContextTreeSeed(seedReader, { teamId: seedTeamId });
-      } catch {
+      const recovery = isTimedOutCommand(error)
+        ? recoverTimedOutGitHubCreate({ repoFullName, repoUrl: intendedRepoUrl, branch: treeBranch, treeRoot })
+        : null;
+      if (recovery?.kind === "converged") {
+        htmlUrl = recovery.htmlUrl;
+      } else {
+        const note = recovery === null ? "" : githubCreateRecoveryNote(recovery, intendedRepoUrl, treeBranch, treeRoot);
+        if (!seedReader || !seedTeamId) {
+          if (recovery === null) throw error;
+          throw new Error(
+            `GitHub create/push did not complete cleanly for ${intendedRepoUrl}.${note} Cause: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        let current: ContextTreeSeedPreflight;
+        try {
+          current = await preflightContextTreeSeed(seedReader, { teamId: seedTeamId });
+        } catch {
+          throw new Error(
+            `GitHub create/push did not complete cleanly for ${intendedRepoUrl}, and Team ${seedTeamId}'s binding could not be read back. The remote repository may exist; no rollback is claimed.${note} Inspect GitHub and the Server binding before retrying.`,
+          );
+        }
+        if (current.state.status === "bound" && bindingsMatch(current.state.binding, intendedRepoUrl, treeBranch)) {
+          printExistingSummary(context, {
+            outcome: "converged",
+            teamId: seedTeamId,
+            repo: current.state.binding.repo,
+            branch: current.state.binding.branch,
+            bound: true,
+          });
+          return;
+        }
+        if (current.state.status === "bound") {
+          throw new Error(
+            `GitHub create/push did not complete cleanly for ${intendedRepoUrl}. Team ${seedTeamId} is now bound to ${current.state.binding.repo}#${current.state.binding.branch}; that binding was preserved and no rollback is claimed.${note}`,
+          );
+        }
         throw new Error(
-          `GitHub create/push did not complete cleanly for ${intendedRepoUrl}, and Team ${seedTeamId}'s binding could not be read back. The remote repository may exist; no rollback is claimed. Inspect GitHub and the Server binding before retrying.`,
+          `GitHub create/push did not complete cleanly for ${intendedRepoUrl}. Team ${seedTeamId} remains unbound at branch ${current.state.branch}; the remote repository may exist and no rollback is claimed.${note} Inspect that exact repository before retrying.`,
         );
       }
-      if (current.state.status === "bound" && bindingsMatch(current.state.binding, intendedRepoUrl, treeBranch)) {
-        printExistingSummary(context, {
-          outcome: "converged",
-          teamId: seedTeamId,
-          repo: current.state.binding.repo,
-          branch: current.state.binding.branch,
-          bound: true,
-        });
-        return;
-      }
-      if (current.state.status === "bound") {
-        throw new Error(
-          `GitHub create/push did not complete cleanly for ${intendedRepoUrl}. Team ${seedTeamId} is now bound to ${current.state.binding.repo}#${current.state.binding.branch}; that binding was preserved and no rollback is claimed.`,
-        );
-      }
-      throw new Error(
-        `GitHub create/push did not complete cleanly for ${intendedRepoUrl}. Team ${seedTeamId} remains unbound at branch ${current.state.branch}; the remote repository may exist and no rollback is claimed. Inspect that exact repository before retrying.`,
-      );
     }
 
     let bound = false;
