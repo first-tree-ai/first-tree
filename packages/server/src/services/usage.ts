@@ -310,21 +310,46 @@ export async function listAgentTurns(
 }
 
 /**
+ * Bounds for `resolveUsageWindow` (issue #1712, PERF-049).
+ *
+ * Without bounds, `?from=1970&to=now` makes the aggregation scan the whole
+ * usage table. MAX_USAGE_WINDOW_DAYS caps one request at 90 days of rows,
+ * which matches the window discussed on the issue. MAX_USAGE_LOOKBACK_DAYS
+ * rejects a `from` older than this many days. 365 is a placeholder: the repo
+ * documents no usage retention period to derive it from, so confirm it
+ * against the data retention policy before merge.
+ */
+export const MAX_USAGE_WINDOW_DAYS = 90;
+export const MAX_USAGE_LOOKBACK_DAYS = 365;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
  * Resolve `?from=&to=` query strings into a Date pair with sensible defaults.
- * Throws `BadRequestError` on unparseable input so the caller sees a 400
- * rather than a 500 (review nit R5 on PR #660).
+ * Throws `BadRequestError` (HTTP 400) on unparseable input, a reversed or
+ * empty range, a window wider than MAX_USAGE_WINDOW_DAYS, or a `from` older
+ * than MAX_USAGE_LOOKBACK_DAYS. Reversed ranges used to be accepted silently.
  */
 export function resolveUsageWindow(
   q: { from?: string; to?: string },
   defaults: { days: number },
 ): { from: Date; to: Date } {
-  const to = q.to ? new Date(q.to) : new Date();
+  const now = Date.now();
+  const to = q.to ? new Date(q.to) : new Date(now);
   if (Number.isNaN(to.getTime())) {
-    throw new BadRequestError(`invalid 'to' timestamp: ${q.to}`);
+    throw new BadRequestError(`invalid to timestamp: ${q.to}`);
   }
-  const from = q.from ? new Date(q.from) : new Date(to.getTime() - defaults.days * 24 * 60 * 60 * 1000);
+  const from = q.from ? new Date(q.from) : new Date(to.getTime() - defaults.days * DAY_MS);
   if (Number.isNaN(from.getTime())) {
-    throw new BadRequestError(`invalid 'from' timestamp: ${q.from}`);
+    throw new BadRequestError(`invalid from timestamp: ${q.from}`);
+  }
+  if (from.getTime() >= to.getTime()) {
+    throw new BadRequestError("from must be earlier than to");
+  }
+  if (to.getTime() - from.getTime() > MAX_USAGE_WINDOW_DAYS * DAY_MS) {
+    throw new BadRequestError(`usage window must not exceed ${MAX_USAGE_WINDOW_DAYS} days`);
+  }
+  if (from.getTime() < now - MAX_USAGE_LOOKBACK_DAYS * DAY_MS) {
+    throw new BadRequestError(`from must be within the last ${MAX_USAGE_LOOKBACK_DAYS} days`);
   }
   return { from, to };
 }
