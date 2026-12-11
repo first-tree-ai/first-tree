@@ -46,15 +46,17 @@ openssl rand -hex 16   # copy the output into both places below
 ```dotenv
 POSTGRES_HOST=0.0.0.0
 POSTGRES_USER=firsttree_remote
-POSTGRES_PASSWORD=<paste-the-password-you-generated>
+# Fill this in with the value you generated above. Left empty on purpose:
+# Compose refuses to start while it is empty, so a copy-paste cannot ship a
+# shared default.
+POSTGRES_PASSWORD=
 # ...and the same password in the connection URL:
 # FIRST_TREE_DATABASE_URL=postgresql://firsttree_remote:<same-password>@localhost:5432/firsttree
 ```
 
-`docker compose up -d` refuses to start until `POSTGRES_PASSWORD` is
-non-empty, so set it before this step. Do not reuse an example value: a
-copyable default plus `POSTGRES_HOST=0.0.0.0` would expose Postgres with a
-password published in this repository. Only do this on a trusted network; the
+The empty `POSTGRES_PASSWORD=` is the enforcement point: `docker compose up -d`
+fails until you replace it, so the "choose your own password" step cannot be
+skipped by copying this example. Only do this on a trusted network; the
 container also listens on the Compose network regardless of `POSTGRES_HOST`,
 so sibling containers are unaffected.
 
