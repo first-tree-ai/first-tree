@@ -314,42 +314,85 @@ export async function listAgentTurns(
  *
  * Without bounds, `?from=1970&to=now` makes the aggregation scan the whole
  * usage table. MAX_USAGE_WINDOW_DAYS caps one request at 90 days of rows,
- * which matches the window discussed on the issue. MAX_USAGE_LOOKBACK_DAYS
- * rejects a `from` older than this many days. 365 is a placeholder: the repo
- * documents no usage retention period to derive it from, so confirm it
- * against the data retention policy before merge.
+ * which matches the window discussed on the issue. There is deliberately no
+ * earliest `from` bound: the issue establishes no retention policy, and a
+ * fixed cutoff would reject short historical reads that fit the span budget
+ * (review feedback on #2480).
  */
 export const MAX_USAGE_WINDOW_DAYS = 90;
-export const MAX_USAGE_LOOKBACK_DAYS = 365;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * Strict timestamp formats accepted for `?from=&to=` (ISO-8601 only):
+ *   - `YYYY-MM-DD` — UTC midnight
+ *   - `YYYY-MM-DDTHH:mm:ss[.SSS](Z|±HH:mm)` — seconds and an explicit
+ *     timezone are required; a bare local time would depend on the server
+ *     timezone.
+ * Anything else is rejected, including dates JavaScript would silently
+ * rewrite (`2026-02-30` -> Mar 2, `24:00:00` -> next day).
+ */
+const USAGE_TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2}))?$/;
+
+function parseUsageTimestamp(value: string, field: "from" | "to"): Date {
+  const match = USAGE_TIMESTAMP_PATTERN.exec(value);
+  if (!match) {
+    throw new BadRequestError(`invalid '${field}' timestamp: ${value}`);
+  }
+  const [, y, mo, d, h = "0", mi = "0", s = "0", frac, offset = "Z"] = match;
+  const year = Number(y);
+  const month = Number(mo);
+  const day = Number(d);
+  const hour = Number(h);
+  const minute = Number(mi);
+  const second = Number(s);
+  const millis = frac ? Number(frac.padEnd(3, "0")) : 0;
+
+  if (year < 1000 || month < 1 || month > 12) {
+    throw new BadRequestError(`invalid '${field}' timestamp: ${value}`);
+  }
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const offsetHour = offset === "Z" ? 0 : Number(offset.slice(1, 3));
+  const offsetMinute = offset === "Z" ? 0 : Number(offset.slice(4, 6));
+  if (day < 1 || day > daysInMonth || hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59) {
+    throw new BadRequestError(`invalid '${field}' timestamp: ${value}`);
+  }
+
+  const offsetMinutes = offset === "Z" ? 0 : (offset.startsWith("-") ? -1 : 1) * (offsetHour * 60 + offsetMinute);
+  const instant = new Date(Date.UTC(year, month - 1, day, hour, minute, second, millis) - offsetMinutes * 60_000);
+  // Round-trip the wall clock: anything JavaScript normalized is rejected.
+  const wallClock = new Date(instant.getTime() + offsetMinutes * 60_000);
+  if (
+    wallClock.getUTCFullYear() !== year ||
+    wallClock.getUTCMonth() !== month - 1 ||
+    wallClock.getUTCDate() !== day ||
+    wallClock.getUTCHours() !== hour ||
+    wallClock.getUTCMinutes() !== minute ||
+    wallClock.getUTCSeconds() !== second ||
+    wallClock.getUTCMilliseconds() !== millis
+  ) {
+    throw new BadRequestError(`invalid '${field}' timestamp: ${value}`);
+  }
+  return instant;
+}
+
+/**
  * Resolve `?from=&to=` query strings into a Date pair with sensible defaults.
- * Throws `BadRequestError` (HTTP 400) on unparseable input, a reversed or
- * empty range, a window wider than MAX_USAGE_WINDOW_DAYS, or a `from` older
- * than MAX_USAGE_LOOKBACK_DAYS. Reversed ranges used to be accepted silently.
+ * Throws `BadRequestError` (HTTP 400) on a malformed timestamp (see
+ * USAGE_TIMESTAMP_PATTERN), a reversed or empty range, or a window wider than
+ * MAX_USAGE_WINDOW_DAYS. Reversed ranges used to be accepted silently.
  */
 export function resolveUsageWindow(
   q: { from?: string; to?: string },
   defaults: { days: number },
 ): { from: Date; to: Date } {
-  const now = Date.now();
-  const to = q.to ? new Date(q.to) : new Date(now);
-  if (Number.isNaN(to.getTime())) {
-    throw new BadRequestError(`invalid to timestamp: ${q.to}`);
-  }
-  const from = q.from ? new Date(q.from) : new Date(to.getTime() - defaults.days * DAY_MS);
-  if (Number.isNaN(from.getTime())) {
-    throw new BadRequestError(`invalid from timestamp: ${q.from}`);
-  }
+  const to = q.to ? parseUsageTimestamp(q.to, "to") : new Date();
+  const from = q.from ? parseUsageTimestamp(q.from, "from") : new Date(to.getTime() - defaults.days * DAY_MS);
   if (from.getTime() >= to.getTime()) {
     throw new BadRequestError("from must be earlier than to");
   }
   if (to.getTime() - from.getTime() > MAX_USAGE_WINDOW_DAYS * DAY_MS) {
     throw new BadRequestError(`usage window must not exceed ${MAX_USAGE_WINDOW_DAYS} days`);
-  }
-  if (from.getTime() < now - MAX_USAGE_LOOKBACK_DAYS * DAY_MS) {
-    throw new BadRequestError(`from must be within the last ${MAX_USAGE_LOOKBACK_DAYS} days`);
   }
   return { from, to };
 }
