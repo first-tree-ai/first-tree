@@ -92,6 +92,13 @@ describe("update-state", () => {
     expect(readUpdateState(path)).toBeNull();
   });
 
+  it("returns null on an empty file (truncated write) rather than throwing", () => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "", { mode: 0o600 });
+    expect(readUpdateState(path)).toBeNull();
+    expect(isLoopGuarded("0.14.9", path)).toBe(false);
+  });
+
   it("returns null on a schema-incompatible payload", () => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify({ last: { foo: "bar" } }), { mode: 0o600 });
