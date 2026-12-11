@@ -19,26 +19,28 @@ From the repository root:
 
 ```bash
 pnpm install
-cp .env.example .env   # then set POSTGRES_PASSWORD to any local dev value
+cp .env.example .env   # then CHOOSE a POSTGRES_PASSWORD — the template ships it empty
 docker compose up -d   # PostgreSQL binds to 127.0.0.1 on the host
-DATABASE_URL=postgresql://firsttree:change-me-local@localhost:5432/firsttree pnpm --filter @first-tree/server db:migrate
+DATABASE_URL="postgresql://firsttree:$POSTGRES_PASSWORD@localhost:5432/firsttree" pnpm --filter @first-tree/server db:migrate
 pnpm --filter @first-tree/server dev
 pnpm --filter @first-tree/web dev --host 127.0.0.1
 ```
 
-The Compose database only publishes to `127.0.0.1` and refuses to start
-without an explicit `POSTGRES_PASSWORD` (no built-in default). Run
-`docker compose up -d` after setting the password in `.env`.
+`POSTGRES_PASSWORD` has no default: `docker compose up -d` fails until you
+replace the empty value in `.env` with a password you chose, and the
+migration command reads the same `POSTGRES_PASSWORD` so its connection URL
+always matches what Postgres was initialized with.
 
 ### Exposing PostgreSQL beyond localhost (explicit opt-in)
 
-To let another machine connect, override the bind host **and** replace the
-default credentials in `.env` — for example:
+To let another machine connect, override the bind host **and** set a real,
+non-default password in `.env` — Compose refuses to start until one exists —
+for example:
 
 ```dotenv
 POSTGRES_HOST=0.0.0.0
 POSTGRES_USER=firsttree_remote
-POSTGRES_PASSWORD=change-me-local
+POSTGRES_PASSWORD=change-me-local-dev
 ```
 
 then `docker compose up -d`. Only do this on a trusted network; the
@@ -69,7 +71,7 @@ curl http://127.0.0.1:8000/api/v1/health
 For basic server and web development, these values are enough:
 
 ```dotenv
-FIRST_TREE_DATABASE_URL=postgresql://firsttree:change-me-local@localhost:5432/firsttree
+FIRST_TREE_DATABASE_URL=postgresql://firsttree:$POSTGRES_PASSWORD@localhost:5432/firsttree
 FIRST_TREE_HOST=127.0.0.1
 FIRST_TREE_PORT=8000
 FIRST_TREE_CHANNEL=dev
@@ -132,7 +134,7 @@ The running server reads `FIRST_TREE_DATABASE_URL`. Drizzle's CLI config reads
 when `.env` already contains `FIRST_TREE_DATABASE_URL`:
 
 ```bash
-DATABASE_URL=postgresql://firsttree:change-me-local@localhost:5432/firsttree pnpm --filter @first-tree/server db:migrate
+DATABASE_URL="postgresql://firsttree:$POSTGRES_PASSWORD@localhost:5432/firsttree" pnpm --filter @first-tree/server db:migrate
 ```
 
 Use the same rule for `db:generate`, `db:migrate`, and `db:studio`.
