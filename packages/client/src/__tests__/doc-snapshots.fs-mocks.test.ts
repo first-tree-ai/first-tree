@@ -114,8 +114,8 @@ describe("buildMessageDocumentSnapshots — filesystem failure edges", () => {
     const target = join(root, "grew-slightly.md");
     // Both stat calls (resolution + capture) see 5 bytes; `open` exposes a
     // file that has grown to ~2 MiB — past the stat-size buffer but within
-    // the 10 MiB cap — and the re-stat inside the fallback reports the
-    // grown size. The fallback must finish on the SAME handle, bounded.
+    // the 10 MiB cap. The continuation read must finish on the SAME handle,
+    // bounded, without a full-size re-read.
     const smallBuf = Buffer.from("# ok\n", "utf8");
     const grownBuf = Buffer.from(`# grown within cap\n${"w".repeat(2 * 1024 * 1024)}\n`, "utf8");
     await writeFile(target, smallBuf, "utf8");
@@ -170,6 +170,112 @@ describe("buildMessageDocumentSnapshots — filesystem failure edges", () => {
       expect(refs[0]?.sha256).toBe(createHash("sha256").update(grownBuf).digest("hex"));
       expect(failedMentions).toEqual([]);
       expect(skipped).toBe(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps reading to EOF when the file grows again after the size sample", async () => {
+    const root = await mkdtemp(join(tmpdir(), "doc-snap-grow-again-"));
+    const target = join(root, "grew-again.md");
+    // 301 bytes. The stale sample says 100, but the file keeps growing after
+    // it: the old re-stat fallback stopped at 100 and uploaded that prefix as
+    // a complete file. The same-handle read must reach EOF.
+    const fullBuf = Buffer.from(`# doc\n${"x".repeat(295)}`, "utf8");
+    await writeFile(target, "# ok\n", "utf8");
+    const targetReal = await realpath(target);
+
+    vi.resetModules();
+    vi.doMock("node:fs/promises", async () => {
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      let statCalls = 0;
+      return {
+        ...actual,
+        stat: (path: string) => {
+          if (path === targetReal) {
+            statCalls += 1;
+            // #1 resolution, #2 capture: small; #3 is the old fallback's
+            // re-sample and reports a size the file has already outgrown.
+            return Promise.resolve({ size: statCalls <= 2 ? 5 : 100, isFile: () => true });
+          }
+          return actual.stat(path);
+        },
+        open: (path: string, flags?: string) => {
+          if (path !== targetReal) return actual.open(path, flags);
+          return Promise.resolve({
+            async read(buffer: Buffer, offset: number, length: number, at: number) {
+              const bytesRead = Math.max(0, Math.min(length, fullBuf.length - at));
+              if (bytesRead > 0) fullBuf.copy(buffer, offset, at, at + bytesRead);
+              return { bytesRead, buffer };
+            },
+            async close() {},
+          });
+        },
+      };
+    });
+
+    try {
+      const { buildMessageDocumentSnapshots } = await import("../runtime/doc-snapshots.js");
+      const { refs, failedMentions } = await buildMessageDocumentSnapshots("see grew-again.md", root, noopUploader());
+
+      // The full grown file is uploaded, not the stale 100-byte prefix.
+      expect(refs).toHaveLength(1);
+      expect(refs[0]?.size).toBe(fullBuf.byteLength);
+      expect(refs[0]?.sha256).toBe(createHash("sha256").update(fullBuf).digest("hex"));
+      expect(failedMentions).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not throw when the file shrinks below the bytes already read", async () => {
+    const root = await mkdtemp(join(tmpdir(), "doc-snap-shrink-"));
+    const target = join(root, "shrinking.md");
+    const firstChunk = Buffer.from("# ok\n!", "utf8");
+    await writeFile(target, firstChunk, "utf8");
+    const targetReal = await realpath(target);
+
+    vi.resetModules();
+    vi.doMock("node:fs/promises", async () => {
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      let statCalls = 0;
+      return {
+        ...actual,
+        stat: (path: string) => {
+          if (path === targetReal) {
+            statCalls += 1;
+            // #1 resolution, #2 capture: 5 bytes; #3 (old fallback only)
+            // reports a shrink below the 6 bytes already read — the old
+            // `Buffer.allocUnsafe(size - total)` throws there.
+            return Promise.resolve({ size: statCalls <= 2 ? 5 : 3, isFile: () => true });
+          }
+          return actual.stat(path);
+        },
+        open: (path: string, flags?: string) => {
+          if (path !== targetReal) return actual.open(path, flags);
+          let reads = 0;
+          return Promise.resolve({
+            async read(buffer: Buffer, offset: number, length: number) {
+              reads += 1;
+              if (reads > 1) return { bytesRead: 0, buffer };
+              const bytesRead = Math.min(length, firstChunk.length);
+              firstChunk.copy(buffer, offset, 0, bytesRead);
+              return { bytesRead, buffer };
+            },
+            async close() {},
+          });
+        },
+      };
+    });
+
+    try {
+      const { buildMessageDocumentSnapshots } = await import("../runtime/doc-snapshots.js");
+      const { refs, failedMentions } = await buildMessageDocumentSnapshots("see shrinking.md", root, noopUploader());
+
+      // No RangeError: the capture completes with the bytes read before EOF.
+      expect(refs).toHaveLength(1);
+      expect(refs[0]?.size).toBe(firstChunk.byteLength);
+      expect(failedMentions).toEqual([]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -30,6 +30,9 @@ const DOC_CAPTURE_MIME = "text/markdown";
 /** Bounded retries for a single doc upload before giving up and degrading the
  *  mention to plain text. */
 const DOC_UPLOAD_MAX_ATTEMPTS = 3;
+/** Chunk size for the post-growth continuation read. Keeps every allocation
+ *  bounded even when the file keeps growing after the first stat. */
+const DOC_READ_CHUNK_BYTES = 64 * 1024;
 
 /**
  * Minimal upload surface this module needs — a slice of the SDK so unit tests
@@ -311,21 +314,26 @@ async function captureAndUpload(
       }
       if (total === readBuf.length) {
         // Buffer filled exactly at stat-size+1 — the file grew after stat but
-        // has not proven to exceed the cap. Re-stat for the verdict: over the
-        // cap now means too-large; otherwise keep reading on the SAME handle
-        // into a second buffer sized by the re-stat (still ≤ cap+1 total).
-        // The unbounded `readFile` fallback this replaces allocated the whole
-        // grown file before its size check.
-        const re = await stat(file);
-        if (re.size > MAX_DOC_CAPTURE_BYTES) return { ref: null, reason: "too-large" };
-        const restBuf = Buffer.allocUnsafe(re.size - total);
-        let rest = 0;
-        while (rest < restBuf.length) {
-          const { bytesRead } = await fh.read(restBuf, rest, restBuf.length - rest, total + rest);
+        // has not proven to exceed the cap. Keep reading the SAME handle to
+        // EOF or cap+1 total, in bounded chunks. Never re-sample the pathname
+        // for sizing or stopping: the file can shrink below the bytes already
+        // read (negative allocation) or grow again after the sample (a
+        // truncated prefix uploaded as a complete file).
+        const chunks: Buffer[] = [readBuf.subarray(0, total)];
+        let budget = MAX_DOC_CAPTURE_BYTES + 1 - total;
+        while (budget > 0) {
+          const chunk = Buffer.allocUnsafe(Math.min(DOC_READ_CHUNK_BYTES, budget));
+          const { bytesRead } = await fh.read(chunk, 0, chunk.length, total);
           if (bytesRead === 0) break;
-          rest += bytesRead;
+          chunks.push(chunk.subarray(0, bytesRead));
+          total += bytesRead;
+          budget -= bytesRead;
         }
-        content = Buffer.concat([readBuf.subarray(0, total), restBuf.subarray(0, rest)], total + rest).toString("utf8");
+        if (total > MAX_DOC_CAPTURE_BYTES) {
+          // cap+1 bytes read without EOF — the file exceeds the cap.
+          return { ref: null, reason: "too-large" };
+        }
+        content = Buffer.concat(chunks, total).toString("utf8");
       } else {
         content = readBuf.subarray(0, total).toString("utf8");
       }
