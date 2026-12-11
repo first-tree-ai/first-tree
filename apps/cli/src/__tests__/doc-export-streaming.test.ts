@@ -189,6 +189,9 @@ describe("doc export streaming", () => {
     expect(failures[0]).toMatchObject({ id: "doc_2", slug: "doc-2" });
     expect(failures[0].error).toContain("boom doc_2");
     await expect(readFile(join(outDir, "doc-2.md"), "utf8")).rejects.toThrow();
+    // A failed run must not print the success envelope on stdout.
+    expect(outputMocks.success).not.toHaveBeenCalled();
+    expect(outputMocks.fail).toHaveBeenCalledTimes(1);
   });
 
   it("keeps progress and the array manifest when listing fails partway", async () => {
@@ -294,5 +297,21 @@ describe("doc export CLI default exit status", () => {
     expect(readArrayManifest(await readFile(join(outDir, "manifest.json"), "utf8"))).toHaveLength(2);
     const failures = JSON.parse(await readFile(join(outDir, "manifest.failures.json"), "utf8"));
     expect(failures).toEqual([expect.objectContaining({ id: "doc_2", slug: "doc-2" })]);
+    // stdout must never claim ok:true for a failed run (jq contract from core/output.ts).
+    expect(result.stdout).not.toContain('"ok":true');
+  });
+});
+
+describe("doc export CLI success envelope", () => {
+  it("prints exactly one ok:true success envelope on a clean run", async () => {
+    const base = await mkdtemp(join(tmpdir(), "cli-doc-export-ok-"));
+    try {
+      const outDir = join(base, "out");
+      const result = spawnCliRunner(outDir, null);
+      expect(result.status).toBe(0);
+      expect(result.stdout.split('"ok":true')).toHaveLength(2);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
   });
 });

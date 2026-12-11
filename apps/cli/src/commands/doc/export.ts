@@ -207,14 +207,19 @@ export function registerDocExportCommand(doc: Command): void {
       }
 
       let failures: ExportFailure[] = [];
+      let exported = 0;
       try {
         const sdk = createSdk(options.agent);
         const result = await exportLibrary(dir, sdk, { project: options.project, status });
         failures = result.failures;
+        exported = result.exported;
         if (result.listingError !== undefined) {
           handleSdkError(result.listingError);
         }
-        success({ exported: result.exported, failed: failures.length, dir });
+        // Only a fully clean run prints the success envelope; stdout must never say ok:true for a failed export.
+        if (failures.length === 0) {
+          success({ exported, failed: 0, dir });
+        }
       } catch (error) {
         handleSdkError(error);
       }
@@ -223,7 +228,7 @@ export function registerDocExportCommand(doc: Command): void {
       if (failures.length > 0) {
         fail(
           "DOC_EXPORT_FAILED",
-          `${failures.length} document(s) could not be exported; see manifest.failures.json`,
+          `${failures.length} document(s) could not be exported, ${exported} written; see manifest.failures.json`,
           1,
         );
       }
