@@ -101,7 +101,7 @@ importers:
         specifier: ^1.6.1
         version: 1.7.0
       ws:
-        specifier: ^8.21.0
+        specifier: ^8.23.2
         version: 8.23.2
       yaml:
         specifier: ^2.8.3
@@ -219,7 +219,7 @@ importers:
         specifier: ^1.7.0
         version: 1.7.0
       ws:
-        specifier: ^8.21.0
+        specifier: ^8.23.2
         version: 8.23.2
       yaml:
         specifier: ^2.8.3
@@ -388,7 +388,7 @@ importers:
         specifier: ^3.2.0
         version: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.15)(happy-dom@20.9.0)(jiti@2.6.1)(lightningcss@1.32.0)(tsx@4.21.0)(yaml@2.8.3)
       ws:
-        specifier: ^8.21.0
+        specifier: ^8.23.2
         version: 8.23.2
 
   packages/shared:
