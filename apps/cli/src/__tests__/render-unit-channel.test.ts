@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { defaultHome } from "@first-tree/shared/config";
@@ -183,12 +183,24 @@ describe("renderLaunchdWrapper — launcher script supervises the resolved CLI",
       try {
         // SEC-028: a path carrying `$(...)` must stay inert text in the
         // launcher. Double quotes plus backslash escaping are not enough.
-        writeFileSync(wrapperPath, renderLaunchdWrapper({ kind: "bin", program: `$(touch ${marker})` }), {
+        // The command substitution names touch by absolute path on purpose:
+        // PATH is pinned to an empty dir below, so a bare `touch` would be
+        // unresolvable and the assertion would pass even with the quoting
+        // broken. An absolute path lands whenever the substitution runs.
+        writeFileSync(wrapperPath, renderLaunchdWrapper({ kind: "bin", program: `$(/usr/bin/touch ${marker})` }), {
           mode: 0o755,
         });
         // The wrapper restarts on every failure; one iteration is enough for a
-        // substitution that was left unescaped to run.
-        spawnSync("/bin/sh", [wrapperPath], { timeout: 1500, encoding: "utf8" });
+        // substitution that was left unescaped to run. PATH is pinned to an
+        // empty dir so the stale-path fallback cannot resolve (and run) a real
+        // CLI installed on the machine running the suite.
+        const emptyPath = join(dir, "empty-path");
+        mkdirSync(emptyPath, { recursive: true });
+        spawnSync("/bin/sh", [wrapperPath], {
+          timeout: 1500,
+          encoding: "utf8",
+          env: { ...process.env, PATH: emptyPath },
+        });
         expect(existsSync(marker)).toBe(false);
       } finally {
         rmSync(dir, { recursive: true, force: true });
