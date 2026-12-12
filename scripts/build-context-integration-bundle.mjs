@@ -14,8 +14,9 @@ if (!Number.isSafeInteger(CONTEXT_INTEGRATION_LIMITS.byoAdditionalContextLimit))
 }
 const EXTERNAL_SKILLS = ["first-tree-read", "first-tree-write"];
 const PLUGIN_NAME = "first-tree-context";
-const PROVIDERS = ["claude-code", "codex"];
-const ADAPTER_VERSIONS = { "claude-code": "1.0.3", codex: "1.0.2" };
+const PROVIDERS = ["claude-code", "codex", "opencode"];
+const ADAPTER_VERSIONS = { "claude-code": "1.0.3", codex: "1.0.2", opencode: "1.0.1" };
+const MINIMUM_VERSIONS = { "claude-code": "2.1.121", codex: "0.144.0", opencode: "1.18.7" };
 
 function parseArgs(argv) {
   const args = new Map();
@@ -128,7 +129,9 @@ Preserve the current session's original project identity even if shell cwd has c
 ${
   provider === "claude-code"
     ? '   - Use `--project-root "<host-confirmed-Claude-project-root>"` for an attached Claude Code project, or `--pathless` only when the Claude host confirms the session is pathless. Never derive the root from shell `pwd`/cwd or assume `CLAUDE_PROJECT_DIR` exists in an ordinary shell command.'
-    : '   - Use `--pathless` when the current Codex App session is projectless; otherwise use `--project-root "<original-attached-project-root>"`. Do not reclassify from the current shell cwd and do not copy or reproduce the Codex scratch-path heuristic; the CLI remains the only classifier used by setup and Hook activation.'
+    : provider === "opencode"
+      ? '   - Use `--project-root "<original-attached-project-root>"` for an attached OpenCode project, or `--pathless` only when the OpenCode session is genuinely projectless. OpenCode exposes no host-provided project directory, so the CLI resolves the canonical project root from the shell cwd at setup time; do not reclassify it later and do not invent a scratch-path heuristic.'
+      : '   - Use `--pathless` when the current Codex App session is projectless; otherwise use `--project-root "<original-attached-project-root>"`. Do not reclassify from the current shell cwd and do not copy or reproduce the Codex scratch-path heuristic; the CLI remains the only classifier used by setup and Hook activation.'
 }
 `,
   );
@@ -157,7 +160,9 @@ function writeSessionStartHook(pluginRoot, provider) {
               command:
                 provider === "codex"
                   ? `"\${PLUGIN_ROOT}/bin/context-session-start" --adapter-digest __ADAPTER_DIGEST__`
-                  : `"\${CLAUDE_PLUGIN_ROOT}/bin/context-session-start" --adapter-digest __ADAPTER_DIGEST__`,
+                  : provider === "opencode"
+                    ? `"\${PLUGIN_ROOT}/bin/context-session-start" --adapter-digest __ADAPTER_DIGEST__`
+                    : `"\${CLAUDE_PLUGIN_ROOT}/bin/context-session-start" --adapter-digest __ADAPTER_DIGEST__`,
               timeout: 5,
               statusMessage: "Connecting First Tree Context",
               additionalContextLimit: CONTEXT_INTEGRATION_LIMITS.byoAdditionalContextLimit,
@@ -243,6 +248,45 @@ function writeCodexBundle(providerRoot, marketplaceName) {
   return pluginRoot;
 }
 
+function writeOpenCodeBundle(providerRoot, marketplaceName) {
+  const pluginRoot = join(providerRoot, "plugins", PLUGIN_NAME);
+  writeThinSkills(pluginRoot, "opencode");
+  writeSessionStartHook(pluginRoot, "opencode");
+  // OpenCode loads a local Plugin directory, so the Plugin package needs a
+  // package manifest and an entry module. OpenCode discovers Skills from its
+  // own configuration directories, so the First Tree Skills are materialized
+  // into the OpenCode skills directory when the Plugin is installed.
+  writeJson(join(pluginRoot, "package.json"), {
+    name: PLUGIN_NAME,
+    version: ADAPTER_VERSIONS.opencode,
+    type: "module",
+    main: "./index.js",
+    description: "Use explicit-Team First Tree Context in OpenCode without joining the First Tree Agent runtime.",
+    license: "Apache-2.0",
+  });
+  writeFileSync(
+    join(pluginRoot, "index.js"),
+    [
+      "// OpenCode Plugin entry point.",
+      "// First Tree Context is activated through the Provider's own SessionStart",
+      "// Hook and the materialized First Tree Skills; no Plugin API is required.",
+      "export const FirstTreeContext = async () => ({});",
+      "",
+    ].join("\n"),
+  );
+  writeJson(join(providerRoot, ".opencode", "plugins", "marketplace.json"), {
+    name: marketplaceName,
+    plugins: [
+      {
+        name: PLUGIN_NAME,
+        source: { source: "local", path: "./plugins/first-tree-context" },
+        policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" },
+      },
+    ],
+  });
+  return pluginRoot;
+}
+
 export function buildContextIntegrationBundle(rawOptions) {
   const options = {
     ...rawOptions,
@@ -267,6 +311,7 @@ export function buildContextIntegrationBundle(rawOptions) {
   const pluginRoots = {
     "claude-code": writeClaudeBundle(join(options.outDir, "claude-code"), marketplaceName),
     codex: writeCodexBundle(join(options.outDir, "codex"), marketplaceName),
+    opencode: writeOpenCodeBundle(join(options.outDir, "opencode"), marketplaceName),
   };
   const policyPath = join(options.coreRoot, "packages", "client", "src", "runtime", "assets", "context-tree-policy.md");
   const policy = readFileSync(policyPath);
@@ -291,7 +336,7 @@ export function buildContextIntegrationBundle(rawOptions) {
       {
         adapterVersion: ADAPTER_VERSIONS[provider],
         adapterDigest: treeDigest(join(options.outDir, provider)),
-        minimumVersion: provider === "claude-code" ? "2.1.121" : "0.144.0",
+        minimumVersion: MINIMUM_VERSIONS[provider],
       },
     ]),
   );

@@ -154,14 +154,20 @@ describe("context integration bundle", () => {
     expect(manifest.core.policy.path).toBe("dist/runtime-assets/context-tree-policy.md");
     expect(manifest.core.skills["first-tree-read"].path).toBe("skills/first-tree-read/SKILL.md");
     expect(manifest.core.skills["first-tree-write"].path).toBe("skills/first-tree-write/SKILL.md");
-    for (const provider of ["claude-code", "codex"]) {
+    for (const provider of ["claude-code", "codex", "opencode"]) {
       const pluginRoot = join(root, provider, "plugins", "first-tree-context");
       const hook = readFileSync(join(pluginRoot, "hooks", "hooks.json"), "utf8");
       const readSkill = readFileSync(join(pluginRoot, "skills", "first-tree-read", "SKILL.md"), "utf8");
       const writeSkill = readFileSync(join(pluginRoot, "skills", "first-tree-write", "SKILL.md"), "utf8");
       const manualSkill = readFileSync(join(pluginRoot, "skills", "first-tree", "SKILL.md"), "utf8");
-      expect(manifest.providers[provider as "claude-code" | "codex"].adapterVersion).toBe(
-        provider === "claude-code" ? "1.0.3" : "1.0.2",
+      const expectedAdapterVersion = provider === "claude-code" ? "1.0.3" : provider === "codex" ? "1.0.2" : "1.0.1";
+      expect(manifest.providers[provider as "claude-code" | "codex" | "opencode"].adapterVersion).toBe(
+        expectedAdapterVersion,
+      );
+      const expectedMinimumVersion =
+        provider === "claude-code" ? "2.1.121" : provider === "codex" ? "0.144.0" : "1.18.7";
+      expect(manifest.providers[provider as "claude-code" | "codex" | "opencode"].minimumVersion).toBe(
+        expectedMinimumVersion,
       );
       expect(hook).toContain('"timeout": 5');
       expect(hook).toContain('"matcher": "startup|resume|clear|compact"');
@@ -205,6 +211,87 @@ describe("context integration bundle", () => {
     expect(readdirSync(join(root, "codex", "plugins", "first-tree-context", "skills"))).not.toContain(
       "first-tree-seed",
     );
+    expect(readdirSync(join(root, "opencode", "plugins", "first-tree-context", "skills"))).not.toContain(
+      "first-tree-seed",
+    );
+  });
+
+  it("emits an OpenCode local-dir plugin payload with native skill discovery and integrity invariants", () => {
+    const root = mkdtempSync(join(tmpdir(), "first-tree-context-opencode-bundle-"));
+    roots.push(root);
+    const repoRoot = resolve(import.meta.dirname, "../../../..");
+    execFileSync(
+      process.execPath,
+      [
+        join(repoRoot, "scripts", "build-context-integration-bundle.mjs"),
+        "--out-dir",
+        root,
+        "--version",
+        "1.2.3",
+        "--channel",
+        "staging",
+      ],
+      { stdio: "pipe" },
+    );
+
+    const manifest = contextIntegrationReleaseManifestSchema.parse(
+      JSON.parse(readFileSync(join(root, "release-manifest.json"), "utf8")),
+    );
+    expect(Object.keys(manifest.providers).sort()).toEqual(["claude-code", "codex", "opencode"]);
+    const pluginRoot = join(root, "opencode", "plugins", "first-tree-context");
+
+    expect(JSON.parse(readFileSync(join(pluginRoot, "package.json"), "utf8"))).toMatchObject({
+      name: "first-tree-context",
+      type: "module",
+      main: "./index.js",
+    });
+
+    const readSkill = readFileSync(join(pluginRoot, "skills", "first-tree-read", "SKILL.md"), "utf8");
+    const writeSkill = readFileSync(join(pluginRoot, "skills", "first-tree-write", "SKILL.md"), "utf8");
+    const manualSkill = readFileSync(join(pluginRoot, "skills", "first-tree", "SKILL.md"), "utf8");
+    for (const skill of [readSkill, writeSkill, manualSkill]) {
+      expect(skill).toContain("--provider opencode");
+    }
+    expect(manualSkill).toContain("current session's original project identity");
+    expect(manualSkill).toContain("shell cwd");
+    expect(manualSkill).toContain("--project-root");
+    expect(manualSkill).toContain("--pathless");
+    expect(manualSkill).not.toContain("Codex scratch-path heuristic");
+    expect(manualSkill).not.toContain("CLAUDE_PROJECT_DIR");
+
+    const launcher = readFileSync(join(pluginRoot, "bin", "context-session-start"), "utf8");
+    expect(launcher).toContain("exec __FIRST_TREE_INVOCATION__ context activate --provider opencode");
+    expect(existsSync(join(root, "opencode", "bin"))).toBe(false);
+
+    expect(readdirSync(join(pluginRoot, "skills", "first-tree-read"))).toEqual(["SKILL.md"]);
+    expect(readdirSync(join(pluginRoot, "skills", "first-tree-write"))).toEqual(["SKILL.md"]);
+  });
+
+  it("keeps the full three-provider release manifest reproducible across runs", () => {
+    const firstRoot = mkdtempSync(join(tmpdir(), "first-tree-context-manifest-first-"));
+    const secondRoot = mkdtempSync(join(tmpdir(), "first-tree-context-manifest-second-"));
+    roots.push(firstRoot, secondRoot);
+    const repoRoot = resolve(import.meta.dirname, "../../../..");
+    for (const outDir of [firstRoot, secondRoot]) {
+      execFileSync(
+        process.execPath,
+        [
+          join(repoRoot, "scripts", "build-context-integration-bundle.mjs"),
+          "--out-dir",
+          outDir,
+          "--version",
+          "1.2.3",
+          "--channel",
+          "staging",
+        ],
+        { stdio: "pipe" },
+      );
+    }
+
+    const first = JSON.parse(readFileSync(join(firstRoot, "release-manifest.json"), "utf8"));
+    const second = JSON.parse(readFileSync(join(secondRoot, "release-manifest.json"), "utf8"));
+    expect(first).toEqual(second);
+    expect(Object.keys(first.providers).sort()).toEqual(["claude-code", "codex", "opencode"]);
   });
 
   it("materializes identical Claude payload bytes for the same adapter version", () => {

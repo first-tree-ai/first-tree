@@ -405,7 +405,7 @@ function readOperationJournal(): ParsedOperationJournal | null {
       !operationIdValid ||
       typeof parsed.accountClientId !== "string" ||
       !/^client_[a-f0-9]{8}$/u.test(parsed.accountClientId) ||
-      (parsed.provider !== "claude-code" && parsed.provider !== "codex") ||
+      (parsed.provider !== "claude-code" && parsed.provider !== "codex" && parsed.provider !== "opencode") ||
       (parsed.operation !== "enable" && parsed.operation !== "disable" && parsed.operation !== "repair") ||
       typeof parsed.providerInstalled !== "boolean" ||
       typeof parsed.providerEnabled !== "boolean" ||

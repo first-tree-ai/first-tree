@@ -5,10 +5,10 @@ description: "How an existing Claude Code or Codex session uses the Context Tree
 
 # External Context Integration
 
-First Tree Context integration lets an existing Claude Code or Codex session use
-the Context Trees that a person has explicitly authorized on that provider. It
-does not turn the provider session into a First Tree Agent and it does not
-connect the conversation to First Tree Chat.
+First Tree Context integration lets an existing Claude Code, Codex, or OpenCode
+session use the Context Trees that a person has explicitly authorized on that
+provider. It does not turn the provider session into a First Tree Agent and it
+does not connect the conversation to First Tree Chat.
 
 ## Support matrix
 
@@ -18,11 +18,14 @@ connect the conversation to First Tree Chat.
 | Claude Desktop local | P0 | Provider unavailable | First Tree distribution gap | Not in P0 |
 | Codex CLI | P0 | P0 | First Tree distribution gap | Not in P0 |
 | ChatGPT Desktop Codex local | P0 | Provider unavailable | First Tree distribution gap | Not in P0 |
+| OpenCode CLI | BYO preview, not release-qualified | BYO preview, not release-qualified | First Tree distribution gap | Not in P0 |
 
 Windows and remote surfaces remain blocked by First Tree distribution and
 host-identity gaps, not by the provider products themselves. Minimum provider
 versions and payload digests are recorded in the embedded Context integration
-release manifest.
+release manifest. OpenCode ships as a BYO Context provider without recorded
+real-provider surface evidence; its activation is Skill-driven because OpenCode
+exposes no declarative Hook surface.
 
 ## Activation choices
 
@@ -320,9 +323,9 @@ or a new session.
 ## Qualification status
 
 BYO Context ships on the public `latest` channel. Its real-provider
-qualification is incomplete: no recorded Claude Code or Codex surface evidence
-exists for any of the scenarios below. #2143 carried this as an explicit
-release risk and it has not since been discharged.
+qualification is incomplete: no recorded Claude Code, Codex, or OpenCode
+surface evidence exists for any of the scenarios below. #2143 carried this as an
+explicit release risk and it has not since been discharged.
 
 Current coverage comes from three layers, none of which is provider-surface
 evidence:
@@ -336,8 +339,8 @@ evidence:
 - scenario definitions — the prose cases under `packages/qa/cases/`, which are
   prompts for a human-requested QA run, not execution records.
 
-The release bar is recorded evidence from real Claude Code and Codex surfaces
-for:
+The release bar is recorded evidence from real Claude Code, Codex, and OpenCode
+surfaces for:
 
 1. global, directory and session-only setup;
 2. two or more real Teams with clear, overlapping, missing and non-matching

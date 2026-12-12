@@ -152,6 +152,11 @@ const unchangedPlan = {
           adapterDigest: `sha256:${"4".repeat(64)}`,
           minimumVersion: "2.1.121",
         },
+        opencode: {
+          adapterVersion: "1.0.1",
+          adapterDigest: `sha256:${"8".repeat(64)}`,
+          minimumVersion: "1.18.7",
+        },
       },
     },
   },

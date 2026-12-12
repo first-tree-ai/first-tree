@@ -283,8 +283,8 @@ export const COPY = {
       readyCta: "Create my agent",
     },
     byo: {
-      description: "Add this team's Context Tree to one local project in Claude Code or Codex.",
-      cta: "Use the Context Tree in Claude Code or Codex",
+      description: "Add this team's Context Tree to one local project in Claude Code, Codex, or OpenCode.",
+      cta: "Use the Context Tree in Claude Code, Codex, or OpenCode",
       checkingCta: "Checking Context Tree access…",
       error: "Couldn't check this option just now.",
       retry: "Try Context Tree access again",
@@ -308,7 +308,7 @@ export const COPY = {
     pickBack: "Back",
     byoSetupTitle: "Set up in your coding agent",
     byoSetupWhy:
-      "Open Claude Code or Codex in the local project you want to work on, then paste one prompt. The project may be an ordinary folder with zero, one, or many source repositories.",
+      "Open Claude Code, Codex, or OpenCode in the local project you want to work on, then paste one prompt. The project may be an ordinary folder with zero, one, or many source repositories.",
     byoBoundary:
       "This does not create a First Tree agent. Your coding-agent conversation stays outside First Tree Chat.",
     byoPreparingPrompt: "Preparing your setup prompt…",
