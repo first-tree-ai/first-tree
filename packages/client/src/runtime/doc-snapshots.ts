@@ -319,13 +319,16 @@ async function captureAndUpload(
         // for sizing or stopping: the file can shrink below the bytes already
         // read (negative allocation) or grow again after the sample (a
         // truncated prefix uploaded as a complete file).
+        // Each read fills a single reusable chunk buffer and only the bytes
+        // actually read are copied out, so a stream of short reads retains no
+        // more backing storage than the bytes they charged against the budget.
         const chunks: Buffer[] = [readBuf.subarray(0, total)];
+        const chunk = Buffer.allocUnsafe(Math.min(DOC_READ_CHUNK_BYTES, MAX_DOC_CAPTURE_BYTES + 1 - total));
         let budget = MAX_DOC_CAPTURE_BYTES + 1 - total;
         while (budget > 0) {
-          const chunk = Buffer.allocUnsafe(Math.min(DOC_READ_CHUNK_BYTES, budget));
           const { bytesRead } = await fh.read(chunk, 0, chunk.length, total);
           if (bytesRead === 0) break;
-          chunks.push(chunk.subarray(0, bytesRead));
+          chunks.push(Buffer.from(chunk.subarray(0, bytesRead)));
           total += bytesRead;
           budget -= bytesRead;
         }

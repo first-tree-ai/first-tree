@@ -281,6 +281,61 @@ describe("buildMessageDocumentSnapshots — filesystem failure edges", () => {
     }
   });
 
+  it("retains only the bytes read when the continuation returns short reads", async () => {
+    const root = await mkdtemp(join(tmpdir(), "doc-snap-short-read-"));
+    const target = join(root, "short-reads.md");
+    // Both stat calls (resolution + capture) see 5 bytes; the handle then
+    // serves a grown ~2 MiB file one byte at a time. Each short read used to
+    // retain a full 64 KiB backing buffer via `chunk.subarray`, far exceeding
+    // the bytes charged against the budget; the capture must retain only the
+    // bytes actually read.
+    const smallBuf = Buffer.from("# ok\n", "utf8");
+    const grownBuf = Buffer.from(`# grown short reads\n${"s".repeat(2 * 1024 * 1024)}\n`, "utf8");
+    await writeFile(target, smallBuf, "utf8");
+    const targetReal = await realpath(target);
+
+    vi.resetModules();
+    vi.doMock("node:fs/promises", async () => {
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      let statCalls = 0;
+      return {
+        ...actual,
+        stat: (path: string) => {
+          if (path === targetReal) {
+            statCalls += 1;
+            return Promise.resolve({ size: statCalls <= 2 ? smallBuf.byteLength : 100, isFile: () => true });
+          }
+          return actual.stat(path);
+        },
+        open: (path: string, flags?: string) => {
+          if (path !== targetReal) return actual.open(path, flags);
+          return Promise.resolve({
+            async read(buffer: Buffer, offset: number, _length: number, at: number) {
+              // Serve exactly one byte per read (or nothing at EOF).
+              const bytesRead = Math.max(0, Math.min(1, grownBuf.length - at));
+              if (bytesRead > 0) grownBuf.copy(buffer, offset, at, at + bytesRead);
+              return { bytesRead, buffer };
+            },
+            async close() {},
+          });
+        },
+      };
+    });
+
+    try {
+      const { buildMessageDocumentSnapshots } = await import("../runtime/doc-snapshots.js");
+      const { refs, failedMentions } = await buildMessageDocumentSnapshots("see short-reads.md", root, noopUploader());
+
+      // The full file is reassembled byte-by-byte, sha and size intact.
+      expect(refs).toHaveLength(1);
+      expect(refs[0]?.size).toBe(grownBuf.byteLength);
+      expect(refs[0]?.sha256).toBe(createHash("sha256").update(grownBuf).digest("hex"));
+      expect(failedMentions).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("treats a self stat failure during resolution as missing", async () => {
     const root = await mkdtemp(join(tmpdir(), "doc-snap-stat-fail-"));
     const target = join(root, "stat-fail.md");
