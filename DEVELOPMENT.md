@@ -79,10 +79,26 @@ BEFORE changing the bind host — if you cannot, do not expose it:
 # 1. Verify the credentials the running database actually accepts
 #    (against the loopback binding that is already active):
 psql "postgresql://<user>:<password>@127.0.0.1:5432/firsttree" -c "select 1"
-# 2. Only if step 1 succeeds, write the SAME verified values into .env —
-#    overriding POSTGRES_USER/PASSWORD here changes nothing inside the
-#    existing volume — then set POSTGRES_HOST=0.0.0.0 and restart Compose.
+# 2. Only if step 1 succeeds with a NON-DEFAULT credential, write the SAME
+#    verified values into .env — overriding POSTGRES_USER/PASSWORD here
+#    changes nothing inside the existing volume — then set
+#    POSTGRES_HOST=0.0.0.0 and restart Compose.
 ```
+
+Successful authentication alone is not enough: volumes initialized with the
+previous Compose default or a documented placeholder also authenticate
+fine, and those are exactly the credentials an attacker will try first.
+Treat any of these as UNVERIFIED for the purposes of external binding — the
+user `firsttree`, and any password you did not personally generate for this
+database (including values copied from docs, examples, or a teammate's
+`.env`):
+
+- If the verified credential is a default or placeholder, **rotate it
+  first** (create/alter a dedicated role with a generated password and
+  re-verify), and keep the volume on its loopback binding until the rotation
+  is done and re-verified. Do not enable `POSTGRES_HOST=0.0.0.0` in between.
+- Only after a non-default credential authenticates in step 1 may the bind
+  host change.
 
 Any mismatch between the verified credentials and what you write into
 `FIRST_TREE_DATABASE_URL` is a mistake to fix before exposing, not after.
