@@ -105,9 +105,17 @@ class ManifestWriter {
     return this.chain;
   }
 
+  /**
+   * Closes the partial file without publishing it. The canonical manifest.json only appears via
+   * publish(), which must be called after the failures sidecar is in place, so a consumer never
+   * sees a manifest.json for an incomplete export.
+   */
   async finish(): Promise<void> {
     await this.chain;
     await appendFile(this.partialPath, "\n]\n", "utf8");
+  }
+
+  async publish(): Promise<void> {
     await rename(this.partialPath, this.finalPath);
   }
 }
@@ -125,23 +133,25 @@ class FailureWriter {
     this.finalPath = join(dir, "manifest.failures.json");
   }
 
-  async finish(failures: ExportFailure[]): Promise<void> {
+  async finish(failures: ExportFailure[], publish: boolean): Promise<void> {
     await writeFile(this.partialPath, `${JSON.stringify(failures, null, 2)}\n`, "utf8");
-    await rename(this.partialPath, this.finalPath);
+    if (publish) {
+      await rename(this.partialPath, this.finalPath);
+    }
   }
 }
 
 /**
  * Exports the library with a bounded pool of EXPORT_CONCURRENCY workers that share one lazy listing.
- * Documents that keep failing after retries are recorded in manifest.failures.json; the rest of the
- * export continues, and the caller reports a non-zero exit when any document failed. If listing itself
- * fails, in-flight documents still finish and both the manifest and failure file are finalized.
+ * A complete export (zero failures, listing finished) publishes manifest.json plus
+ * manifest.failures.json; an incomplete one keeps both under their .partial names so no file looks
+ * authoritative, and the caller reports a non-zero exit.
  */
 async function exportLibrary(
   dir: string,
   sdk: Sdk,
   filters: ListOptions,
-): Promise<{ exported: number; failures: ExportFailure[]; listingError?: unknown }> {
+): Promise<{ exported: number; failures: ExportFailure[]; complete: boolean; listingError?: unknown }> {
   const manifest = new ManifestWriter(dir);
   const failureWriter = new FailureWriter(dir);
   await manifest.open();
@@ -181,9 +191,16 @@ async function exportLibrary(
   };
 
   await Promise.all(Array.from({ length: EXPORT_CONCURRENCY }, () => worker()));
+  // The canonical files only exist together and only for a complete export: the failures sidecar
+  // is published first, the manifest last, so an interrupted publish leaves no authoritative
+  // manifest.json and never a manifest without its matching failure metadata.
+  const complete = failures.length === 0 && !listingFailed;
   await manifest.finish();
-  await failureWriter.finish(failures);
-  return { exported, failures, listingError: listingFailed ? listingError : undefined };
+  await failureWriter.finish(failures, complete);
+  if (complete) {
+    await manifest.publish();
+  }
+  return { exported, failures, complete, listingError: listingFailed ? listingError : undefined };
 }
 
 export function registerDocExportCommand(doc: Command): void {
@@ -208,11 +225,13 @@ export function registerDocExportCommand(doc: Command): void {
 
       let failures: ExportFailure[] = [];
       let exported = 0;
+      let complete = false;
       try {
         const sdk = createSdk(options.agent);
         const result = await exportLibrary(dir, sdk, { project: options.project, status });
         failures = result.failures;
         exported = result.exported;
+        complete = result.complete;
         if (result.listingError !== undefined) {
           handleSdkError(result.listingError);
         }
@@ -226,9 +245,10 @@ export function registerDocExportCommand(doc: Command): void {
 
       // Called outside the try/catch: fail() exits the process and must not be reinterpreted as an SDK error.
       if (failures.length > 0) {
+        const sidecar = complete ? "manifest.failures.json" : "manifest.failures.json.partial";
         fail(
           "DOC_EXPORT_FAILED",
-          `${failures.length} document(s) could not be exported, ${exported} written; see manifest.failures.json`,
+          `${failures.length} document(s) could not be exported, ${exported} written; see ${sidecar}`,
           1,
         );
       }

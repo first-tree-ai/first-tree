@@ -561,9 +561,12 @@ describe("doc command actions", () => {
       await expect(subcommand(root, "export").parseAsync([failDir], { from: "user" })).rejects.toThrow(
         "DOC_EXPORT_FAILED",
       );
-      const failManifest: unknown = JSON.parse(await readFile(join(failDir, "manifest.json"), "utf8"));
+      // An incomplete export publishes no authoritative manifest; entries stay under .partial names.
+      await expect(readFile(join(failDir, "manifest.json"), "utf8")).rejects.toThrow();
+      const failManifest: unknown = JSON.parse(await readFile(join(failDir, "manifest.json.partial"), "utf8"));
       expect(failManifest).toEqual([]);
-      const failures = JSON.parse(await readFile(join(failDir, "manifest.failures.json"), "utf8"));
+      await expect(readFile(join(failDir, "manifest.failures.json"), "utf8")).rejects.toThrow();
+      const failures = JSON.parse(await readFile(join(failDir, "manifest.failures.json.partial"), "utf8"));
       expect(failures).toEqual([expect.objectContaining({ id: "doc_1", slug: "one" })]);
     } finally {
       await rm(base, { recursive: true, force: true });

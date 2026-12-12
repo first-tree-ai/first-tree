@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -182,9 +182,12 @@ describe("doc export streaming", () => {
     await expect(runExport(outDir)).rejects.toMatchObject({ code: "DOC_EXPORT_FAILED", exitCode: 1 });
 
     expect(attempts.get("doc_2")).toBe(3);
-    const manifest = readArrayManifest(await readFile(join(outDir, "manifest.json"), "utf8"));
+    // A failed document means no authoritative manifest is published at all.
+    await expect(readFile(join(outDir, "manifest.json"), "utf8")).rejects.toThrow();
+    const manifest = readArrayManifest(await readFile(join(outDir, "manifest.json.partial"), "utf8"));
     expect(manifest.map((doc) => doc.slug).sort()).toEqual(["doc-0", "doc-1", "doc-3", "doc-4"]);
-    const failures = JSON.parse(await readFile(join(outDir, "manifest.failures.json"), "utf8"));
+    await expect(readFile(join(outDir, "manifest.failures.json"), "utf8")).rejects.toThrow();
+    const failures = JSON.parse(await readFile(join(outDir, "manifest.failures.json.partial"), "utf8"));
     expect(failures).toHaveLength(1);
     expect(failures[0]).toMatchObject({ id: "doc_2", slug: "doc-2" });
     expect(failures[0].error).toContain("boom doc_2");
@@ -194,14 +197,18 @@ describe("doc export streaming", () => {
     expect(outputMocks.fail).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps progress and the array manifest when listing fails partway", async () => {
+  it("keeps progress but publishes no authoritative manifest when listing fails partway", async () => {
     const { sdk } = makeSdk(25, 10, { failListCursor: "10" });
     localAgentMocks.createSdk.mockReturnValue(sdk);
     const outDir = join(base, "out");
 
     await expect(runExport(outDir)).rejects.toThrow("list down");
 
-    expect(readArrayManifest(await readFile(join(outDir, "manifest.json"), "utf8"))).toHaveLength(10);
+    // The manifest and failure details stay under non-authoritative .partial names.
+    await expect(readFile(join(outDir, "manifest.json"), "utf8")).rejects.toThrow();
+    expect(readArrayManifest(await readFile(join(outDir, "manifest.json.partial"), "utf8"))).toHaveLength(10);
+    await expect(readFile(join(outDir, "manifest.failures.json"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(outDir, "manifest.failures.json.partial"), "utf8")).resolves.toBe("[]\n");
     const files = (await readdir(outDir)).filter((name) => name.endsWith(".md"));
     expect(files).toHaveLength(10);
   });
@@ -294,8 +301,10 @@ describe("doc export CLI default exit status", () => {
     const outDir = join(base, "out");
     const result = spawnCliRunner(outDir, "doc_2");
     expect(result.status, result.stderr).not.toBe(0);
-    expect(readArrayManifest(await readFile(join(outDir, "manifest.json"), "utf8"))).toHaveLength(2);
-    const failures = JSON.parse(await readFile(join(outDir, "manifest.failures.json"), "utf8"));
+    await expect(readFile(join(outDir, "manifest.json"), "utf8")).rejects.toThrow();
+    expect(readArrayManifest(await readFile(join(outDir, "manifest.json.partial"), "utf8"))).toHaveLength(2);
+    await expect(readFile(join(outDir, "manifest.failures.json"), "utf8")).rejects.toThrow();
+    const failures = JSON.parse(await readFile(join(outDir, "manifest.failures.json.partial"), "utf8"));
     expect(failures).toEqual([expect.objectContaining({ id: "doc_2", slug: "doc-2" })]);
     // stdout must never claim ok:true for a failed run (jq contract from core/output.ts).
     expect(result.stdout).not.toContain('"ok":true');
