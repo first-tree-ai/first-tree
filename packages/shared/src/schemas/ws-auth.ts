@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { INBOX_DELIVER_FRAME_MAX_BYTES } from "./inbox-frames.js";
 
 /**
  * First-frame auth envelope sent by the SDK on the client WS connection.
@@ -23,23 +24,18 @@ export const WS_AUTH_FRAME_TIMEOUT_MS = 5_000;
  * `JSON.parse`-ed, so one hostile or buggy frame could cost hundreds of MiB.
  *
  * The server's `ws.maxPayload` does NOT bound this direction — it only caps
- * what the server accepts. The bound here is instead derived from the largest
- * message the server can accept over HTTP (Fastify's 1 MiB default
- * `bodyLimit`), so no single legitimate message can exceed one frame.
- * Per-connection override: `ClientConnectionConfig.maxPayload`. Rejection
- * happens on the frame header, so the payload is never buffered; the client
- * sees an `error` with code `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH` and then a
- * close (1006 locally, because our own receiver raised it).
- *
- * Known limit: an `inbox:deliver` bundles the trigger message plus up to 50
- * preceding messages into ONE frame, so a busy `mention_only` chat can
- * legitimately exceed this. A rejected frame cannot be acked, and the entry
- * is replayed on the next `agent:bind` — there is no dead-letter path
- * (`inbox_entries.retryCount` is reserved and never incremented), so that
- * chat's backlog would flap. Raise the override if production P99 frame sizes
- * approach this bound.
+ * what the server accepts. The bound here is instead the same constant the
+ * server enforces when serializing an `inbox:deliver` bundle (see
+ * `INBOX_DELIVER_FRAME_MAX_BYTES` for the derivation): the sender trims
+ * bundled preceding context to fit, so a conforming server never emits a
+ * frame this receiver rejects. `ws` compares with a strict `>`, so a frame
+ * exactly at the bound is accepted. Per-connection override:
+ * `ClientConnectionConfig.maxPayload`. Rejection happens on the frame header,
+ * so the payload is never buffered; the client sees an `error` with code
+ * `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH` and then a close (1006 locally, because
+ * our own receiver raised it).
  */
-export const WS_CLIENT_MAX_PAYLOAD_BYTES = 1_048_576;
+export const WS_CLIENT_MAX_PAYLOAD_BYTES = INBOX_DELIVER_FRAME_MAX_BYTES;
 
 export const AUTH_REJECTED_CODES = {
   INVALID_TOKEN: "invalid_token",

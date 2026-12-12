@@ -2,6 +2,40 @@ import { z } from "zod";
 import { clientMessageSchema } from "./message.js";
 
 /**
+ * Hard upper bound on the serialized byte size of one `inbox:deliver` frame
+ * (server → client). The sender trims bundled preceding context to fit, and
+ * the client's inbound `maxPayload` is derived from this same constant
+ * (`WS_CLIENT_MAX_PAYLOAD_BYTES`), so a conforming server cannot emit a frame
+ * a conforming client rejects. `ws` compares payload length with a strict
+ * `>`, so a frame exactly at the bound is accepted.
+ *
+ * Derivation:
+ * - A message ingested over HTTP is bounded by Fastify's default `bodyLimit`
+ *   of 1,048,576 bytes: the app sets no global override
+ *   (`packages/server/src/app.ts`) and neither message route sets a
+ *   route-level one (`packages/server/src/api/chats.ts` and
+ *   `packages/server/src/api/agent/messages.ts`, both
+ *   `POST /:chatId/messages`).
+ * - One frame bundles that trigger with up to `PRECEDING_CONTEXT_MAX_ENTRIES`
+ *   (50) preceding messages (`packages/server/src/services/chat/inbox.ts`).
+ *   Serializing 1 trigger + 50 max-size messages measures 53,490,406 bytes
+ *   (~51 MiB): empty `clientMessage` 415 B, empty `precedingMessage` 248 B,
+ *   frame envelope 165 B, all measured with
+ *   `Buffer.byteLength(JSON.stringify(...))`.
+ * - That 51 MiB figure is not a universal ceiling: in-process `sendMessage`
+ *   callers bypass HTTP, and stored `content`/`metadata` are JSONB with no
+ *   schema byte cap. It only shows that a 1 MiB receiver bound sits below
+ *   what the bundler can legitimately produce.
+ *
+ * Policy: bound the bundle instead of raising the receiver to ~51 MiB. 8 MiB
+ * covers one maximum HTTP message eight times over, leaving ample room for
+ * context and server-added metadata, while keeping the receiver's worst-case
+ * buffer far below the 100 MiB `ws` default. Over-bound bundles are trimmed
+ * oldest-first by the sender; the trigger is never trimmed.
+ */
+export const INBOX_DELIVER_FRAME_MAX_BYTES = 8 * 1_048_576;
+
+/**
  * server → client: a single inbox entry pushed over the active WS connection.
  *
  * `entryId` is the server-side `inbox_entries.id` the client must echo back

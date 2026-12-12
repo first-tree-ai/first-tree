@@ -103,7 +103,12 @@ turn consumed them. The server's ACK-through operation then drains silent rows
 in the same recipient inbox and chat up to the acknowledged delivery cursor.
 This keeps redelivery reconstructable after recovery while still preventing
 silent rows from accumulating after the corresponding notified turn is
-committed.
+committed. The serialized bundle is capped at
+`INBOX_DELIVER_FRAME_MAX_BYTES` (the same bound the client applies as its
+inbound `maxPayload`); when the trigger plus the full window would exceed it,
+the oldest preceding rows are omitted from that frame — the trigger itself is
+never trimmed — and ACK-through settles the omitted rows exactly like rows
+beyond the entry cap.
 
 ## Recovery
 
