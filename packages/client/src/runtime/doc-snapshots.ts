@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
   type AttachmentRef,
@@ -30,6 +30,9 @@ const DOC_CAPTURE_MIME = "text/markdown";
 /** Bounded retries for a single doc upload before giving up and degrading the
  *  mention to plain text. */
 const DOC_UPLOAD_MAX_ATTEMPTS = 3;
+/** Chunk size for the post-growth continuation read. Keeps every allocation
+ *  bounded even when the file keeps growing after the first stat. */
+const DOC_READ_CHUNK_BYTES = 64 * 1024;
 
 /**
  * Minimal upload surface this module needs — a slice of the SDK so unit tests
@@ -157,22 +160,30 @@ export async function buildMessageDocumentSnapshots(
 
   // Pass 1 — resolve every occurrence to a readable file + canonical source
   // path, or attach a failure reason. Same provenance fence as before.
-  const resolved: ResolvedOccurrence[] = await Promise.all(
-    occurrences.map(async (occ): Promise<ResolvedOccurrence> => {
-      const selfKey = await canonicalizeWorkspacePath(roots, occ.writtenPath);
-      if (selfKey) {
-        const file = await resolveWorkspaceFile(roots.agentHomeReal, selfKey);
-        if (file) return { ...occ, kind: "self", sourcePath: selfKey, file };
-        // Canonicalised but unreadable (race / non-file) — classify below.
-      }
-      if (workspacesRootReal && fence && isAbsolute(occ.writtenPath)) {
-        const cross = await resolveCrossWorkspaceDoc(workspacesRootReal, fence, occ.writtenPath);
-        if (cross) return { ...occ, kind: "cross", sourcePath: cross.shortForm, file: cross.file };
-      }
-      const failReason = await classifyOccurrenceFailure(occ, roots, fence, workspacesRootReal);
-      return { ...occ, kind: null, sourcePath: null, file: null, failReason };
-    }),
-  );
+  // Resolved in small batches: a message can mention thousands of doc paths,
+  // so one unbounded Promise.all would fan out into thousands of concurrent
+  // stat/realpath calls.
+  const resolved: ResolvedOccurrence[] = [];
+  const RESOLVE_BATCH = 8;
+  for (let i = 0; i < occurrences.length; i += RESOLVE_BATCH) {
+    const batch = await Promise.all(
+      occurrences.slice(i, i + RESOLVE_BATCH).map(async (occ): Promise<ResolvedOccurrence> => {
+        const selfKey = await canonicalizeWorkspacePath(roots, occ.writtenPath);
+        if (selfKey) {
+          const file = await resolveWorkspaceFile(roots.agentHomeReal, selfKey);
+          if (file) return { ...occ, kind: "self", sourcePath: selfKey, file };
+          // Canonicalised but unreadable (race / non-file) — classify below.
+        }
+        if (workspacesRootReal && fence && isAbsolute(occ.writtenPath)) {
+          const cross = await resolveCrossWorkspaceDoc(workspacesRootReal, fence, occ.writtenPath);
+          if (cross) return { ...occ, kind: "cross", sourcePath: cross.shortForm, file: cross.file };
+        }
+        const failReason = await classifyOccurrenceFailure(occ, roots, fence, workspacesRootReal);
+        return { ...occ, kind: null, sourcePath: null, file: null, failReason };
+      }),
+    );
+    resolved.push(...batch);
+  }
 
   // Pass 2 — read + upload. De-dupe by source path so the same file mentioned
   // twice is uploaded once; both occurrences then rewrite to the same ref.
@@ -282,9 +293,58 @@ async function captureAndUpload(
   let content: string;
   let size: number;
   try {
-    const buf = await readFile(file);
-    if (buf.byteLength > MAX_DOC_CAPTURE_BYTES) return { ref: null, reason: "too-large" };
-    content = buf.toString("utf8");
+    // Enforce the cap BEFORE reading: a huge or sparse file must not force a
+    // full allocation just to be rejected (same defense as image-snapshots).
+    const st = await stat(file);
+    if (st.size > MAX_DOC_CAPTURE_BYTES) return { ref: null, reason: "too-large" };
+    // First pass reads at most min(stat-size, cap)+1 bytes: the +1 fills only
+    // if the file grew after stat. Every buffer below stays within cap+1.
+    const readBuf = Buffer.allocUnsafe(Math.min(st.size, MAX_DOC_CAPTURE_BYTES) + 1);
+    let total = 0;
+    const fh = await open(file, "r");
+    try {
+      while (total < readBuf.length) {
+        const { bytesRead } = await fh.read(readBuf, total, readBuf.length - total, total);
+        if (bytesRead === 0) break;
+        total += bytesRead;
+      }
+      if (total === readBuf.length && total > MAX_DOC_CAPTURE_BYTES) {
+        // cap+1 bytes read without EOF — the file grew past the cap.
+        return { ref: null, reason: "too-large" };
+      }
+      if (total === readBuf.length) {
+        // Buffer filled exactly at stat-size+1 — the file grew after stat but
+        // has not proven to exceed the cap. Keep reading the SAME handle to
+        // EOF or cap+1 total, in bounded chunks. Never re-sample the pathname
+        // for sizing or stopping: the file can shrink below the bytes already
+        // read (negative allocation) or grow again after the sample (a
+        // truncated prefix uploaded as a complete file).
+        // Each read fills a single reusable chunk buffer and only the bytes
+        // actually read are copied out, so a stream of short reads retains no
+        // more backing storage than the bytes they charged against the budget.
+        const chunks: Buffer[] = [readBuf.subarray(0, total)];
+        const chunk = Buffer.allocUnsafe(Math.min(DOC_READ_CHUNK_BYTES, MAX_DOC_CAPTURE_BYTES + 1 - total));
+        let budget = MAX_DOC_CAPTURE_BYTES + 1 - total;
+        while (budget > 0) {
+          // Clamp the requested length to the remaining budget: the last
+          // iteration must not copy bytes beyond cap+1 before the rejection.
+          const { bytesRead } = await fh.read(chunk, 0, Math.min(chunk.length, budget), total);
+          if (bytesRead === 0) break;
+          chunks.push(Buffer.from(chunk.subarray(0, bytesRead)));
+          total += bytesRead;
+          budget -= bytesRead;
+        }
+        if (total > MAX_DOC_CAPTURE_BYTES) {
+          // cap+1 bytes read without EOF — the file exceeds the cap.
+          return { ref: null, reason: "too-large" };
+        }
+        content = Buffer.concat(chunks, total).toString("utf8");
+      } else {
+        content = readBuf.subarray(0, total).toString("utf8");
+      }
+    } finally {
+      await fh.close();
+    }
     // Re-encode so `size` matches what the server measures from the uploaded
     // bytes (invalid UTF-8 → U+FFFD substitution can change byte length).
     size = Buffer.byteLength(content, "utf8");
