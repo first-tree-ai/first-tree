@@ -148,7 +148,7 @@ describe("tree init command action", () => {
     expect(readFileSync(join(root, "NODE.md"), "utf8")).toContain("Acme Product Context Tree");
     expect(treeSharedMocks.runCommand).toHaveBeenCalledWith(
       "gh",
-      ["repo", "create", "octocat/custom-tree", "--public", "--source", commandRoot, "--remote", "origin", "--push"],
+      ["repo", "create", "octocat/custom-tree", "--public"],
       commandRoot,
       {},
       expect.objectContaining({ timeoutMs: expect.any(Number) }),
@@ -181,17 +181,7 @@ describe("tree init command action", () => {
     expect(process.exitCode).toBeUndefined();
     expect(treeSharedMocks.runCommand).toHaveBeenCalledWith(
       "gh",
-      [
-        "repo",
-        "create",
-        "acme-org/case-owner-context-tree",
-        "--private",
-        "--source",
-        commandRoot,
-        "--remote",
-        "origin",
-        "--push",
-      ],
+      ["repo", "create", "acme-org/case-owner-context-tree", "--private"],
       commandRoot,
       {},
       expect.objectContaining({ timeoutMs: expect.any(Number) }),
@@ -251,17 +241,7 @@ describe("tree init command action", () => {
     expect(process.exitCode).toBeUndefined();
     expect(treeSharedMocks.runCommand).toHaveBeenCalledWith(
       "gh",
-      [
-        "repo",
-        "create",
-        "acme-org/case-owner-context-tree",
-        "--private",
-        "--source",
-        expect.any(String),
-        "--remote",
-        "origin",
-        "--push",
-      ],
+      ["repo", "create", "acme-org/case-owner-context-tree", "--private"],
       expect.any(String),
       {},
       expect.objectContaining({ timeoutMs: expect.any(Number) }),
@@ -320,17 +300,7 @@ describe("tree init command action", () => {
     expect(error).not.toContain("do-not-leak");
     expect(treeSharedMocks.runCommand).toHaveBeenCalledWith(
       "gh",
-      [
-        "repo",
-        "create",
-        "acme-org/case-owner-context-tree",
-        "--private",
-        "--source",
-        expect.any(String),
-        "--remote",
-        "origin",
-        "--push",
-      ],
+      ["repo", "create", "acme-org/case-owner-context-tree", "--private"],
       expect.any(String),
       {},
       expect.objectContaining({ timeoutMs: expect.any(Number) }),
@@ -1858,21 +1828,19 @@ describe("tree init command action", () => {
     expect(error).toContain("remains unbound at branch main");
   });
 
-  it("finishes an interrupted create/push after a timeout instead of recreating the remote", async () => {
+  it("finishes an interrupted push after a timeout instead of recreating the remote", async () => {
     const { initCommand } = await import("../commands/tree/init.js");
     const base = makeTempDir();
     process.chdir(base);
     const repoFullName = "octocat/interrupted-push-context-tree";
     const localHead = "abc123def456";
+    let pushAttempts = 0;
     let pushed = false;
     // Injected fake for the forge/git subprocesses; nothing reaches GitHub.
     treeSharedMocks.runCommand.mockImplementation((tool: string, args: string[]) => {
       if (args[0] === "--version" || (tool === "gh" && args[0] === "auth" && args[1] === "status")) return "";
       if (tool === "gh" && args[0] === "api" && args[1] === "user") return "octocat";
-      if (tool === "gh" && args[0] === "repo" && args[1] === "create") {
-        // The remote was created, but the initial push ran out of its budget.
-        throw Object.assign(new Error("Command timed out after 600000ms: gh repo create"), { code: "ETIMEDOUT" });
-      }
+      if (tool === "gh" && args[0] === "repo" && args[1] === "create") return "";
       if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
         return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
       }
@@ -1883,6 +1851,11 @@ describe("tree init command action", () => {
       if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return localHead;
       if (tool === "git" && args[0] === "remote" && args[1] === "get-url") throw new Error("No such remote: origin");
       if (tool === "git" && args[0] === "push") {
+        pushAttempts += 1;
+        // The initial push overruns its budget; the recovery push completes it.
+        if (pushAttempts === 1) {
+          throw Object.assign(new Error("Command timed out after 600000ms: git push"), { code: "ETIMEDOUT" });
+        }
         pushed = true;
         return "";
       }
@@ -1893,6 +1866,7 @@ describe("tree init command action", () => {
 
     expect(process.exitCode).toBeUndefined();
     expect(pushed).toBe(true);
+    expect(pushAttempts).toBe(2);
     // 10 minutes: REMOTE_WRITE_TIMEOUT_MS in init.ts, not the 60s default.
     expect(treeSharedMocks.runCommand).toHaveBeenCalledWith(
       "git",
@@ -1910,13 +1884,47 @@ describe("tree init command action", () => {
     });
   });
 
-  it("gives a resume command when the remote exists but the push cannot be completed", async () => {
+  it("gives a resume command when this run created the remote but the push cannot be completed", async () => {
     const { initCommand } = await import("../commands/tree/init.js");
     const base = makeTempDir();
     process.chdir(base);
     const repoFullName = "octocat/stuck-push-context-tree";
-    // Injected fake: create timed out after the remote was created, and the
-    // completion push fails again, so the error must name the exact next step.
+    // Injected fake: the create succeeds, then the push fails again, so the
+    // error must name the exact next step. The ref lookup 404s (confirmed
+    // missing), authorizing exactly one recovery write attempt.
+    treeSharedMocks.runCommand.mockImplementation((tool: string, args: string[]) => {
+      if (args[0] === "--version" || (tool === "gh" && args[0] === "auth" && args[1] === "status")) return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === "user") return "octocat";
+      if (tool === "gh" && args[0] === "repo" && args[1] === "create") return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
+        return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
+      }
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
+        throw new Error("HTTP 404: Not Found");
+      }
+      if (tool === "git" && args[0] === "remote" && args[1] === "get-url") return `https://github.com/${repoFullName}`;
+      if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return "abc123def456";
+      if (tool === "git" && args[0] === "push") throw new Error("remote: Permission denied");
+      return "";
+    });
+
+    await initCommand.action(context(commandWithOptions({ bind: false, title: "Stuck Push" }), true));
+
+    expect(process.exitCode).toBe(1);
+    const error = String(vi.mocked(console.error).mock.calls.at(-1)?.[0]);
+    expect(error).toContain("This run created");
+    expect(error).toContain("push --set-upstream origin");
+    expect(error).toContain("Permission denied");
+  });
+
+  it("pushes nothing when a same-name repository pre-existed the timed-out create", async () => {
+    const { initCommand } = await import("../commands/tree/init.js");
+    const base = makeTempDir();
+    process.chdir(base);
+    const repoFullName = "octocat/pre-existing-context-tree";
+    // Injected fake: the create times out, and a repository with the exact
+    // requested URL answers the probe — that does not prove this run created
+    // it, so no recovery write may be attempted.
     treeSharedMocks.runCommand.mockImplementation((tool: string, args: string[]) => {
       if (args[0] === "--version" || (tool === "gh" && args[0] === "auth" && args[1] === "status")) return "";
       if (tool === "gh" && args[0] === "api" && args[1] === "user") return "octocat";
@@ -1926,22 +1934,59 @@ describe("tree init command action", () => {
       if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
         return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
       }
-      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
-        throw new Error("HTTP 404: Not Found");
-      }
-      if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return "abc123def456";
-      if (tool === "git" && args[0] === "remote" && args[1] === "get-url") return `https://github.com/${repoFullName}`;
-      if (tool === "git" && args[0] === "push") throw new Error("remote: Permission denied");
       return "";
     });
 
-    await initCommand.action(context(commandWithOptions({ bind: false, title: "Stuck Push" }), true));
+    await initCommand.action(context(commandWithOptions({ bind: false, title: "Pre-existing" }), true));
 
     expect(process.exitCode).toBe(1);
     const error = String(vi.mocked(console.error).mock.calls.at(-1)?.[0]);
-    expect(error).toContain("exists but branch main is not at the local HEAD");
+    expect(error).toContain("already exists");
+    expect(error).toContain("cannot prove that it created that repository");
+    expect(error).toContain("Verify on GitHub");
+    expect(error).toContain("created_at");
     expect(error).toContain("push --set-upstream origin");
-    expect(error).toContain("Permission denied");
+    expect(treeSharedMocks.runCommand.mock.calls.some(([tool, args]) => tool === "git" && args[0] === "push")).toBe(
+      false,
+    );
+  });
+
+  it("pushes nothing when the branch lookup fails instead of confirming the ref missing", async () => {
+    const { initCommand } = await import("../commands/tree/init.js");
+    const base = makeTempDir();
+    process.chdir(base);
+    const repoFullName = "octocat/lookup-failure-context-tree";
+    // Injected fake: the create succeeds, the initial push fails, and the
+    // recovery branch lookup errors without a 404, so the remote ref state is
+    // unknown and no recovery write may be attempted.
+    treeSharedMocks.runCommand.mockImplementation((tool: string, args: string[]) => {
+      if (args[0] === "--version" || (tool === "gh" && args[0] === "auth" && args[1] === "status")) return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === "user") return "octocat";
+      if (tool === "gh" && args[0] === "repo" && args[1] === "create") return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
+        return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
+      }
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
+        throw new Error("HTTP 502: Bad Gateway");
+      }
+      if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return "abc123def456";
+      if (tool === "git" && args[0] === "remote" && args[1] === "get-url") return `https://github.com/${repoFullName}`;
+      if (tool === "git" && args[0] === "push") throw new Error("remote: hang up unexpectedly");
+      return "";
+    });
+
+    await initCommand.action(context(commandWithOptions({ bind: false, title: "Lookup Failure" }), true));
+
+    expect(process.exitCode).toBe(1);
+    const error = String(vi.mocked(console.error).mock.calls.at(-1)?.[0]);
+    expect(error).toContain("branch lookup for main failed");
+    expect(error).toContain("502");
+    expect(error).toContain("no recovery write was attempted");
+    expect(error).toContain("push --set-upstream origin");
+    // Exactly one push (the failed initial write); the recovery must not add one.
+    expect(
+      treeSharedMocks.runCommand.mock.calls.filter(([tool, args]) => tool === "git" && args[0] === "push"),
+    ).toHaveLength(1);
   });
 
   it("does not treat a timed-out create as an existing remote when the repository was never created", async () => {

@@ -190,16 +190,30 @@ function runForgeCommand(
   );
 }
 
-function isTimedOutCommand(error: unknown): boolean {
-  return isRecord(error) && error.code === "ETIMEDOUT";
-}
+type RemoteRefState =
+  | { kind: "matches-head" }
+  | { kind: "confirmed-missing" }
+  | { kind: "unexpected-head"; sha: string }
+  | { kind: "unknown"; reason: string };
 
-function githubBranchHead(repoFullName: string, branch: string): string | null {
+/**
+ * Reads the remote branch head and separates a definitive 404 from every other
+ * lookup failure: only a real 404 may stand in for "the branch is missing";
+ * auth, rate-limit, and network errors must not authorize a write.
+ */
+function remoteBranchState(repoFullName: string, branch: string, localHead: string): RemoteRefState {
   try {
     const commit = ghApiJson(`repos/${repoFullName}/commits/${encodeURIComponent(branch)}`);
-    return typeof commit.sha === "string" && commit.sha.length > 0 ? commit.sha : null;
-  } catch {
-    return null;
+    const sha = typeof commit.sha === "string" ? commit.sha : "";
+    return sha === localHead ? { kind: "matches-head" } : { kind: "unexpected-head", sha };
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error);
+    // `gh api` reports a missing ref as `HTTP 404: Not Found`; the thrown
+    // failure carries that text in its message.
+    if (/\b404\b/.test(text)) {
+      return { kind: "confirmed-missing" };
+    }
+    return { kind: "unknown", reason: text.slice(0, 300) };
   }
 }
 
@@ -222,38 +236,83 @@ function ensureOriginRemote(treeRoot: string, repoUrl: string): void {
 type GitHubCreateRecovery =
   | { kind: "converged"; htmlUrl: string }
   | { kind: "push-incomplete"; reason: string }
-  | { kind: "not-created" };
+  | { kind: "not-created"; reason: string }
+  | { kind: "unverifiable"; reason: string };
 
 /**
- * A timed-out `gh repo create --push` may have created the remote before the
- * initial push ran out of budget. Confirm the remote and its target ref, and
- * finish the push when only the ref is missing; never recreate the repository.
+ * Reconciles a timed-out create or push. A remote write is retried only when
+ * this run holds an authoritative creation success (the create command exited
+ * 0) AND the target ref is confirmed missing or already at the local HEAD. A
+ * timed-out create proves nothing about creation — a repository with the
+ * requested name may have pre-existed — so every ambiguous result is reported
+ * for the operator to verify, and nothing is written.
  */
 function recoverTimedOutGitHubCreate(args: {
   repoFullName: string;
   repoUrl: string;
   branch: string;
   treeRoot: string;
+  createSucceeded: boolean;
 }): GitHubCreateRecovery {
-  let repo: Record<string, unknown>;
-  try {
-    repo = ghApiJson(`repos/${args.repoFullName}`);
-  } catch {
-    return { kind: "not-created" };
-  }
-  const htmlUrl = typeof repo.html_url === "string" ? repo.html_url : "";
-  if (htmlUrl !== args.repoUrl) {
-    return { kind: "not-created" };
+  if (!args.createSucceeded) {
+    let repo: Record<string, unknown> | null = null;
+    let probeFailure: string | null = null;
+    try {
+      repo = ghApiJson(`repos/${args.repoFullName}`);
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      // A 404 is a definitive answer: no repository exists at this URL.
+      if (!/\b404\b/.test(text)) {
+        probeFailure = text.slice(0, 200);
+      }
+    }
+    if (probeFailure !== null) {
+      return {
+        kind: "unverifiable",
+        reason: `the repository probe failed (${probeFailure}), so whether ${args.repoUrl} exists is unknown`,
+      };
+    }
+    if (repo === null) {
+      return { kind: "not-created", reason: `no repository exists at ${args.repoUrl}` };
+    }
+    const htmlUrl = typeof repo.html_url === "string" ? repo.html_url : "";
+    if (htmlUrl !== args.repoUrl) {
+      return { kind: "not-created", reason: "the repository probe did not confirm the expected URL" };
+    }
+    return {
+      kind: "unverifiable",
+      reason: `a repository already exists at ${args.repoUrl}, but the create command timed out and this run cannot prove that it created that repository`,
+    };
   }
   let localHead: string;
   try {
     localHead = runCommand("git", ["rev-parse", "HEAD"], args.treeRoot).trim();
-  } catch {
+  } catch (error) {
+    return {
+      kind: "push-incomplete",
+      reason: `could not read the local HEAD (${(error instanceof Error ? error.message : String(error)).slice(0, 200)})`,
+    };
+  }
+  if (localHead.length === 0) {
     return { kind: "push-incomplete", reason: "could not read the local HEAD" };
   }
-  if (localHead.length > 0 && githubBranchHead(args.repoFullName, args.branch) === localHead) {
-    return { kind: "converged", htmlUrl };
+  const ref = remoteBranchState(args.repoFullName, args.branch, localHead);
+  if (ref.kind === "matches-head") {
+    return { kind: "converged", htmlUrl: args.repoUrl };
   }
+  if (ref.kind === "unexpected-head") {
+    return {
+      kind: "push-incomplete",
+      reason: `branch ${args.branch} already exists at ${ref.sha || "an unknown commit"}, which is not the local HEAD`,
+    };
+  }
+  if (ref.kind === "unknown") {
+    return {
+      kind: "unverifiable",
+      reason: `the branch lookup for ${args.branch} failed (${ref.reason}), so the remote ref state is unknown`,
+    };
+  }
+  // Authoritative creation + confirmed-missing ref: completing the push is safe.
   try {
     ensureOriginRemote(args.treeRoot, args.repoUrl);
     runForgeCommand("git", ["push", "--set-upstream", "origin", args.branch], args.treeRoot);
@@ -263,8 +322,9 @@ function recoverTimedOutGitHubCreate(args: {
       reason: (error instanceof Error ? error.message : String(error)).slice(0, 300),
     };
   }
-  return githubBranchHead(args.repoFullName, args.branch) === localHead
-    ? { kind: "converged", htmlUrl }
+  const pushed = remoteBranchState(args.repoFullName, args.branch, localHead);
+  return pushed.kind === "matches-head"
+    ? { kind: "converged", htmlUrl: args.repoUrl }
     : { kind: "push-incomplete", reason: "the pushed ref still does not match the local HEAD" };
 }
 
@@ -274,10 +334,14 @@ function githubCreateRecoveryNote(
   branch: string,
   treeRoot: string,
 ): string {
+  const resume = `git -C ${shellQuote(treeRoot)} push --set-upstream origin ${shellQuote(branch)}`;
   if (recovery.kind === "push-incomplete") {
-    return ` The remote ${repoUrl} exists but branch ${branch} is not at the local HEAD (${recovery.reason}); the scaffold in ${treeRoot} was preserved. Finish the push with \`git -C ${shellQuote(treeRoot)} push --set-upstream origin ${shellQuote(branch)}\` before binding or retrying.`;
+    return ` This run created ${repoUrl}, but branch ${branch} is not at the local HEAD (${recovery.reason}); the scaffold in ${treeRoot} was preserved. Finish the push with \`${resume}\` before binding or retrying.`;
   }
-  return ` The remote ${repoUrl} was not confirmed created; the scaffold in ${treeRoot} was preserved. A retry will refuse that non-empty directory, so remove it or pass --dir.`;
+  if (recovery.kind === "unverifiable") {
+    return ` ${recovery.reason}. The scaffold in ${treeRoot} was preserved; no recovery write was attempted. Verify on GitHub that ${repoUrl} was created by this run (owner and created_at) and that branch ${branch} is absent, then finish the push with \`${resume}\`; if the repository is not from this run, delete it or keep it and pass --dir for a new scaffold.`;
+  }
+  return ` The remote ${repoUrl} was not confirmed created (${recovery.reason}); the scaffold in ${treeRoot} was preserved. A retry will refuse that non-empty directory, so remove it or pass --dir.`;
 }
 
 function canonicalizeGithubOwnerLogin(owner: string): string {
@@ -1201,27 +1265,42 @@ async function runInitCommand(context: CommandContext): Promise<void> {
       }
     }
 
-    // Irreversible remote write: create + push in one shot. The first push gets
-    // the remote-write budget; a timeout after the create is reconciled instead
-    // of retried, because the local scaffold can no longer be recreated.
+    // Irreversible remote writes, split so recovery can distinguish an
+    // authoritative creation success from a mere push failure. Each write gets
+    // the remote-write budget; a timeout is reconciled instead of retried,
+    // because the local scaffold can no longer be recreated.
     const visibility = options.public ? "--public" : "--private";
     let htmlUrl: string;
+    let createSucceeded = false;
     try {
-      runForgeCommand(
-        "gh",
-        ["repo", "create", repoFullName, visibility, "--source", treeRoot, "--remote", "origin", "--push"],
-        treeRoot,
-      );
-
+      runForgeCommand("gh", ["repo", "create", repoFullName, visibility], treeRoot);
+      createSucceeded = true;
       const repo = ghApiJson(`repos/${repoFullName}`);
       htmlUrl = typeof repo.html_url === "string" ? repo.html_url : "";
       if (htmlUrl !== intendedRepoUrl) {
         throw new Error(`GitHub did not confirm the expected URL for ${repoFullName}.`);
       }
+      ensureOriginRemote(treeRoot, intendedRepoUrl);
+      runForgeCommand("git", ["push", "--set-upstream", "origin", treeBranch], treeRoot);
     } catch (error) {
-      const recovery = isTimedOutCommand(error)
-        ? recoverTimedOutGitHubCreate({ repoFullName, repoUrl: intendedRepoUrl, branch: treeBranch, treeRoot })
-        : null;
+      // Reconcile whenever this run holds the authoritative creation result:
+      // the push may have been interrupted (timeout) or failed outright, and
+      // the recovery below writes only when the remote ref state is proven.
+      const recovery = createSucceeded
+        ? recoverTimedOutGitHubCreate({
+            repoFullName,
+            repoUrl: intendedRepoUrl,
+            branch: treeBranch,
+            treeRoot,
+            createSucceeded,
+          })
+        : recoverTimedOutGitHubCreate({
+            repoFullName,
+            repoUrl: intendedRepoUrl,
+            branch: treeBranch,
+            treeRoot,
+            createSucceeded: false,
+          });
       if (recovery?.kind === "converged") {
         htmlUrl = recovery.htmlUrl;
       } else {
