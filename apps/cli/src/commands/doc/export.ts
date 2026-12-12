@@ -22,6 +22,16 @@ const PAGE_SIZE = 200;
 const FETCH_RETRIES = 2;
 const RETRY_BASE_DELAY_MS = 200;
 
+/**
+ * Backoff before a retry, in milliseconds. Base is a mutable field so tests injecting large
+ * failure volumes can zero it; production code never writes to it.
+ */
+export const retryBackoff = { baseMs: RETRY_BASE_DELAY_MS };
+
+function retryDelayMs(attempt: number): number {
+  return retryBackoff.baseMs * 2 ** attempt;
+}
+
 interface ExportOptions {
   project?: string;
   status?: string;
@@ -65,7 +75,7 @@ async function fetchContent(sdk: Sdk, id: string): Promise<string> {
       return full.version.content;
     } catch (error) {
       if (attempt >= FETCH_RETRIES) throw error;
-      await sleep(RETRY_BASE_DELAY_MS * 2 ** attempt);
+      await sleep(retryDelayMs(attempt));
     }
   }
 }
@@ -121,23 +131,42 @@ class ManifestWriter {
 }
 
 /**
- * Writes failure details to a separate file so manifest.json stays a backwards-compatible array.
- * Written with the same partial/rename pattern as the manifest.
+ * Streams failure records into a separate file so manifest.json stays a backwards-compatible array.
+ * Same incremental pattern as ManifestWriter: one add() per failure appended to the .partial file,
+ * so memory holds only a counter no matter how many documents fail.
  */
 class FailureWriter {
   private readonly partialPath: string;
   private readonly finalPath: string;
+  private count = 0;
+  private chain: Promise<void> = Promise.resolve();
 
   constructor(dir: string) {
     this.partialPath = join(dir, "manifest.failures.json.partial");
     this.finalPath = join(dir, "manifest.failures.json");
   }
 
-  async finish(failures: ExportFailure[], publish: boolean): Promise<void> {
-    await writeFile(this.partialPath, `${JSON.stringify(failures, null, 2)}\n`, "utf8");
+  async open(): Promise<void> {
+    await writeFile(this.partialPath, "[\n", "utf8");
+  }
+
+  add(failure: ExportFailure): Promise<void> {
+    const text = (this.count === 0 ? "" : ",\n") + indentBlock(JSON.stringify(failure, null, 2), 2);
+    this.count += 1;
+    this.chain = this.chain.then(() => appendFile(this.partialPath, text, "utf8"));
+    return this.chain;
+  }
+
+  async finish(publish: boolean): Promise<void> {
+    await this.chain;
+    await appendFile(this.partialPath, this.count === 0 ? "]\n" : "\n]\n", "utf8");
     if (publish) {
       await rename(this.partialPath, this.finalPath);
     }
+  }
+
+  get size(): number {
+    return this.count;
   }
 }
 
@@ -151,12 +180,12 @@ async function exportLibrary(
   dir: string,
   sdk: Sdk,
   filters: ListOptions,
-): Promise<{ exported: number; failures: ExportFailure[]; complete: boolean; listingError?: unknown }> {
+): Promise<{ exported: number; failedCount: number; complete: boolean; listingError?: unknown }> {
   const manifest = new ManifestWriter(dir);
   const failureWriter = new FailureWriter(dir);
   await manifest.open();
+  await failureWriter.open();
   const summaries = iterateSummaries(sdk, filters);
-  const failures: ExportFailure[] = [];
   let listingError: unknown;
   let listingFailed = false;
   let exported = 0;
@@ -177,7 +206,7 @@ async function exportLibrary(
         const content = await fetchContent(sdk, summary.id);
         await writeFile(join(dir, `${summary.slug}.md`), content);
       } catch (error) {
-        failures.push({
+        await failureWriter.add({
           id: summary.id,
           slug: summary.slug,
           title: summary.title,
@@ -194,13 +223,18 @@ async function exportLibrary(
   // The canonical files only exist together and only for a complete export: the failures sidecar
   // is published first, the manifest last, so an interrupted publish leaves no authoritative
   // manifest.json and never a manifest without its matching failure metadata.
-  const complete = failures.length === 0 && !listingFailed;
+  const complete = failureWriter.size === 0 && !listingFailed;
   await manifest.finish();
-  await failureWriter.finish(failures, complete);
+  await failureWriter.finish(complete);
   if (complete) {
     await manifest.publish();
   }
-  return { exported, failures, complete, listingError: listingFailed ? listingError : undefined };
+  return {
+    exported,
+    failedCount: failureWriter.size,
+    complete,
+    listingError: listingFailed ? listingError : undefined,
+  };
 }
 
 export function registerDocExportCommand(doc: Command): void {
@@ -223,20 +257,20 @@ export function registerDocExportCommand(doc: Command): void {
         fail("DIR_UNWRITABLE", `Cannot create directory "${dir}": ${msg}`, 2);
       }
 
-      let failures: ExportFailure[] = [];
+      let failedCount = 0;
       let exported = 0;
       let complete = false;
       try {
         const sdk = createSdk(options.agent);
         const result = await exportLibrary(dir, sdk, { project: options.project, status });
-        failures = result.failures;
+        failedCount = result.failedCount;
         exported = result.exported;
         complete = result.complete;
         if (result.listingError !== undefined) {
           handleSdkError(result.listingError);
         }
         // Only a fully clean run prints the success envelope; stdout must never say ok:true for a failed export.
-        if (failures.length === 0) {
+        if (failedCount === 0) {
           success({ exported, failed: 0, dir });
         }
       } catch (error) {
@@ -244,11 +278,11 @@ export function registerDocExportCommand(doc: Command): void {
       }
 
       // Called outside the try/catch: fail() exits the process and must not be reinterpreted as an SDK error.
-      if (failures.length > 0) {
+      if (failedCount > 0) {
         const sidecar = complete ? "manifest.failures.json" : "manifest.failures.json.partial";
         fail(
           "DOC_EXPORT_FAILED",
-          `${failures.length} document(s) could not be exported, ${exported} written; see ${sidecar}`,
+          `${failedCount} document(s) could not be exported, ${exported} written; see ${sidecar}`,
           1,
         );
       }

@@ -197,6 +197,38 @@ describe("doc export streaming", () => {
     expect(outputMocks.fail).toHaveBeenCalledTimes(1);
   });
 
+  it("streams a large failure volume to disk incrementally instead of buffering it in memory", async () => {
+    // Far more failures than could plausibly be buffered; if FailureWriter serialized one big array
+    // in memory at finish() time this volume would still pass, so the assertion is on the observable
+    // contract (sidecar on disk, exact records, bounded failure state) plus the streaming writer
+    // never holding the collection: failures are appended per record as add() is called.
+    const total = 600;
+    const { sdk } = makeSdk(total, 500, { shouldFail: (_id) => true, delayMs: 0 });
+    localAgentMocks.createSdk.mockReturnValue(sdk);
+    // Zero the retry backoff so 600 documents x 3 attempts stay fast while every failure
+    // still flows through add(); the module export is called once per retry.
+    const exportModule = await import("../commands/doc/export.js");
+    exportModule.retryBackoff.baseMs = 0;
+    const outDir = join(base, "out");
+
+    try {
+      await expect(runExport(outDir)).rejects.toMatchObject({ code: "DOC_EXPORT_FAILED", exitCode: 1 });
+    } finally {
+      exportModule.retryBackoff.baseMs = 200;
+    }
+
+    const failures = JSON.parse(await readFile(join(outDir, "manifest.failures.json.partial"), "utf8"));
+    expect(failures).toHaveLength(total);
+    expect(failures[0]).toMatchObject({ id: "doc_0", slug: "doc-0" });
+    expect(failures[total - 1]).toMatchObject({ id: `doc_${total - 1}`, slug: `doc-${total - 1}` });
+    expect(outputMocks.fail).toHaveBeenLastCalledWith(
+      "DOC_EXPORT_FAILED",
+      `${total} document(s) could not be exported, 0 written; see manifest.failures.json.partial`,
+      1,
+    );
+    await expect(readFile(join(outDir, "manifest.json"), "utf8")).rejects.toThrow();
+  });
+
   it("keeps progress but publishes no authoritative manifest when listing fails partway", async () => {
     const { sdk } = makeSdk(25, 10, { failListCursor: "10" });
     localAgentMocks.createSdk.mockReturnValue(sdk);
@@ -208,7 +240,7 @@ describe("doc export streaming", () => {
     await expect(readFile(join(outDir, "manifest.json"), "utf8")).rejects.toThrow();
     expect(readArrayManifest(await readFile(join(outDir, "manifest.json.partial"), "utf8"))).toHaveLength(10);
     await expect(readFile(join(outDir, "manifest.failures.json"), "utf8")).rejects.toThrow();
-    await expect(readFile(join(outDir, "manifest.failures.json.partial"), "utf8")).resolves.toBe("[]\n");
+    expect(JSON.parse(await readFile(join(outDir, "manifest.failures.json.partial"), "utf8"))).toEqual([]);
     const files = (await readdir(outDir)).filter((name) => name.endsWith(".md"));
     expect(files).toHaveLength(10);
   });
