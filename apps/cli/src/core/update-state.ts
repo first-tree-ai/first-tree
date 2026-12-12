@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { type UpdateAttempt, updateAttemptSchema } from "@first-tree/shared";
 import { defaultHome } from "@first-tree/shared/config";
@@ -65,15 +75,36 @@ export function readUpdateState(path: string = defaultUpdateStatePath()): Update
 }
 
 /**
- * Persist the given attempt as the most recent record. Atomic in the
- * single-writer sense — only `update-glue.createExecuteUpdate` writes to
- * this file, and a CLI process never runs two `executeUpdate` calls
- * concurrently (UpdateManager's `updateInFlight` lock guarantees it).
+ * Persist the given attempt as the most recent record.
+ *
+ * Crash-atomic: the payload is written to a sibling temporary file, fsynced,
+ * then `rename`d over the destination. A crash or power loss mid-write leaves
+ * the previous record intact instead of truncating the guard to empty/garbage
+ * — otherwise a reader would see "no state" and let the same broken update
+ * retry forever, which is the loop this file exists to stop.
+ *
+ * Single-writer in practice — only `update-glue.createExecuteUpdate` writes,
+ * and a CLI process never runs two `executeUpdate` calls concurrently
+ * (UpdateManager's `updateInFlight` lock guarantees it).
  */
 export function recordUpdateAttempt(attempt: UpdateAttempt, path: string = defaultUpdateStatePath()): void {
   mkdirSync(dirname(path), { recursive: true });
   const payload: UpdateState = { last: attempt };
-  writeFileSync(path, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    // Open + fsync the file descriptor rather than re-opening the path after
+    // writing: Windows refuses to flush a read-only handle opened that way.
+    const fd = openSync(temporary, "w", 0o600);
+    try {
+      writeFileSync(fd, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 
 /**
