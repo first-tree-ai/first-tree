@@ -326,7 +326,9 @@ async function captureAndUpload(
         const chunk = Buffer.allocUnsafe(Math.min(DOC_READ_CHUNK_BYTES, MAX_DOC_CAPTURE_BYTES + 1 - total));
         let budget = MAX_DOC_CAPTURE_BYTES + 1 - total;
         while (budget > 0) {
-          const { bytesRead } = await fh.read(chunk, 0, chunk.length, total);
+          // Clamp the requested length to the remaining budget: the last
+          // iteration must not copy bytes beyond cap+1 before the rejection.
+          const { bytesRead } = await fh.read(chunk, 0, Math.min(chunk.length, budget), total);
           if (bytesRead === 0) break;
           chunks.push(Buffer.from(chunk.subarray(0, bytesRead)));
           total += bytesRead;

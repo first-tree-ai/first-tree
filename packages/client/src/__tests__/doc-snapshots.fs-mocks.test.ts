@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MAX_ATTACHMENT_BYTES } from "@first-tree/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentUploader, BuildDocAttachmentsOptions } from "../runtime/doc-snapshots.js";
 
@@ -331,6 +332,68 @@ describe("buildMessageDocumentSnapshots — filesystem failure edges", () => {
       expect(refs[0]?.size).toBe(grownBuf.byteLength);
       expect(refs[0]?.sha256).toBe(createHash("sha256").update(grownBuf).digest("hex"));
       expect(failedMentions).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("clamps the final continuation read to the remaining budget when the file grows past the cap", async () => {
+    const root = await mkdtemp(join(tmpdir(), "doc-snap-remainder-"));
+    const target = join(root, "remainder.md");
+    // Both stat calls (resolution + capture) see 5 bytes; the handle serves a
+    // file larger than the cap. The growth pushes the read budget down to a
+    // tiny remainder: the final read must request only the remaining budget
+    // (never chunk.length), so no bytes beyond cap+1 are read or copied.
+    const smallBuf = Buffer.from("# ok\n", "utf8");
+    const grownBuf = Buffer.from(`# grown past cap\n${"p".repeat(10 * 1024 * 1024 + 100)}`, "utf8");
+    await writeFile(target, smallBuf, "utf8");
+    const targetReal = await realpath(target);
+
+    let maxRequested = 0;
+    let finalRequested = -1;
+    let bytesReadTotal = 0;
+    vi.resetModules();
+    vi.doMock("node:fs/promises", async () => {
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      let statCalls = 0;
+      return {
+        ...actual,
+        stat: (path: string) => {
+          if (path === targetReal) {
+            statCalls += 1;
+            return Promise.resolve({ size: statCalls <= 2 ? smallBuf.byteLength : 100, isFile: () => true });
+          }
+          return actual.stat(path);
+        },
+        open: (path: string, flags?: string) => {
+          if (path !== targetReal) return actual.open(path, flags);
+          return Promise.resolve({
+            async read(buffer: Buffer, offset: number, length: number, at: number) {
+              maxRequested = Math.max(maxRequested, length);
+              const bytesRead = Math.max(0, Math.min(length, grownBuf.length - at));
+              if (bytesRead > 0) grownBuf.copy(buffer, offset, at, at + bytesRead);
+              if (bytesRead > 0) bytesReadTotal += bytesRead;
+              if (bytesRead === 0 || bytesReadTotal > 10 * 1024 * 1024) finalRequested = length;
+              return { bytesRead, buffer };
+            },
+            async close() {},
+          });
+        },
+      };
+    });
+
+    try {
+      const { buildMessageDocumentSnapshots } = await import("../runtime/doc-snapshots.js");
+      const { refs, failedMentions } = await buildMessageDocumentSnapshots("see remainder.md", root, noopUploader());
+
+      // The capture is rejected, and no read ever copied bytes past cap+1.
+      expect(refs).toEqual([]);
+      expect(failedMentions).toEqual([{ raw: "remainder.md", reason: "too-large" }]);
+      expect(bytesReadTotal).toBeLessThanOrEqual(MAX_ATTACHMENT_BYTES + 1);
+      // The final iteration clamps to the small remaining budget instead of
+      // asking for the full chunk length.
+      expect(finalRequested).toBeGreaterThan(0);
+      expect(finalRequested).toBeLessThanOrEqual(maxRequested);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
