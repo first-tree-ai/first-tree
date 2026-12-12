@@ -19,12 +19,95 @@ From the repository root:
 
 ```bash
 pnpm install
-cp .env.example .env
-docker compose up -d
-DATABASE_URL=postgresql://firsttree:firsttree@localhost:5432/firsttree pnpm --filter @first-tree/server db:migrate
+cp .env.example .env   # then CHOOSE a POSTGRES_PASSWORD and put the same value in FIRST_TREE_DATABASE_URL
+docker compose up -d   # PostgreSQL binds to 127.0.0.1 on the host
+DATABASE_URL="$(grep -m1 '^FIRST_TREE_DATABASE_URL=' .env | cut -d= -f2-)" pnpm --filter @first-tree/server db:migrate
 pnpm --filter @first-tree/server dev
 pnpm --filter @first-tree/web dev --host 127.0.0.1
 ```
+
+`POSTGRES_PASSWORD` has no default: `docker compose up -d` fails until you
+replace the empty value in `.env` with a password you chose. Compose reads
+`.env` for its own interpolation only and does not export those values to
+your shell, so the migration command above takes the configured URL straight
+from `.env` instead of interpolating `$POSTGRES_PASSWORD` (a fresh shell has
+no such variable). In `.env`, write the chosen password directly into
+`FIRST_TREE_DATABASE_URL` — dotenv does not expand `${...}` references.
+
+### Exposing PostgreSQL beyond localhost (explicit opt-in)
+
+`POSTGRES_USER` and `POSTGRES_PASSWORD` are applied by the Postgres image
+**only when it initializes an empty data directory**. The named `pgdata`
+volume is reused across restarts, so changing those values and restarting
+Compose does NOT change the credentials the running database accepts — it
+can silently publish the existing database while the old role and password
+remain active. Follow the path that matches your volume state, and never
+change the bind host before you have verified the effective credentials.
+
+#### Path A: fresh pgdata volume (first initialization)
+
+Choose your own password first — generate one, put it in `.env`, and only
+then start Compose:
+
+```bash
+openssl rand -hex 16   # copy the output into both places below
+```
+
+```dotenv
+POSTGRES_HOST=0.0.0.0
+POSTGRES_USER=firsttree_remote
+# Fill this in with the value you generated above. Left empty on purpose:
+# Compose refuses to start while it is empty, so a copy-paste cannot ship a
+# shared default.
+POSTGRES_PASSWORD=
+# ...and the same password in the connection URL:
+# FIRST_TREE_DATABASE_URL=postgresql://firsttree_remote:<same-password>@localhost:5432/firsttree
+```
+
+The empty `POSTGRES_PASSWORD=` is the enforcement point: `docker compose up -d`
+fails until you replace it, so the "choose your own password" step cannot be
+skipped by copying this example. This path is only correct when the `pgdata`
+volume is new — if it already holds a database, use Path B.
+
+#### Path B: existing pgdata volume
+
+The volume already holds a database initialized with its original
+`POSTGRES_USER`/`POSTGRES_PASSWORD`. Verify those effective credentials
+BEFORE changing the bind host — if you cannot, do not expose it:
+
+```bash
+# 1. Verify the credentials the running database actually accepts
+#    (against the loopback binding that is already active):
+psql "postgresql://<user>:<password>@127.0.0.1:5432/firsttree" -c "select 1"
+# 2. Only if step 1 succeeds with a NON-DEFAULT credential, write the SAME
+#    verified values into .env — overriding POSTGRES_USER/PASSWORD here
+#    changes nothing inside the existing volume — then set
+#    POSTGRES_HOST=0.0.0.0 and restart Compose.
+```
+
+Successful authentication alone is not enough: volumes initialized with the
+previous Compose default or a documented placeholder also authenticate
+fine, and those are exactly the credentials an attacker will try first.
+Treat any of these as UNVERIFIED for the purposes of external binding — the
+user `firsttree`, and any password you did not personally generate for this
+database (including values copied from docs, examples, or a teammate's
+`.env`):
+
+- If the verified credential is a default or placeholder, **rotate it
+  first** (create/alter a dedicated role with a generated password and
+  re-verify), and keep the volume on its loopback binding until the rotation
+  is done and re-verified. Do not enable `POSTGRES_HOST=0.0.0.0` in between.
+- Only after a non-default credential authenticates in step 1 may the bind
+  host change.
+
+Any mismatch between the verified credentials and what you write into
+`FIRST_TREE_DATABASE_URL` is a mistake to fix before exposing, not after.
+Neither path touches the data in the `pgdata` volume; if you instead want
+new credentials for an existing volume, that is a migration (create roles,
+re-init into a new volume) — out of scope here.
+
+Only do this on a trusted network; the container also listens on the Compose
+network regardless of `POSTGRES_HOST`, so sibling containers are unaffected.
 
 Run the server and web commands in separate terminals. The server command
 loads the root `.env` file and enables the local dev GitHub callback stub via
@@ -49,7 +132,7 @@ curl http://127.0.0.1:8000/api/v1/health
 For basic server and web development, these values are enough:
 
 ```dotenv
-FIRST_TREE_DATABASE_URL=postgresql://firsttree:firsttree@localhost:5432/firsttree
+FIRST_TREE_DATABASE_URL=postgresql://firsttree:<your-password>@localhost:5432/firsttree
 FIRST_TREE_HOST=127.0.0.1
 FIRST_TREE_PORT=8000
 FIRST_TREE_CHANNEL=dev
@@ -108,14 +191,17 @@ pnpm build
 ### Migration Env Var Naming
 
 The running server reads `FIRST_TREE_DATABASE_URL`. Drizzle's CLI config reads
-`DATABASE_URL`, so migration commands must pass `DATABASE_URL` explicitly even
-when `.env` already contains `FIRST_TREE_DATABASE_URL`:
+`DATABASE_URL`, so migration commands must pass `DATABASE_URL` explicitly,
+reading the configured URL out of `.env`:
 
 ```bash
-DATABASE_URL=postgresql://firsttree:firsttree@localhost:5432/firsttree pnpm --filter @first-tree/server db:migrate
+DATABASE_URL="$(grep -m1 '^FIRST_TREE_DATABASE_URL=' .env | cut -d= -f2-)" pnpm --filter @first-tree/server db:migrate
 ```
 
-Use the same rule for `db:generate`, `db:migrate`, and `db:studio`.
+Use the same pattern for `db:generate`, `db:migrate`, and `db:studio`. This
+works in a fresh shell: Compose reads `.env` for its own interpolation and
+never exports it to the invoking shell, so `$POSTGRES_PASSWORD` would expand
+to an empty string there.
 
 ### Port Conflicts
 

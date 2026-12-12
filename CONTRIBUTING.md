@@ -27,6 +27,7 @@ minimal loop is:
 
 ```bash
 pnpm install
+cp .env.example .env   # then set POSTGRES_PASSWORD (any local dev value)
 docker compose up -d
 pnpm --filter @first-tree/server dev
 pnpm --filter @first-tree/web dev

@@ -28,6 +28,7 @@ GitHub App 配置链接。最小循环是：
 
 ```bash
 pnpm install
+cp .env.example .env   # 然后设置 POSTGRES_PASSWORD（任意本地开发值）
 docker compose up -d
 pnpm --filter @first-tree/server dev
 pnpm --filter @first-tree/web dev

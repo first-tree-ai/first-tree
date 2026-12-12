@@ -196,7 +196,8 @@ troubleshooting, and optional GitHub App configuration, see
 
 ```bash
 pnpm install                                # Install dependencies
-docker compose up -d                        # Dev PostgreSQL
+cp .env.example .env                        # Then set POSTGRES_PASSWORD (any local dev value)
+docker compose up -d                        # Dev PostgreSQL (binds to 127.0.0.1)
 pnpm --filter @first-tree/server dev        # Server
 pnpm --filter @first-tree/web dev           # Web workspace
 pnpm check && pnpm typecheck                # Lint + type check
