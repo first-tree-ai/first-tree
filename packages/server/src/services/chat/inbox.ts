@@ -662,7 +662,21 @@ export async function ackThroughEntryIdForBoundAgents(
         .for("update");
 
       const isResetDeliveredRow = (row: ClaimedEntry): boolean => row.status === "pending" && row.deliveredAt !== null;
-      if (prefixRows.some((row) => row.status !== "acked" && row.status !== "delivered" && !isResetDeliveredRow(row))) {
+      // Terminal rows are quarantined, not gap: the client will never see
+      // them, so they must not wedge the chat's ACK cursor. Skipping them
+      // here is what lets a chat recover after the sender marked an
+      // over-cap trigger `undeliverable`. Cursor semantics stay
+      // "everything at or behind the cursor is settled"; an undeliverable
+      // row is settled in the sense that it will never be delivered.
+      if (
+        prefixRows.some(
+          (row) =>
+            row.status !== "acked" &&
+            row.status !== "delivered" &&
+            row.status !== "undeliverable" &&
+            !isResetDeliveredRow(row),
+        )
+      ) {
         return { ok: false, reason: "prefix_gap" };
       }
 
@@ -744,6 +758,43 @@ export async function countUnackedForScope(db: Database, opts: { inboxId: string
     .from(inboxEntries)
     .where(and(...conditions));
   return rows[0]?.count ?? 0;
+}
+
+/**
+ * One more send attempt on a trigger whose serialized frame alone exceeds the
+ * frame cap. Increments `deliveryAttempts` and, once the attempt count
+ * reaches `INBOX_DELIVER_MAX_ATTEMPTS`, flips the row to the terminal
+ * `undeliverable` status.
+ *
+ * The row keeps its `delivered` status on non-terminal attempts: bind and
+ * same-socket recovery reset it back to `pending` and the next drain retries,
+ * which is the retry cycle. When terminal, the row stops being claimed (no
+ * replay loop) and ACK-through skips over it, so later entries in the chat
+ * keep acking. Returns whether the row became terminal so the caller can log
+ * the right event.
+ *
+ * One atomic UPDATE (a read-modify-write here races two concurrent recovery
+ * cycles onto the same count and lies about the terminal flip): the
+ * increment and the CASE-based terminal flip happen in a single statement,
+ * `terminal` is read back from the row's actual post-update status, and a
+ * 0-row update (row reset/acked elsewhere first) reports `terminal: false`.
+ */
+export async function recordTriggerDeliveryAttempt(
+  db: Database,
+  entryId: number,
+  maxAttempts: number,
+): Promise<{ terminal: boolean }> {
+  return withSpan("inbox.deliver.attempt", { [FIRST_TREE_ATTR.INBOX_ENTRY_ID]: String(entryId) }, async () => {
+    const [updated] = await db
+      .update(inboxEntries)
+      .set({
+        deliveryAttempts: sql`${inboxEntries.deliveryAttempts} + 1`,
+        status: sql`CASE WHEN ${inboxEntries.deliveryAttempts} + 1 >= ${maxAttempts} THEN 'undeliverable' ELSE status END`,
+      })
+      .where(and(eq(inboxEntries.id, entryId), inArray(inboxEntries.status, ["pending", "delivered"])))
+      .returning({ status: inboxEntries.status });
+    return { terminal: updated?.status === "undeliverable" };
+  });
 }
 
 /** Cap for one fence-probe request — the shared wire constant; the client chunks larger fence sets. */

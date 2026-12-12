@@ -103,7 +103,20 @@ turn consumed them. The server's ACK-through operation then drains silent rows
 in the same recipient inbox and chat up to the acknowledged delivery cursor.
 This keeps redelivery reconstructable after recovery while still preventing
 silent rows from accumulating after the corresponding notified turn is
-committed.
+committed. The serialized bundle is capped at
+`INBOX_DELIVER_FRAME_MAX_BYTES` (the same bound the client applies as its
+inbound `maxPayload`); when the trigger plus the full window would exceed it,
+the oldest preceding rows are omitted from that frame — the trigger itself is
+never trimmed — and ACK-through settles the omitted rows exactly like rows
+beyond the entry cap. A trigger whose own serialized frame exceeds the bound
+cannot be sent at all: the sender records a delivery attempt and the entry is
+retried on every recovery cycle (bind reset, same-socket recover); after
+`INBOX_DELIVER_MAX_ATTEMPTS` failed cycles the row reaches the terminal
+`undeliverable` status — it stops being claimed and ACK-through skips it, so
+the chat's cursor recovers instead of wedging on `prefix_gap`. The message
+itself remains in `messages` for history surfaces, and a raised
+`config.inbox.deliverFrameMaxBytes` turns the next retry cycle into a
+successful delivery of the already-stored trigger.
 
 ## Recovery
 

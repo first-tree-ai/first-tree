@@ -43,7 +43,9 @@ export function attachClientWsConnection(
     clearInboxAgent: (agentId) => inbox?.clearAgent(agentId),
     clearInboxState: () => inbox?.clearState(),
   });
-  inbox = createInboxDeliveryCoordinator(app, socket, context, inboxMaxInFlightPerAgent, inboxMaxInFlightPerAgentChat);
+  inbox = createInboxDeliveryCoordinator(app, socket, context, inboxMaxInFlightPerAgent, inboxMaxInFlightPerAgentChat, {
+    deliverFrameMaxBytes: app.config.inbox?.deliverFrameMaxBytes,
+  });
   const auth = createClientWsAuthGate(app, socket, jwtSecretBytes, context);
   const handleClientFrame = createClientFrameHandler(app, socket, notifier, instanceId, context, inbox);
   const handleSessionFrame = createSessionFrameHandler(app, socket, notifier, instanceId, context);

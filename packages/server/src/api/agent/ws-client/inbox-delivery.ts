@@ -1,4 +1,7 @@
 import {
+  INBOX_DELIVER_FRAME_MAX_BYTES,
+  INBOX_DELIVER_MAX_ATTEMPTS,
+  type InboxDeliverFrame,
   type InboxEntryWithMessage,
   inboxAckFrameSchema,
   inboxDeliverFrameSchema,
@@ -15,6 +18,69 @@ const INBOX_BACKLOG_BATCH_LIMIT = 50;
 const INBOX_BACKLOG_REPAIR_INTERVAL_MS = 30_000;
 const INBOX_RECOVER_NO_PROGRESS_LIMIT = 2;
 
+type InboxDeliverSerialization =
+  | { serialized: string; bytes: number; frame: InboxDeliverFrame; droppedPreceding: number }
+  | { overCapBytes: number };
+
+/**
+ * Serialize one `inbox:deliver` frame within the sender bound, trimming the
+ * OLDEST preceding-context messages when the full bundle is too big (the
+ * newest context is the most relevant). The trigger message is never
+ * trimmed: if it alone exceeds the bound, the frame is not sendable and the
+ * caller records a delivery attempt — bind/recovery retries it, and after
+ * `INBOX_DELIVER_MAX_ATTEMPTS` the entry reaches the terminal
+ * `undeliverable` status.
+ *
+ * Trimming is not message loss: preceding rows are best-effort silent context,
+ * not consumption. They stay `pending` and the ACK-through drain settles them
+ * once the trigger is acked — the same fate as rows excluded by
+ * `PRECEDING_CONTEXT_MAX_ENTRIES`. The kept suffix is deterministic, so a bind
+ * replay rebuilds the same frame.
+ */
+function serializeInboxDeliverFrame(frame: InboxDeliverFrame, maxBytes: number): InboxDeliverSerialization {
+  const full = JSON.stringify(frame);
+  const fullBytes = Buffer.byteLength(full);
+  if (fullBytes <= maxBytes) return { serialized: full, bytes: fullBytes, frame, droppedPreceding: 0 };
+
+  const preceding = frame.message.precedingMessages;
+  const emptyFrame: InboxDeliverFrame = {
+    ...frame,
+    message: { ...frame.message, precedingMessages: [] },
+  };
+  const emptyBytes = Buffer.byteLength(JSON.stringify(emptyFrame));
+  if (emptyBytes > maxBytes) return { overCapBytes: emptyBytes };
+
+  // `JSON.stringify(element)` is byte-identical to the element inside the
+  // array, so the full size is emptyBytes + sum(elements) + (kept - 1) commas.
+  const elementBytes = preceding.map((p) => Buffer.byteLength(JSON.stringify(p)));
+  let keep = 0;
+  let total = emptyBytes;
+  for (let i = preceding.length - 1; i >= 0; i -= 1) {
+    const extra = (elementBytes[i] ?? 0) + (keep > 0 ? 1 : 0);
+    if (total + extra > maxBytes) break;
+    total += extra;
+    keep += 1;
+  }
+
+  let kept = preceding.slice(preceding.length - keep);
+  let trimmedFrame: InboxDeliverFrame = {
+    ...frame,
+    message: { ...frame.message, precedingMessages: kept },
+  };
+  let serialized = JSON.stringify(trimmedFrame);
+  let bytes = Buffer.byteLength(serialized);
+  // Defensive: the arithmetic above is exact for JSON.stringify; if wire-shape
+  // drift ever breaks that assumption, fall back to dropping one at a time.
+  while (bytes > maxBytes && kept.length > 0) {
+    kept = kept.slice(1);
+    trimmedFrame = { ...frame, message: { ...frame.message, precedingMessages: kept } };
+    serialized = JSON.stringify(trimmedFrame);
+    bytes = Buffer.byteLength(serialized);
+  }
+  if (bytes > maxBytes) return { overCapBytes: bytes };
+  return { serialized, bytes, frame: trimmedFrame, droppedPreceding: preceding.length - kept.length };
+}
+
 export type InboxDeliveryCoordinator = ReturnType<typeof createInboxDeliveryCoordinator>;
 
 export function createInboxDeliveryCoordinator(
@@ -23,7 +89,12 @@ export function createInboxDeliveryCoordinator(
   context: ClientWsConnectionContext,
   inboxMaxInFlightPerAgent: number,
   inboxMaxInFlightPerAgentChat: number,
+  opts: { deliverFrameMaxBytes?: number } = {},
 ) {
+  // The sender bound is the shared protocol constant unless the operator
+  // raised it (config.inbox.deliverFrameMaxBytes) — the recovery lever for
+  // an already-stored trigger that no longer fits the default.
+  const deliverFrameMaxBytes = opts.deliverFrameMaxBytes ?? INBOX_DELIVER_FRAME_MAX_BYTES;
   type InboxInFlightChatBucket = {
     chatId: string | null;
     entryIds: Set<number>;
@@ -184,8 +255,13 @@ export function createInboxDeliveryCoordinator(
   }
 
   /**
-   * Returns `false` when the socket has already moved out of `OPEN` —
-   * the only failure mode the caller can observe synchronously.
+   * Returns `"socket_closed"` when the socket has already moved out of
+   * `OPEN` — the only failure mode the caller can observe synchronously.
+   * Returns `"trigger_over_cap"` when the trigger message alone exceeds
+   * `INBOX_DELIVER_FRAME_MAX_BYTES`; the caller must record a delivery
+   * attempt (`inboxService.recordTriggerDeliveryAttempt`), which retries
+   * via bind/recovery reset-and-redeliver and reaches the terminal
+   * `undeliverable` status after `INBOX_DELIVER_MAX_ATTEMPTS`.
    *
    * Note: `ws.send` is fire-and-forget; a buffered frame that fails
    * to actually flush (TCP slow-close, internal queue full) does NOT
@@ -196,15 +272,59 @@ export function createInboxDeliveryCoordinator(
    * flush-level confirmation, switch to the `ws.send(frame, cb)`
    * callback form (see `notifier.ts pushFrameToInbox`).
    */
-  function sendInboxDeliverFrame(entry: InboxEntryWithMessage): boolean {
-    if (socket.readyState !== socket.OPEN) return false;
-    const frame = {
+  async function sendInboxDeliverFrame(
+    entry: InboxEntryWithMessage,
+  ): Promise<"sent" | "socket_closed" | "trigger_over_cap" | "trigger_terminal"> {
+    if (socket.readyState !== socket.OPEN) return "socket_closed";
+    const baseFrame: InboxDeliverFrame = {
       type: "inbox:deliver",
       entryId: entry.id,
       inboxId: entry.inboxId,
       chatId: entry.chatId,
       message: entry.message,
     };
+    const result = serializeInboxDeliverFrame(baseFrame, deliverFrameMaxBytes);
+    if ("overCapBytes" in result) {
+      // Delivery-first compatibility (review round 3 on #2479): don't
+      // withhold silently forever. Record the attempt; the row keeps
+      // `delivered` so the next bind/recovery reset retries it. After
+      // `INBOX_DELIVER_MAX_ATTEMPTS` the row flips to the terminal
+      // `undeliverable` status: no more replay, ACK-through skips it, and
+      // the chat recovers instead of wedging on `prefix_gap`. A raised
+      // `config.inbox.deliverFrameMaxBytes` turns any later cycle into a
+      // successful delivery of the already-stored trigger.
+      const attempt = await inboxService.recordTriggerDeliveryAttempt(app.db, entry.id, INBOX_DELIVER_MAX_ATTEMPTS);
+      app.log.error(
+        {
+          entryId: entry.id,
+          inboxId: entry.inboxId,
+          chatId: entry.chatId,
+          messageId: entry.message.id,
+          frameBytes: result.overCapBytes,
+          maxBytes: deliverFrameMaxBytes,
+          inboxEvent: attempt.terminal ? "inbox_deliver_trigger_terminal" : "inbox_deliver_trigger_over_cap",
+        },
+        attempt.terminal
+          ? "inbox:deliver trigger still over the frame cap after the final retry; entry marked undeliverable"
+          : "inbox:deliver trigger message alone exceeds the frame cap; frame withheld, retry scheduled via recovery",
+      );
+      return attempt.terminal ? "trigger_terminal" : "trigger_over_cap";
+    }
+    if (result.droppedPreceding > 0) {
+      app.log.warn(
+        {
+          entryId: entry.id,
+          inboxId: entry.inboxId,
+          chatId: entry.chatId,
+          droppedPreceding: result.droppedPreceding,
+          remainingPreceding: result.frame.message.precedingMessages.length,
+          finalBytes: result.bytes,
+          maxBytes: deliverFrameMaxBytes,
+          inboxEvent: "inbox_deliver_frame_trimmed",
+        },
+        "inbox:deliver bundle exceeded the frame cap; trimmed oldest preceding context",
+      );
+    }
     // Self-validate the wire shape against the same schema the client
     // applies. A failure here means the server has serialised something
     // the client will reject — log loudly so a schema-drift bug surfaces
@@ -212,7 +332,7 @@ export function createInboxDeliveryCoordinator(
     // drop. We still send the frame: client also logs the issue, and
     // dropping here unilaterally would leave the entry as `delivered`
     // forever (unable to ack on a frame the client never saw).
-    const validated = inboxDeliverFrameSchema.safeParse(frame);
+    const validated = inboxDeliverFrameSchema.safeParse(result.frame);
     if (!validated.success) {
       app.log.error(
         {
@@ -227,8 +347,8 @@ export function createInboxDeliveryCoordinator(
         "inbox:deliver frame failed self-validation — wire shape drift",
       );
     }
-    socket.send(JSON.stringify(frame));
-    return true;
+    socket.send(result.serialized);
+    return "sent";
   }
 
   /**
@@ -366,12 +486,29 @@ export function createInboxDeliveryCoordinator(
 
     for (const entry of entries) {
       addInboxInFlight(agentId, entry.chatId, entry.id);
-      if (!sendInboxDeliverFrame(entry)) {
+      const outcome = await sendInboxDeliverFrame(entry);
+      if (outcome === "socket_closed") {
         removeInboxInFlight([entry.id]);
         // Socket gone mid-drain — stop pushing. Remaining entries stay
         // 'delivered'; the next bind from this client resets them and
         // re-drains.
         return;
+      }
+      if (outcome === "trigger_over_cap") {
+        // Withheld this cycle, not sent. Keep draining other chats; the row
+        // stays 'delivered' and must leave the in-flight snapshot —
+        // otherwise a later ACK in this chat would silently mark it 'acked'
+        // without the client ever seeing it. The attempt was recorded, so
+        // bind/recovery reset-and-redeliver retries it; after
+        // `INBOX_DELIVER_MAX_ATTEMPTS` the row becomes terminal and
+        // ACK-through skips it.
+        removeInboxInFlight([entry.id]);
+      }
+      if (outcome === "trigger_terminal") {
+        // Terminal quarantine: the row is no longer 'delivered', so it is
+        // not in-flight debt either. ACK-through skips it by status, so the
+        // chat's cursor can advance past it.
+        removeInboxInFlight([entry.id]);
       }
     }
   }

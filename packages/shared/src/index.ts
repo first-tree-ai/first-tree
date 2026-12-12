@@ -937,6 +937,8 @@ export type {
 } from "./schemas/inbox-frames.js";
 // -- WebSocket inbox data-plane frames --
 export {
+  INBOX_DELIVER_FRAME_MAX_BYTES,
+  INBOX_DELIVER_MAX_ATTEMPTS,
   INBOX_FENCE_PROBE_MAX_IDS,
   inboxAckAcceptedDispositionSchema,
   inboxAckAcceptedFrameSchema,
@@ -1724,6 +1726,7 @@ export {
   serverCapabilitiesSchema,
   serverWelcomeFrameSchema,
   WS_AUTH_FRAME_TIMEOUT_MS,
+  WS_CLIENT_MAX_PAYLOAD_BYTES,
   wsAuthFrameSchema,
 } from "./schemas/ws-auth.js";
 export {

@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { logFormatSchema, logLevelSchema } from "../observability/logger-core.js";
 import { CRON_POLLING_INTERVAL_MAX_SECONDS, CRON_POLLING_INTERVAL_MIN_SECONDS } from "../schemas/cron-job.js";
+import { INBOX_DELIVER_FRAME_MAX_BYTES } from "../schemas/inbox-frames.js";
 import { runtimeProviderSchema } from "../schemas/runtime-provider.js";
 import { trustedInstallerUrlSchema } from "../url-policy.js";
 import { defaultDataDir } from "./resolver.js";
@@ -505,6 +506,20 @@ export const serverConfigSchema = defineConfig({
      */
     maxInFlightPerAgentChat: field(z.number().int().min(1).max(1024).default(8), {
       env: "FIRST_TREE_INBOX_MAX_IN_FLIGHT_PER_AGENT_CHAT",
+    }),
+    /**
+     * Operational override for the serialized `inbox:deliver` frame bound the
+     * sender enforces (`INBOX_DELIVER_FRAME_MAX_BYTES` when unset). Raising it
+     * is the recovery lever for an already-stored trigger that no longer fits
+     * the default: the sender retries over-cap triggers on every recovery
+     * cycle, so a higher bound turns the next cycle into a successful
+     * delivery instead of the terminal `undeliverable` quarantine. The client
+     * receiver cap is a separate value — raising only this one requires the
+     * receiving client to accept the larger frames (its own `maxPayload`
+     * override).
+     */
+    deliverFrameMaxBytes: field(z.number().int().min(1024).default(INBOX_DELIVER_FRAME_MAX_BYTES), {
+      env: "FIRST_TREE_INBOX_DELIVER_FRAME_MAX_BYTES",
     }),
   }),
   observability: {

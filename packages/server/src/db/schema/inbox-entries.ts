@@ -14,7 +14,14 @@ export const inboxEntries = pgTable(
       .references(() => messages.id),
     /** Routing tag. May differ from message.chat_id in replyTo scenarios; used by Client to route to the correct Session */
     chatId: text("chat_id"),
-    /** "pending" -> "delivered" -> "acked" */
+    /**
+     * "pending" -> "delivered" -> "acked", plus the terminal "undeliverable":
+     * a trigger whose serialized frame alone exceeds `INBOX_DELIVER_FRAME_MAX_BYTES`
+     * after `INBOX_DELIVER_MAX_ATTEMPTS` send attempts. The row stops being
+     * claimed (no replay loop) and ACK-through skips over it, so later entries
+     * in the chat keep acking. It is data quarantine, not consumption — the
+     * message remains in `messages` for history/poll surfaces.
+     */
     status: text("status").notNull().default("pending"),
     /**
      * When `false`, the entry is a "silent context" row: written so future
@@ -27,6 +34,13 @@ export const inboxEntries = pgTable(
     notify: boolean("notify").notNull().default(true),
     /** Reserved legacy counter; delivery recovery does not dead-letter rows. */
     retryCount: integer("retry_count").notNull().default(0),
+    /**
+     * Delivery attempts for this entry. Unlike the reserved `retryCount`,
+     * this counts actual WS send attempts of the trigger frame; the sender
+     * marks the row `undeliverable` once it reaches
+     * `INBOX_DELIVER_MAX_ATTEMPTS` without a sendable frame.
+     */
+    deliveryAttempts: integer("delivery_attempts").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     ackedAt: timestamp("acked_at", { withTimezone: true }),
@@ -55,6 +69,6 @@ export const inboxEntries = pgTable(
      * pending; keeping message_id first bounds that lookup by page size.
      */
     index("idx_inbox_entries_message_status").on(table.messageId, table.status),
-    check("ck_inbox_entries_status", sql`${table.status} IN ('pending', 'delivered', 'acked')`),
+    check("ck_inbox_entries_status", sql`${table.status} IN ('pending', 'delivered', 'acked', 'undeliverable')`),
   ],
 );

@@ -39,6 +39,7 @@ import {
   sessionEventAcceptedFrameSchema,
   sessionEventRejectedFrameSchema,
   type UpdateAttempt,
+  WS_CLIENT_MAX_PAYLOAD_BYTES,
 } from "@first-tree/shared";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import WebSocket from "ws";
@@ -299,6 +300,15 @@ export type ClientConnectionConfig = {
    * production default already handles real-world drops fine.
    */
   heartbeatTimeoutMs?: number;
+  /**
+   * Cap on a single inbound frame (bytes). Defaults to
+   * {@link WS_CLIENT_MAX_PAYLOAD_BYTES}. An oversized frame is rejected by
+   * `ws` on the frame header — before it is buffered or converted to a
+   * string — and surfaces as an `error` with code
+   * `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH` followed by a close (observed as
+   * 1006 on the local side, since the error is raised by our own receiver).
+   */
+  maxPayload?: number;
 };
 
 export type BoundAgent = {
@@ -644,6 +654,7 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
   private readonly getLastUpdateAttempt: (() => UpdateAttempt | null) | undefined;
   private readonly heartbeatIntervalMs: number;
   private readonly heartbeatTimeoutMs: number;
+  private readonly maxPayload: number;
 
   private ws: WebSocket | null = null;
   private wsConnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -785,6 +796,7 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
     this.getLastUpdateAttempt = config.getLastUpdateAttempt;
     this.heartbeatIntervalMs = config.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
     this.heartbeatTimeoutMs = config.heartbeatTimeoutMs ?? HEARTBEAT_TIMEOUT_MS;
+    this.maxPayload = config.maxPayload ?? WS_CLIENT_MAX_PAYLOAD_BYTES;
     this.wsLogger = createLogger("ws").child({ clientId: this.clientId });
     this.authLogger = createLogger("auth").child({ clientId: this.clientId });
 
@@ -1831,11 +1843,15 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
       // before `client:register` lands, so without UA the trace has no install
       // identifier at all. Issue #246.
       const agent = resolveWebSocketProxyAgent(wsUrl);
+      // PERF-062: without maxPayload, `ws` buffers up to its 100 MiB default
+      // and the frame is then stringified and JSON.parse'd. The cap rejects on
+      // the frame header instead, before any payload allocation.
       const wsOptions = {
+        maxPayload: this.maxPayload,
         ...(this.userAgent ? { headers: { "User-Agent": this.userAgent } } : {}),
         ...(agent ? { agent } : {}),
       };
-      const ws = new WebSocket(wsUrl, Object.keys(wsOptions).length > 0 ? wsOptions : undefined);
+      const ws = new WebSocket(wsUrl, wsOptions);
       let settled = false;
       let connectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1979,6 +1995,12 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
         // Superseded or cancelled attempts cannot emit into a successor;
         // errors on the current registered socket still surface normally.
         if (this.handshakeAttempt !== attempt || attempt.signal.aborted || (settled && this.ws !== ws)) return;
+        // An oversized frame is rejected by the receiver before `message`
+        // fires, so this error is the only diagnosable trace of it. Name the
+        // configured bound here; the close that follows may only report 1006.
+        if ((err as NodeJS.ErrnoException).code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") {
+          this.wsLogger.warn({ maxPayload: this.maxPayload }, "inbound frame exceeded maxPayload; closing socket");
+        }
         this.emit("error", err);
       });
 
