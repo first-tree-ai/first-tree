@@ -1,5 +1,6 @@
 import {
   INBOX_DELIVER_FRAME_MAX_BYTES,
+  INBOX_DELIVER_MAX_ATTEMPTS,
   type InboxDeliverFrame,
   type InboxEntryWithMessage,
   inboxAckFrameSchema,
@@ -22,11 +23,13 @@ type InboxDeliverSerialization =
   | { overCapBytes: number };
 
 /**
- * Serialize one `inbox:deliver` frame within `INBOX_DELIVER_FRAME_MAX_BYTES`,
- * trimming the OLDEST preceding-context messages when the full bundle is too
- * big (the newest context is the most relevant). The trigger message is never
- * trimmed: if it alone exceeds the bound, the frame is not sendable on this
- * protocol and the entry is withheld.
+ * Serialize one `inbox:deliver` frame within the sender bound, trimming the
+ * OLDEST preceding-context messages when the full bundle is too big (the
+ * newest context is the most relevant). The trigger message is never
+ * trimmed: if it alone exceeds the bound, the frame is not sendable and the
+ * caller records a delivery attempt — bind/recovery retries it, and after
+ * `INBOX_DELIVER_MAX_ATTEMPTS` the entry reaches the terminal
+ * `undeliverable` status.
  *
  * Trimming is not message loss: preceding rows are best-effort silent context,
  * not consumption. They stay `pending` and the ACK-through drain settles them
@@ -34,8 +37,7 @@ type InboxDeliverSerialization =
  * `PRECEDING_CONTEXT_MAX_ENTRIES`. The kept suffix is deterministic, so a bind
  * replay rebuilds the same frame.
  */
-function serializeInboxDeliverFrame(frame: InboxDeliverFrame): InboxDeliverSerialization {
-  const maxBytes = INBOX_DELIVER_FRAME_MAX_BYTES;
+function serializeInboxDeliverFrame(frame: InboxDeliverFrame, maxBytes: number): InboxDeliverSerialization {
   const full = JSON.stringify(frame);
   const fullBytes = Buffer.byteLength(full);
   if (fullBytes <= maxBytes) return { serialized: full, bytes: fullBytes, frame, droppedPreceding: 0 };
@@ -87,7 +89,12 @@ export function createInboxDeliveryCoordinator(
   context: ClientWsConnectionContext,
   inboxMaxInFlightPerAgent: number,
   inboxMaxInFlightPerAgentChat: number,
+  opts: { deliverFrameMaxBytes?: number } = {},
 ) {
+  // The sender bound is the shared protocol constant unless the operator
+  // raised it (config.inbox.deliverFrameMaxBytes) — the recovery lever for
+  // an already-stored trigger that no longer fits the default.
+  const deliverFrameMaxBytes = opts.deliverFrameMaxBytes ?? INBOX_DELIVER_FRAME_MAX_BYTES;
   type InboxInFlightChatBucket = {
     chatId: string | null;
     entryIds: Set<number>;
@@ -251,8 +258,10 @@ export function createInboxDeliveryCoordinator(
    * Returns `"socket_closed"` when the socket has already moved out of
    * `OPEN` — the only failure mode the caller can observe synchronously.
    * Returns `"trigger_over_cap"` when the trigger message alone exceeds
-   * `INBOX_DELIVER_FRAME_MAX_BYTES`; nothing is sent and the entry stays
-   * `delivered`.
+   * `INBOX_DELIVER_FRAME_MAX_BYTES`; the caller must record a delivery
+   * attempt (`inboxService.recordTriggerDeliveryAttempt`), which retries
+   * via bind/recovery reset-and-redeliver and reaches the terminal
+   * `undeliverable` status after `INBOX_DELIVER_MAX_ATTEMPTS`.
    *
    * Note: `ws.send` is fire-and-forget; a buffered frame that fails
    * to actually flush (TCP slow-close, internal queue full) does NOT
@@ -263,7 +272,9 @@ export function createInboxDeliveryCoordinator(
    * flush-level confirmation, switch to the `ws.send(frame, cb)`
    * callback form (see `notifier.ts pushFrameToInbox`).
    */
-  function sendInboxDeliverFrame(entry: InboxEntryWithMessage): "sent" | "socket_closed" | "trigger_over_cap" {
+  async function sendInboxDeliverFrame(
+    entry: InboxEntryWithMessage,
+  ): Promise<"sent" | "socket_closed" | "trigger_over_cap" | "trigger_terminal"> {
     if (socket.readyState !== socket.OPEN) return "socket_closed";
     const baseFrame: InboxDeliverFrame = {
       type: "inbox:deliver",
@@ -272,8 +283,17 @@ export function createInboxDeliveryCoordinator(
       chatId: entry.chatId,
       message: entry.message,
     };
-    const result = serializeInboxDeliverFrame(baseFrame);
+    const result = serializeInboxDeliverFrame(baseFrame, deliverFrameMaxBytes);
     if ("overCapBytes" in result) {
+      // Delivery-first compatibility (review round 3 on #2479): don't
+      // withhold silently forever. Record the attempt; the row keeps
+      // `delivered` so the next bind/recovery reset retries it. After
+      // `INBOX_DELIVER_MAX_ATTEMPTS` the row flips to the terminal
+      // `undeliverable` status: no more replay, ACK-through skips it, and
+      // the chat recovers instead of wedging on `prefix_gap`. A raised
+      // `config.inbox.deliverFrameMaxBytes` turns any later cycle into a
+      // successful delivery of the already-stored trigger.
+      const attempt = await inboxService.recordTriggerDeliveryAttempt(app.db, entry.id, INBOX_DELIVER_MAX_ATTEMPTS);
       app.log.error(
         {
           entryId: entry.id,
@@ -281,12 +301,14 @@ export function createInboxDeliveryCoordinator(
           chatId: entry.chatId,
           messageId: entry.message.id,
           frameBytes: result.overCapBytes,
-          maxBytes: INBOX_DELIVER_FRAME_MAX_BYTES,
-          inboxEvent: "inbox_deliver_trigger_over_cap",
+          maxBytes: deliverFrameMaxBytes,
+          inboxEvent: attempt.terminal ? "inbox_deliver_trigger_terminal" : "inbox_deliver_trigger_over_cap",
         },
-        "inbox:deliver trigger message alone exceeds the frame cap; frame withheld and entry left delivered",
+        attempt.terminal
+          ? "inbox:deliver trigger still over the frame cap after the final retry; entry marked undeliverable"
+          : "inbox:deliver trigger message alone exceeds the frame cap; frame withheld, retry scheduled via recovery",
       );
-      return "trigger_over_cap";
+      return attempt.terminal ? "trigger_terminal" : "trigger_over_cap";
     }
     if (result.droppedPreceding > 0) {
       app.log.warn(
@@ -297,7 +319,7 @@ export function createInboxDeliveryCoordinator(
           droppedPreceding: result.droppedPreceding,
           remainingPreceding: result.frame.message.precedingMessages.length,
           finalBytes: result.bytes,
-          maxBytes: INBOX_DELIVER_FRAME_MAX_BYTES,
+          maxBytes: deliverFrameMaxBytes,
           inboxEvent: "inbox_deliver_frame_trimmed",
         },
         "inbox:deliver bundle exceeded the frame cap; trimmed oldest preceding context",
@@ -464,7 +486,7 @@ export function createInboxDeliveryCoordinator(
 
     for (const entry of entries) {
       addInboxInFlight(agentId, entry.chatId, entry.id);
-      const outcome = sendInboxDeliverFrame(entry);
+      const outcome = await sendInboxDeliverFrame(entry);
       if (outcome === "socket_closed") {
         removeInboxInFlight([entry.id]);
         // Socket gone mid-drain — stop pushing. Remaining entries stay
@@ -473,13 +495,19 @@ export function createInboxDeliveryCoordinator(
         return;
       }
       if (outcome === "trigger_over_cap") {
-        // Withheld, not sent. Keep draining other chats; the row stays
-        // 'delivered' but must leave the in-flight snapshot — otherwise a
-        // later ACK in this chat would silently mark it 'acked' without the
-        // client ever seeing it. As a result, ACK-through for this chat
-        // returns `prefix_gap` until the row becomes deliverable (a raised
-        // cap or a write-side message-size cap); the rest of the socket
-        // keeps working.
+        // Withheld this cycle, not sent. Keep draining other chats; the row
+        // stays 'delivered' and must leave the in-flight snapshot —
+        // otherwise a later ACK in this chat would silently mark it 'acked'
+        // without the client ever seeing it. The attempt was recorded, so
+        // bind/recovery reset-and-redeliver retries it; after
+        // `INBOX_DELIVER_MAX_ATTEMPTS` the row becomes terminal and
+        // ACK-through skips it.
+        removeInboxInFlight([entry.id]);
+      }
+      if (outcome === "trigger_terminal") {
+        // Terminal quarantine: the row is no longer 'delivered', so it is
+        // not in-flight debt either. ACK-through skips it by status, so the
+        // chat's cursor can advance past it.
         removeInboxInFlight([entry.id]);
       }
     }

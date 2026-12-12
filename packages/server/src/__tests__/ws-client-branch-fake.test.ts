@@ -178,6 +178,7 @@ function inboxDbRow(overrides: Partial<typeof inboxEntries.$inferSelect> = {}): 
     createdAt: new Date("2026-01-01T00:00:00.000Z"),
     deliveredAt: null,
     ackedAt: new Date("2026-01-01T00:00:01.000Z"),
+    deliveryAttempts: 0,
     ...overrides,
   };
 }

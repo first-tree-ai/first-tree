@@ -429,7 +429,22 @@ describe("server config", () => {
     expect(config.inbox).toEqual({
       maxInFlightPerAgent: 4096,
       maxInFlightPerAgentChat: 12,
+      deliverFrameMaxBytes: 8 * 1_048_576,
     });
+  });
+
+  it("resolves the inbox deliver frame bound env override", async () => {
+    const configDir = makeTempConfigDir();
+    stubRequiredProductionConfig();
+    vi.stubEnv("FIRST_TREE_INBOX_DELIVER_FRAME_MAX_BYTES", String(16 * 1_048_576));
+
+    const config = await initConfig({
+      schema: createServerConfigSchema({ autoGenerateSecrets: false }),
+      role: "server",
+      configDir,
+    });
+
+    expect(config.inbox?.deliverFrameMaxBytes).toBe(16 * 1_048_576);
   });
 
   it("ignores removed per-route rate-limit env vars", async () => {

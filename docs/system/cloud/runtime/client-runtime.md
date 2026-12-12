@@ -872,12 +872,14 @@ metadata, and a single heartbeat covers the multiplexed connection.
   `ClientConnectionConfig.maxPayload`) — the same constant the server enforces
   when serializing an `inbox:deliver` bundle. When a bundle would exceed it,
   the server trims the oldest bundled preceding context; the trigger message
-  is never trimmed (an over-bound trigger is logged and withheld, leaving the
-  entry `delivered` for replay). Without the cap, `ws` accepts frames up to
-  its 100 MiB default and buffers the whole payload before it is stringified
-  and parsed. An oversized frame is rejected on the frame header and surfaces
-  as an `error` with code `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`; the socket then
-  closes and the normal reconnect path takes over.
+  is never trimmed. An over-bound trigger is logged and withheld, retried on
+  every recovery cycle, and reaches the terminal `undeliverable` inbox status
+  after `INBOX_DELIVER_MAX_ATTEMPTS` cycles (the row stops replaying and
+  ACK-through skips it, so the chat recovers). Without the cap, `ws` accepts
+  frames up to its 100 MiB default and buffers the whole payload before it is
+  stringified and parsed. An oversized frame is rejected on the frame header
+  and surfaces as an `error` with code `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`;
+  the socket then closes and the normal reconnect path takes over.
 
 ### Activity Reporting
 

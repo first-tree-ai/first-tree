@@ -245,7 +245,14 @@ export async function createTestApp(opts: CreateTestAppOptions = {}): Promise<Fa
     },
     rateLimit: { ...baseRateLimit, ...opts.rateLimit },
     ...(opts.inbox !== undefined
-      ? { inbox: { maxInFlightPerAgent: 8192, maxInFlightPerAgentChat: 8, ...opts.inbox } }
+      ? {
+          inbox: {
+            maxInFlightPerAgent: 8192,
+            maxInFlightPerAgentChat: 8,
+            deliverFrameMaxBytes: 8 * 1_048_576,
+            ...opts.inbox,
+          },
+        }
       : {}),
     observability: {
       logging: { level: "error", format: "json", bridgeToSpanLevel: "off" },
