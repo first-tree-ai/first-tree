@@ -1884,6 +1884,94 @@ describe("tree init command action", () => {
     });
   });
 
+  it("installs the SSH remote from the gh git_protocol setting for the initial push", async () => {
+    const { initCommand } = await import("../commands/tree/init.js");
+    const base = makeTempDir();
+    process.chdir(base);
+    const repoFullName = "octocat/ssh-push-context-tree";
+    // Injected fake: the user's gh CLI is configured for SSH, so the remote
+    // must use the SSH form; nothing reaches GitHub.
+    let remoteUrl: string | null = null;
+    treeSharedMocks.runCommand.mockImplementation((tool: string, args: string[]) => {
+      if (args[0] === "--version" || (tool === "gh" && args[0] === "auth" && args[1] === "status")) return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === "user") return "octocat";
+      if (tool === "gh" && args[0] === "config" && args[1] === "get" && args[2] === "git_protocol") return "ssh";
+      if (tool === "gh" && args[0] === "repo" && args[1] === "create") return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
+        return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
+      }
+      if (tool === "git" && args[0] === "remote" && args[1] === "add" && args[2] === "origin") {
+        remoteUrl = String(args[3]);
+        return "";
+      }
+      if (tool === "git" && args[0] === "push") return "";
+      return "";
+    });
+
+    await initCommand.action(context(commandWithOptions({ bind: false, title: "SSH Push" }), true));
+
+    expect(process.exitCode).toBeUndefined();
+    expect(remoteUrl).toBe(`git@github.com:${repoFullName}.git`);
+    const summary = JSON.parse(String(vi.mocked(console.log).mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+    expect(summary).toMatchObject({ htmlUrl: `https://github.com/${repoFullName}`, bound: false });
+  });
+
+  it("recovery keeps the SSH transport when completing an interrupted push", async () => {
+    const { initCommand } = await import("../commands/tree/init.js");
+    const base = makeTempDir();
+    process.chdir(base);
+    const repoFullName = "octocat/ssh-recovery-context-tree";
+    const localHead = "abc123def456";
+    let pushAttempts = 0;
+    let pushed = false;
+    // Injected fake: gh is configured for SSH; the initial push times out and
+    // the recovery push completes it over the same SSH remote.
+    const remoteUrls: string[] = [];
+    treeSharedMocks.runCommand.mockImplementation((tool: string, args: string[]) => {
+      if (args[0] === "--version" || (tool === "gh" && args[0] === "auth" && args[1] === "status")) return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === "user") return "octocat";
+      if (tool === "gh" && args[0] === "config" && args[1] === "get" && args[2] === "git_protocol") return "ssh";
+      if (tool === "gh" && args[0] === "repo" && args[1] === "create") return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
+        return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
+      }
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
+        if (!pushed) throw new Error("HTTP 404: Not Found");
+        return JSON.stringify({ sha: localHead });
+      }
+      if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return localHead;
+      if (tool === "git" && args[0] === "remote" && args[1] === "get-url") {
+        // Real git answers once the remote exists, so recovery reuses it.
+        return remoteUrls.length > 0
+          ? remoteUrls[0]
+          : (() => {
+              throw new Error("No such remote: origin");
+            })();
+      }
+      if (tool === "git" && args[0] === "remote" && args[1] === "add" && args[2] === "origin") {
+        remoteUrls.push(String(args[3]));
+        return "";
+      }
+      if (tool === "git" && args[0] === "push") {
+        pushAttempts += 1;
+        if (pushAttempts === 1) {
+          throw Object.assign(new Error("Command timed out after 600000ms: git push"), { code: "ETIMEDOUT" });
+        }
+        pushed = true;
+        return "";
+      }
+      return "";
+    });
+
+    await initCommand.action(context(commandWithOptions({ bind: false, title: "SSH Recovery" }), true));
+
+    expect(process.exitCode).toBeUndefined();
+    expect(pushed).toBe(true);
+    expect(remoteUrls).toEqual([`git@github.com:${repoFullName}.git`]);
+    const summary = JSON.parse(String(vi.mocked(console.log).mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+    expect(summary).toMatchObject({ htmlUrl: `https://github.com/${repoFullName}`, bound: false });
+  });
+
   it("gives a resume command when this run created the remote but the push cannot be completed", async () => {
     const { initCommand } = await import("../commands/tree/init.js");
     const base = makeTempDir();

@@ -217,6 +217,22 @@ function remoteBranchState(repoFullName: string, branch: string, localHead: stri
   }
 }
 
+/**
+ * The remote URL to push through, matching what `gh repo create --source`
+ * used to install: the user's `git_protocol` config decides between SSH and
+ * HTTPS, so credentials that only work over SSH still reach their forge.
+ */
+function githubPushRemoteUrl(repoFullName: string): string {
+  try {
+    if (runCommand("gh", ["config", "get", "git_protocol"], process.cwd()).trim().toLowerCase() === "ssh") {
+      return `git@github.com:${repoFullName}.git`;
+    }
+  } catch {
+    // Fall back to HTTPS when the config cannot be read.
+  }
+  return `https://github.com/${repoFullName}`;
+}
+
 function ensureOriginRemote(treeRoot: string, repoUrl: string): void {
   let current: string | null = null;
   try {
@@ -225,7 +241,12 @@ function ensureOriginRemote(treeRoot: string, repoUrl: string): void {
     current = null;
   }
   if (current === null || current.length === 0) {
-    runCommand("git", ["remote", "add", "origin", repoUrl], treeRoot);
+    try {
+      runCommand("git", ["remote", "add", "origin", repoUrl], treeRoot);
+    } catch {
+      // The remote appeared between the read and the add; point it at the URL.
+      runCommand("git", ["remote", "set-url", "origin", repoUrl], treeRoot);
+    }
     return;
   }
   if (canonicalGitRepoUrl(current) !== canonicalGitRepoUrl(repoUrl)) {
@@ -253,6 +274,7 @@ function recoverTimedOutGitHubCreate(args: {
   branch: string;
   treeRoot: string;
   createSucceeded: boolean;
+  pushRemoteUrl: string;
 }): GitHubCreateRecovery {
   if (!args.createSucceeded) {
     let repo: Record<string, unknown> | null = null;
@@ -314,7 +336,7 @@ function recoverTimedOutGitHubCreate(args: {
   }
   // Authoritative creation + confirmed-missing ref: completing the push is safe.
   try {
-    ensureOriginRemote(args.treeRoot, args.repoUrl);
+    ensureOriginRemote(args.treeRoot, args.pushRemoteUrl);
     runForgeCommand("git", ["push", "--set-upstream", "origin", args.branch], args.treeRoot);
   } catch (error) {
     return {
@@ -339,7 +361,7 @@ function githubCreateRecoveryNote(
     return ` This run created ${repoUrl}, but branch ${branch} is not at the local HEAD (${recovery.reason}); the scaffold in ${treeRoot} was preserved. Finish the push with \`${resume}\` before binding or retrying.`;
   }
   if (recovery.kind === "unverifiable") {
-    return ` ${recovery.reason}. The scaffold in ${treeRoot} was preserved; no recovery write was attempted. Verify on GitHub that ${repoUrl} was created by this run (owner and created_at) and that branch ${branch} is absent, then finish the push with \`${resume}\`; if the repository is not from this run, delete it or keep it and pass --dir for a new scaffold.`;
+    return ` ${recovery.reason}. The scaffold in ${treeRoot} was preserved; no recovery write was attempted. Verify on GitHub that ${repoUrl} was created by this run (owner and created_at) and that branch ${branch} is absent, then finish the push with \`${resume}\`; if the repository is not from this run, keep it and pass --dir for a new scaffold.`;
   }
   return ` The remote ${repoUrl} was not confirmed created (${recovery.reason}); the scaffold in ${treeRoot} was preserved. A retry will refuse that non-empty directory, so remove it or pass --dir.`;
 }
@@ -1280,7 +1302,7 @@ async function runInitCommand(context: CommandContext): Promise<void> {
       if (htmlUrl !== intendedRepoUrl) {
         throw new Error(`GitHub did not confirm the expected URL for ${repoFullName}.`);
       }
-      ensureOriginRemote(treeRoot, intendedRepoUrl);
+      ensureOriginRemote(treeRoot, githubPushRemoteUrl(repoFullName));
       runForgeCommand("git", ["push", "--set-upstream", "origin", treeBranch], treeRoot);
     } catch (error) {
       // Reconcile whenever this run holds the authoritative creation result:
@@ -1293,6 +1315,7 @@ async function runInitCommand(context: CommandContext): Promise<void> {
             branch: treeBranch,
             treeRoot,
             createSucceeded,
+            pushRemoteUrl: githubPushRemoteUrl(repoFullName),
           })
         : recoverTimedOutGitHubCreate({
             repoFullName,
@@ -1300,6 +1323,7 @@ async function runInitCommand(context: CommandContext): Promise<void> {
             branch: treeBranch,
             treeRoot,
             createSucceeded: false,
+            pushRemoteUrl: githubPushRemoteUrl(repoFullName),
           });
       if (recovery?.kind === "converged") {
         htmlUrl = recovery.htmlUrl;
