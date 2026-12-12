@@ -36,8 +36,18 @@ no such variable). In `.env`, write the chosen password directly into
 
 ### Exposing PostgreSQL beyond localhost (explicit opt-in)
 
-To let another machine connect, choose your own password first — generate
-one, put it in `.env`, and only then start Compose:
+`POSTGRES_USER` and `POSTGRES_PASSWORD` are applied by the Postgres image
+**only when it initializes an empty data directory**. The named `pgdata`
+volume is reused across restarts, so changing those values and restarting
+Compose does NOT change the credentials the running database accepts — it
+can silently publish the existing database while the old role and password
+remain active. Follow the path that matches your volume state, and never
+change the bind host before you have verified the effective credentials.
+
+#### Path A: fresh pgdata volume (first initialization)
+
+Choose your own password first — generate one, put it in `.env`, and only
+then start Compose:
 
 ```bash
 openssl rand -hex 16   # copy the output into both places below
@@ -56,9 +66,32 @@ POSTGRES_PASSWORD=
 
 The empty `POSTGRES_PASSWORD=` is the enforcement point: `docker compose up -d`
 fails until you replace it, so the "choose your own password" step cannot be
-skipped by copying this example. Only do this on a trusted network; the
-container also listens on the Compose network regardless of `POSTGRES_HOST`,
-so sibling containers are unaffected.
+skipped by copying this example. This path is only correct when the `pgdata`
+volume is new — if it already holds a database, use Path B.
+
+#### Path B: existing pgdata volume
+
+The volume already holds a database initialized with its original
+`POSTGRES_USER`/`POSTGRES_PASSWORD`. Verify those effective credentials
+BEFORE changing the bind host — if you cannot, do not expose it:
+
+```bash
+# 1. Verify the credentials the running database actually accepts
+#    (against the loopback binding that is already active):
+psql "postgresql://<user>:<password>@127.0.0.1:5432/firsttree" -c "select 1"
+# 2. Only if step 1 succeeds, write the SAME verified values into .env —
+#    overriding POSTGRES_USER/PASSWORD here changes nothing inside the
+#    existing volume — then set POSTGRES_HOST=0.0.0.0 and restart Compose.
+```
+
+Any mismatch between the verified credentials and what you write into
+`FIRST_TREE_DATABASE_URL` is a mistake to fix before exposing, not after.
+Neither path touches the data in the `pgdata` volume; if you instead want
+new credentials for an existing volume, that is a migration (create roles,
+re-init into a new volume) — out of scope here.
+
+Only do this on a trusted network; the container also listens on the Compose
+network regardless of `POSTGRES_HOST`, so sibling containers are unaffected.
 
 Run the server and web commands in separate terminals. The server command
 loads the root `.env` file and enables the local dev GitHub callback stub via
