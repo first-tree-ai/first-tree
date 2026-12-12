@@ -772,6 +772,12 @@ export async function countUnackedForScope(db: Database, opts: { inboxId: string
  * replay loop) and ACK-through skips over it, so later entries in the chat
  * keep acking. Returns whether the row became terminal so the caller can log
  * the right event.
+ *
+ * One atomic UPDATE (a read-modify-write here races two concurrent recovery
+ * cycles onto the same count and lies about the terminal flip): the
+ * increment and the CASE-based terminal flip happen in a single statement,
+ * `terminal` is read back from the row's actual post-update status, and a
+ * 0-row update (row reset/acked elsewhere first) reports `terminal: false`.
  */
 export async function recordTriggerDeliveryAttempt(
   db: Database,
@@ -779,19 +785,15 @@ export async function recordTriggerDeliveryAttempt(
   maxAttempts: number,
 ): Promise<{ terminal: boolean }> {
   return withSpan("inbox.deliver.attempt", { [FIRST_TREE_ATTR.INBOX_ENTRY_ID]: String(entryId) }, async () => {
-    const [current] = await db
-      .select({ attempts: inboxEntries.deliveryAttempts })
-      .from(inboxEntries)
-      .where(eq(inboxEntries.id, entryId))
-      .limit(1);
-    if (!current) return { terminal: false };
-    const nextAttempts = current.attempts + 1;
-    const terminal = nextAttempts >= maxAttempts;
-    await db
+    const [updated] = await db
       .update(inboxEntries)
-      .set(terminal ? { deliveryAttempts: nextAttempts, status: "undeliverable" } : { deliveryAttempts: nextAttempts })
-      .where(and(eq(inboxEntries.id, entryId), inArray(inboxEntries.status, ["pending", "delivered"])));
-    return { terminal };
+      .set({
+        deliveryAttempts: sql`${inboxEntries.deliveryAttempts} + 1`,
+        status: sql`CASE WHEN ${inboxEntries.deliveryAttempts} + 1 >= ${maxAttempts} THEN 'undeliverable' ELSE status END`,
+      })
+      .where(and(eq(inboxEntries.id, entryId), inArray(inboxEntries.status, ["pending", "delivered"])))
+      .returning({ status: inboxEntries.status });
+    return { terminal: updated?.status === "undeliverable" };
   });
 }
 
