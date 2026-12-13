@@ -97,6 +97,15 @@ database (including values copied from docs, examples, or a teammate's
   first** (create/alter a dedicated role with a generated password and
   re-verify), and keep the volume on its loopback binding until the rotation
   is done and re-verified. Do not enable `POSTGRES_HOST=0.0.0.0` in between.
+  Creating the new role is not the rotation: the old credential stays valid
+  until you drop it or change its password, so the gate is not "the new role
+  logs in" but "the old credential is rejected".
+- Before changing the bind host, verify the old default/placeholder
+  credential is DEAD — log in with it and expect the server to reject the
+  attempt (e.g. after the rotation, `psql "postgresql://firsttree:<old
+  password>@127.0.0.1:5432/firsttree" -c "select 1"` must fail
+  authentication). External binding is allowed only once the new non-default
+  credential authenticates AND the old credential is refused.
 - Only after a non-default credential authenticates in step 1 may the bind
   host change.
 
