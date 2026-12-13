@@ -1845,7 +1845,11 @@ describe("tree init command action", () => {
         return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
       }
       if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
-        if (!pushed) throw new Error("HTTP 404: Not Found");
+        // A just-created repository with no refs answers the commit lookup
+        // with HTTP 409 and the body message "Git Repository is empty.";
+        // this is the real first-push recovery response, and it must still
+        // authorize exactly one recovery write.
+        if (!pushed) throw new Error("gh: Git Repository is empty. (HTTP 409)");
         return JSON.stringify({ sha: localHead });
       }
       if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return localHead;
@@ -2109,6 +2113,45 @@ describe("tree init command action", () => {
     const error = String(vi.mocked(console.error).mock.calls.at(-1)?.[0]);
     expect(error).toContain("branch lookup for main failed");
     expect(error).toContain("502");
+    expect(error).toContain("no recovery write was attempted");
+    expect(error).toContain("push --set-upstream origin");
+    // Exactly one push (the failed initial write); the recovery must not add one.
+    expect(
+      treeSharedMocks.runCommand.mock.calls.filter(([tool, args]) => tool === "git" && args[0] === "push"),
+    ).toHaveLength(1);
+  });
+
+  it("pushes nothing when a 409 lookup error is not the empty-repository response", async () => {
+    const { initCommand } = await import("../commands/tree/init.js");
+    const base = makeTempDir();
+    process.chdir(base);
+    const repoFullName = "octocat/lookup-conflict-context-tree";
+    // Injected fake: the create succeeds, the initial push fails, and the
+    // recovery branch lookup answers HTTP 409 with a message that is not the
+    // empty-repository body — only the exact empty-repository response may
+    // stand in for "the ref is missing", so no recovery write may happen.
+    treeSharedMocks.runCommand.mockImplementation((tool: string, args: string[]) => {
+      if (args[0] === "--version" || (tool === "gh" && args[0] === "auth" && args[1] === "status")) return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === "user") return "octocat";
+      if (tool === "gh" && args[0] === "repo" && args[1] === "create") return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
+        return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
+      }
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
+        throw new Error("gh: Conflict (HTTP 409)");
+      }
+      if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return "abc123def456";
+      if (tool === "git" && args[0] === "remote" && args[1] === "get-url") return `https://github.com/${repoFullName}`;
+      if (tool === "git" && args[0] === "push") throw new Error("remote: hang up unexpectedly");
+      return "";
+    });
+
+    await initCommand.action(context(commandWithOptions({ bind: false, title: "Lookup Conflict" }), true));
+
+    expect(process.exitCode).toBe(1);
+    const error = String(vi.mocked(console.error).mock.calls.at(-1)?.[0]);
+    expect(error).toContain("branch lookup for main failed");
+    expect(error).toContain("409");
     expect(error).toContain("no recovery write was attempted");
     expect(error).toContain("push --set-upstream origin");
     // Exactly one push (the failed initial write); the recovery must not add one.

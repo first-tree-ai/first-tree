@@ -197,9 +197,11 @@ type RemoteRefState =
   | { kind: "unknown"; reason: string };
 
 /**
- * Reads the remote branch head and separates a definitive 404 from every other
- * lookup failure: only a real 404 may stand in for "the branch is missing";
- * auth, rate-limit, and network errors must not authorize a write.
+ * Reads the remote branch head and separates the definitive ref-missing
+ * answers (a real 404, and GitHub's HTTP 409 "Git Repository is empty" body
+ * for a just-created repository with no refs) from every other lookup
+ * failure: auth, rate-limit, network, and any other conflict must not
+ * authorize a write.
  */
 function remoteBranchState(repoFullName: string, branch: string, localHead: string): RemoteRefState {
   try {
@@ -209,12 +211,20 @@ function remoteBranchState(repoFullName: string, branch: string, localHead: stri
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error);
     // `gh api` reports a missing ref as `HTTP 404: Not Found`; the thrown
-    // failure carries that text in its message.
-    if (/\b404\b/.test(text)) {
+    // failure carries that text in its message. A just-created repository
+    // with no refs answers the commit lookup with HTTP 409 and the body
+    // message "Git Repository is empty." — also a definitive answer that
+    // the ref is missing. Any other 409 (a non-empty-repository conflict)
+    // stays unknown and must not authorize a write.
+    if (/\b404\b/.test(text) || isGitHubEmptyRepositoryLookupFailure(text)) {
       return { kind: "confirmed-missing" };
     }
     return { kind: "unknown", reason: text.slice(0, 300) };
   }
+}
+
+function isGitHubEmptyRepositoryLookupFailure(text: string): boolean {
+  return /\b409\b/.test(text) && text.includes("Git Repository is empty");
 }
 
 /**
