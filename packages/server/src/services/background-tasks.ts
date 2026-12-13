@@ -82,9 +82,13 @@ export function createBackgroundTasks(
       inboxTimer = setInterval(async () => {
         try {
           const pruned = await inboxService.pruneStaleSilentEntries(app.db);
-          if (pruned.ackedDeleted > 0 || pruned.stalePendingDeleted > 0) {
+          if (pruned.batches > 0) {
             log.debug(
-              { ackedDeleted: pruned.ackedDeleted, stalePendingDeleted: pruned.stalePendingDeleted },
+              {
+                ackedDeleted: pruned.ackedDeleted,
+                stalePendingDeleted: pruned.stalePendingDeleted,
+                batches: pruned.batches,
+              },
               "pruned silent inbox rows",
             );
           }

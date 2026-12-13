@@ -93,7 +93,7 @@ beforeEach(() => {
   serviceMocks.heartbeatInstance.mockResolvedValue(undefined);
   serviceMocks.markStaleAgents.mockResolvedValue([]);
   serviceMocks.notifyAgentEvent.mockResolvedValue(undefined);
-  serviceMocks.pruneStaleSilentEntries.mockResolvedValue({ ackedDeleted: 0, stalePendingDeleted: 0 });
+  serviceMocks.pruneStaleSilentEntries.mockResolvedValue({ ackedDeleted: 0, stalePendingDeleted: 0, batches: 0 });
   serviceMocks.sweepChatArchive.mockResolvedValue({ mappedRowsArchived: 0, unmappedRowsArchived: 0 });
   serviceMocks.sweepExpiredMessageAttachments.mockResolvedValue({
     eligibleObjects: 0,

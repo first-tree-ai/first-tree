@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { inboxEntries } from "../db/schema/inbox-entries.js";
 import { createChat } from "../services/chat/conversation.js";
@@ -402,7 +402,121 @@ describe("inbox same-socket chat recovery", () => {
     await expect(inboxService.pruneStaleSilentEntries(app.db, 60)).resolves.toEqual({
       ackedDeleted: 1,
       stalePendingDeleted: 1,
+      batches: 2,
     });
+  });
+
+  it("bounds silent-row GC by batch size and total batch budget", async () => {
+    const app = getApp();
+    const uid = crypto.randomUUID().slice(0, 6);
+    const human = await createTestAgent(app, { type: "human", name: `gcbudget-h-${uid}` });
+    const observer = await createTestAgent(app, { type: "agent", name: `gcbudget-a-${uid}` });
+    const chat = await createChat(app.db, human.agent.uuid, {
+      type: "group",
+      participantIds: [observer.agent.uuid],
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await sendMessage(
+        app.db,
+        chat.id,
+        human.agent.uuid,
+        { source: "api", format: "text", content: `gc budget ${i}` },
+        { allowRecipientlessSend: true },
+      );
+    }
+    const silentRows = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(and(eq(inboxEntries.inboxId, observer.agent.inboxId), eq(inboxEntries.notify, false)));
+    expect(silentRows).toHaveLength(3);
+    await app.db
+      .update(inboxEntries)
+      .set({ status: "acked" })
+      .where(
+        inArray(
+          inboxEntries.id,
+          silentRows.map((row) => row.id),
+        ),
+      );
+
+    await expect(inboxService.pruneStaleSilentEntries(app.db, 60, 2, 3)).resolves.toEqual({
+      ackedDeleted: 3,
+      stalePendingDeleted: 0,
+      batches: 2,
+    });
+
+    for (let i = 0; i < 4; i += 1) {
+      await sendMessage(
+        app.db,
+        chat.id,
+        human.agent.uuid,
+        { source: "api", format: "text", content: `gc budget leftover ${i}` },
+        { allowRecipientlessSend: true },
+      );
+    }
+    const leftover = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(and(eq(inboxEntries.inboxId, observer.agent.inboxId), eq(inboxEntries.notify, false)));
+    await app.db
+      .update(inboxEntries)
+      .set({ status: "acked" })
+      .where(
+        inArray(
+          inboxEntries.id,
+          leftover.map((row) => row.id),
+        ),
+      );
+
+    await expect(inboxService.pruneStaleSilentEntries(app.db, 60, 2, 1)).resolves.toEqual({
+      ackedDeleted: 2,
+      stalePendingDeleted: 0,
+      batches: 1,
+    });
+    const remaining = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(and(eq(inboxEntries.inboxId, observer.agent.inboxId), eq(inboxEntries.notify, false)));
+    expect(remaining).toHaveLength(2);
+  });
+
+  it("serializes silent-row GC sweeps across concurrent callers", async () => {
+    const app = getApp();
+    const uid = crypto.randomUUID().slice(0, 6);
+    const human = await createTestAgent(app, { type: "human", name: `gclock-h-${uid}` });
+    const observer = await createTestAgent(app, { type: "agent", name: `gclock-a-${uid}` });
+    const chat = await createChat(app.db, human.agent.uuid, {
+      type: "group",
+      participantIds: [observer.agent.uuid],
+    });
+    await sendMessage(
+      app.db,
+      chat.id,
+      human.agent.uuid,
+      { source: "api", format: "text", content: "gc lock" },
+      { allowRecipientlessSend: true },
+    );
+    const silentRows = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(and(eq(inboxEntries.inboxId, observer.agent.inboxId), eq(inboxEntries.notify, false)));
+    expect(silentRows).toHaveLength(1);
+    await app.db
+      .update(inboxEntries)
+      .set({ status: "acked" })
+      .where(eq(inboxEntries.id, silentRows[0]?.id ?? -1));
+
+    const outsideLock = await app.db.execute(sql`SELECT pg_advisory_lock(hashtext('inbox_silent_row_gc'))`);
+    expect(outsideLock).toBeDefined();
+    let sweepSettled = false;
+    const sweep = inboxService.pruneStaleSilentEntries(app.db).then((result) => {
+      sweepSettled = true;
+      return result;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(sweepSettled).toBe(false);
+    await app.db.execute(sql`SELECT pg_advisory_unlock(hashtext('inbox_silent_row_gc'))`);
+    await expect(sweep).resolves.toMatchObject({ ackedDeleted: 1, batches: 1 });
   });
 
   it("assertInboxOwner rejects cross-inbox access", async () => {
