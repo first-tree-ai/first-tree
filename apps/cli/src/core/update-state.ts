@@ -307,6 +307,17 @@ async function acquireTakeoverGuard(guardPath: string, deadline: number): Promis
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const holderPid = lockHolderPid(guardPath);
+      if (holderPid !== null && !processAlive(holderPid)) {
+        const aside = `${guardPath}.${process.pid}.${process.hrtime.bigint()}.aside`;
+        try {
+          renameSync(guardPath, aside);
+          rmSyncSafe(aside);
+          continue;
+        } catch {
+          // Another process cleared or claimed the guard; compete normally.
+        }
+      }
       if (Date.now() >= deadline) return null;
       await sleep(250);
     }

@@ -506,6 +506,35 @@ describe("detached npm install (daemon self-update restart safety)", () => {
       expect(timerFired).toBe(true);
     });
 
+    it("clears a dead-pid takeover guard left behind by a crashed process", async () => {
+      const lockPath = join(home, "state", "npm-install.lock");
+      const guardPath = `${lockPath}.takeover.lock`;
+      writeFileSync(
+        lockPath,
+        `${JSON.stringify({ pid: 4_194_303, acquiredAt: "2026-12-12T00:00:00.000Z" })}\n`,
+        "utf8",
+      );
+      writeFileSync(guardPath, `${JSON.stringify({ pid: 4_194_303 })}\n`, "utf8");
+      const lock = await acquireUpdateInstallLock({ timeoutMs: 0, path: lockPath });
+      expect(lock).not.toBeNull();
+      lock?.release();
+      expect(existsSync(guardPath)).toBe(false);
+    });
+
+    it("does not clear a takeover guard held by a live process", async () => {
+      const lockPath = join(home, "state", "npm-install.lock");
+      const guardPath = `${lockPath}.takeover.lock`;
+      writeFileSync(
+        lockPath,
+        `${JSON.stringify({ pid: process.pid, acquiredAt: new Date().toISOString() })}\n`,
+        "utf8",
+      );
+      writeFileSync(guardPath, `${JSON.stringify({ pid: process.pid })}\n`, "utf8");
+      const lock = await acquireUpdateInstallLock({ timeoutMs: 0, path: lockPath });
+      expect(lock).toBeNull();
+      expect(readFileSync(guardPath, "utf8")).toBe(`${JSON.stringify({ pid: process.pid })}\n`);
+    });
+
     it("takes over a lock that is stale by age even when its holder pid is reused by a live process", async () => {
       const lockPath = join(home, "state", "npm-install.lock");
       // Our own live pid with an acquiredAt beyond the staleness ceiling:
