@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import { agentChatSessions } from "../db/schema/agent-chat-sessions.js";
@@ -222,5 +222,47 @@ describe("GET /agents/:uuid/sessions — authorization and pagination", () => {
 
     const badCursor = await listSessions(app, admin.accessToken, agent.uuid, "?limit=2&cursor=not-a-cursor");
     expect(badCursor.statusCode).toBe(400);
+  });
+
+  it("keeps sub-millisecond updated_at rows when paging one row at a time", async () => {
+    const app = getApp();
+    const admin = await createAdminContext(app);
+    const agent = await createAgent(app.db, {
+      name: `micro-${randomUUID().slice(0, 6)}`,
+      type: "agent",
+      displayName: "Microsecond Agent",
+      managerId: admin.memberId,
+      clientId: admin.clientId,
+    });
+
+    const rows = [
+      { chatId: await seedChat(app, admin.organizationId, "micro newest"), updatedAt: "2026-01-02 00:00:00.123456+00" },
+      { chatId: await seedChat(app, admin.organizationId, "micro middle"), updatedAt: "2026-01-02 00:00:00.123200+00" },
+      { chatId: await seedChat(app, admin.organizationId, "micro oldest"), updatedAt: "2026-01-02 00:00:00.100000+00" },
+    ];
+    for (const row of rows) {
+      await seedSession(app, agent.uuid, row.chatId);
+      await app.db.execute(
+        sql`UPDATE agent_chat_sessions
+            SET updated_at = ${row.updatedAt}::timestamptz
+            WHERE agent_id = ${agent.uuid} AND chat_id = ${row.chatId}`,
+      );
+    }
+    const expected = rows.map((row) => row.chatId);
+
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let pageNumber = 0; pageNumber < 3; pageNumber++) {
+      const query: string = `?limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+      const page = await listSessions(app, admin.accessToken, agent.uuid, query);
+      expect(page.statusCode).toBe(200);
+      if (Array.isArray(page.body)) throw new Error("expected a paginated session page");
+      expect(page.body.items).toHaveLength(1);
+      seen.push(page.body.items[0]?.chatId ?? "");
+      cursor = page.body.nextCursor;
+    }
+
+    expect(seen).toEqual(expected);
+    expect(cursor).toBeNull();
   });
 });

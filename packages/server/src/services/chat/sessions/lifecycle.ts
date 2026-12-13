@@ -57,12 +57,10 @@ export type SessionListPage = { items: SessionListItem[]; nextCursor: string | n
 
 const AGENT_SESSION_CURSOR_PREFIX = "v1";
 
-type AgentSessionCursor = { updatedAt: Date; chatId: string };
+type AgentSessionCursor = { updatedAtText: string; chatId: string };
 
-function encodeAgentSessionCursor(updatedAt: Date, chatId: string): string {
-  return Buffer.from(`${AGENT_SESSION_CURSOR_PREFIX}|${updatedAt.toISOString()}|${chatId}`, "utf8").toString(
-    "base64url",
-  );
+function encodeAgentSessionCursor(updatedAtText: string, chatId: string): string {
+  return Buffer.from(`${AGENT_SESSION_CURSOR_PREFIX}|${updatedAtText}|${chatId}`, "utf8").toString("base64url");
 }
 
 function decodeAgentSessionCursor(cursor: string): AgentSessionCursor {
@@ -82,13 +80,12 @@ function decodeAgentSessionCursor(cursor: string): AgentSessionCursor {
   ) {
     throw new BadRequestError(`Invalid cursor: ${cursor}`);
   }
-  return { updatedAt: new Date(parts[1]), chatId: parts[2] };
+  return { updatedAtText: parts[1], chatId: parts[2] };
 }
 
 function agentSessionCursorPredicate(cursor: AgentSessionCursor) {
-  const updatedAt = cursor.updatedAt.toISOString();
-  return sql`(${agentChatSessions.updatedAt} < ${updatedAt}::timestamptz
-    OR (${agentChatSessions.updatedAt} = ${updatedAt}::timestamptz AND ${agentChatSessions.chatId} < ${cursor.chatId}))`;
+  return sql`(${agentChatSessions.updatedAt} < ${cursor.updatedAtText}::timestamptz
+    OR (${agentChatSessions.updatedAt} = ${cursor.updatedAtText}::timestamptz AND ${agentChatSessions.chatId} < ${cursor.chatId}))`;
 }
 
 function agentSessionChatAccessPredicate(viewer: AgentSessionListViewer) {
@@ -189,6 +186,7 @@ export async function listAgentSessionsPage(
       chatId: agentChatSessions.chatId,
       state: agentChatSessions.state,
       updatedAt: agentChatSessions.updatedAt,
+      updatedAtText: sql<string>`${agentChatSessions.updatedAt}::text`,
       chatCreatedAt: chats.createdAt,
       chatTopic: chats.topic,
     })
@@ -204,7 +202,7 @@ export async function listAgentSessionsPage(
   const items = await hydrateSessionRows(db, agentId, pageRows, runtimeState);
   const last = pageRows[pageRows.length - 1];
   const nextCursor =
-    limit !== undefined && hasMore && last ? encodeAgentSessionCursor(last.updatedAt, last.chatId) : null;
+    limit !== undefined && hasMore && last ? encodeAgentSessionCursor(last.updatedAtText, last.chatId) : null;
 
   return { items, nextCursor };
 }
@@ -283,7 +281,10 @@ async function hydrateSessionRows(
   }));
 }
 
-/** Compatibility wrapper for callers that still expect the legacy array. */
+/**
+ * Legacy compatibility only for old tests/callers. Production paths must use
+ * {@link listAgentSessionsPage} with a real viewer.
+ */
 export async function listAgentSessions(
   db: Database,
   agentId: string,
