@@ -21,6 +21,7 @@ What first-tree is NOT:
 
 ```bash
 pnpm install
+cp .env.example .env   # then set POSTGRES_PASSWORD (any local dev value)
 docker compose up -d
 
 pnpm --filter @first-tree/server dev
