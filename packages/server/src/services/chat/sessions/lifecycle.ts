@@ -41,6 +41,66 @@ export type OrgSessionListViewer = {
   humanAgentId: string;
 };
 
+export type AgentSessionListViewer = OrgSessionListViewer & {
+  isManager: boolean;
+  organizationId?: string;
+};
+
+export type AgentSessionListQuery = {
+  state?: string;
+  runtimeState?: string;
+  limit?: number;
+  cursor?: string;
+};
+
+export type SessionListPage = { items: SessionListItem[]; nextCursor: string | null };
+
+const AGENT_SESSION_CURSOR_PREFIX = "v1";
+
+type AgentSessionCursor = { updatedAt: Date; chatId: string };
+
+function encodeAgentSessionCursor(updatedAt: Date, chatId: string): string {
+  return Buffer.from(`${AGENT_SESSION_CURSOR_PREFIX}|${updatedAt.toISOString()}|${chatId}`, "utf8").toString(
+    "base64url",
+  );
+}
+
+function decodeAgentSessionCursor(cursor: string): AgentSessionCursor {
+  let decoded: string;
+  try {
+    decoded = Buffer.from(cursor, "base64url").toString("utf8");
+  } catch {
+    throw new BadRequestError(`Invalid cursor: ${cursor}`);
+  }
+  const parts = decoded.split("|");
+  if (
+    parts.length !== 3 ||
+    parts[0] !== AGENT_SESSION_CURSOR_PREFIX ||
+    !parts[1] ||
+    !parts[2] ||
+    Number.isNaN(new Date(parts[1]).getTime())
+  ) {
+    throw new BadRequestError(`Invalid cursor: ${cursor}`);
+  }
+  return { updatedAt: new Date(parts[1]), chatId: parts[2] };
+}
+
+function agentSessionCursorPredicate(cursor: AgentSessionCursor) {
+  const updatedAt = cursor.updatedAt.toISOString();
+  return sql`(${agentChatSessions.updatedAt} < ${updatedAt}::timestamptz
+    OR (${agentChatSessions.updatedAt} = ${updatedAt}::timestamptz AND ${agentChatSessions.chatId} < ${cursor.chatId}))`;
+}
+
+function agentSessionChatAccessPredicate(viewer: AgentSessionListViewer) {
+  return sql`EXISTS (
+    SELECT 1
+    FROM chat_membership session_cm
+    WHERE session_cm.chat_id = ${chats.id}
+      AND session_cm.agent_id = ${viewer.humanAgentId}
+      AND session_cm.access_mode = 'speaker'
+  )`;
+}
+
 function chatAccessPredicate(viewer: OrgSessionListViewer) {
   return sql`(
     EXISTS (
@@ -91,20 +151,39 @@ async function accessibleChatIdSet(
 }
 
 /** List sessions for a specific agent, with optional state filters. */
-export async function listAgentSessions(
+export async function listAgentSessionsPage(
   db: Database,
   agentId: string,
-  filters?: { state?: string; runtimeState?: string },
-): Promise<SessionListItem[]> {
+  viewer: AgentSessionListViewer,
+  query: AgentSessionListQuery = {},
+): Promise<SessionListPage> {
+  const limit = query.limit;
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+    throw new BadRequestError("limit must be a positive integer");
+  }
   const conditions = [eq(agentChatSessions.agentId, agentId)];
-  if (filters?.state) {
-    conditions.push(eq(agentChatSessions.state, filters.state));
+  if (query.state) {
+    conditions.push(eq(agentChatSessions.state, query.state));
   } else {
     // Default: hide archived (evicted) rows from listings.
     conditions.push(ne(agentChatSessions.state, "evicted"));
   }
+  if (!viewer.isManager && viewer.role !== "admin") {
+    conditions.push(agentSessionChatAccessPredicate(viewer));
+  }
+  if (viewer.organizationId) {
+    conditions.push(eq(chats.organizationId, viewer.organizationId));
+  }
+  if (query.cursor) {
+    conditions.push(agentSessionCursorPredicate(decodeAgentSessionCursor(query.cursor)));
+  }
 
-  const rows = await db
+  const runtimeState = await getAgentRuntimeState(db, agentId);
+  if (query.runtimeState && runtimeState !== query.runtimeState) {
+    return { items: [], nextCursor: null };
+  }
+
+  const rowsQuery = db
     .select({
       agentId: agentChatSessions.agentId,
       chatId: agentChatSessions.chatId,
@@ -116,22 +195,42 @@ export async function listAgentSessions(
     .from(agentChatSessions)
     .innerJoin(chats, eq(agentChatSessions.chatId, chats.id))
     .where(and(...conditions))
-    .orderBy(desc(agentChatSessions.updatedAt));
+    .orderBy(desc(agentChatSessions.updatedAt), desc(agentChatSessions.chatId));
 
-  // Get the agent's runtimeState once (it's agent-level, not per-session)
+  const rows = limit === undefined ? await rowsQuery : await rowsQuery.limit(limit + 1);
+  const hasMore = limit !== undefined && rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+
+  const items = await hydrateSessionRows(db, agentId, pageRows, runtimeState);
+  const last = pageRows[pageRows.length - 1];
+  const nextCursor =
+    limit !== undefined && hasMore && last ? encodeAgentSessionCursor(last.updatedAt, last.chatId) : null;
+
+  return { items, nextCursor };
+}
+
+async function getAgentRuntimeState(db: Database, agentId: string): Promise<string | null> {
   const [presence] = await db
     .select({ runtimeState: agentPresence.runtimeState })
     .from(agentPresence)
     .where(eq(agentPresence.agentId, agentId))
     .limit(1);
+  return presence?.runtimeState ?? null;
+}
 
-  const agentRuntimeState = presence?.runtimeState ?? null;
-
-  // Filter by runtimeState if requested (agent-level filter)
-  if (filters?.runtimeState && agentRuntimeState !== filters.runtimeState) {
-    return [];
-  }
-
+async function hydrateSessionRows(
+  db: Database,
+  agentId: string,
+  rows: Array<{
+    agentId: string;
+    chatId: string;
+    state: string;
+    updatedAt: Date;
+    chatCreatedAt: Date;
+    chatTopic: string | null;
+  }>,
+  runtimeState: string | null,
+): Promise<SessionListItem[]> {
   // Get message counts per chat in a single query
   const chatIds = rows.map((r) => r.chatId);
   const messageCounts =
@@ -175,13 +274,28 @@ export async function listAgentSessions(
     agentId: r.agentId,
     chatId: r.chatId,
     state: r.state,
-    runtimeState: agentRuntimeState,
+    runtimeState,
     startedAt: r.chatCreatedAt.toISOString(),
     lastActivityAt: r.updatedAt.toISOString(),
     messageCount: countMap.get(r.chatId) ?? 0,
     summary: summaryMap.get(r.chatId) ?? null,
     topic: r.chatTopic ?? null,
   }));
+}
+
+/** Compatibility wrapper for callers that still expect the legacy array. */
+export async function listAgentSessions(
+  db: Database,
+  agentId: string,
+  filters?: { state?: string; runtimeState?: string; limit?: number; cursor?: string },
+): Promise<SessionListItem[]> {
+  const page = await listAgentSessionsPage(
+    db,
+    agentId,
+    { role: "admin", memberId: "", humanAgentId: "", isManager: true },
+    filters,
+  );
+  return page.items;
 }
 
 /** Get a single session's detail. */

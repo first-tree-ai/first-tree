@@ -11,6 +11,8 @@ import { sendToAgent } from "../services/runtime/connection-manager.js";
 import { readSessionCommandRpcResult, resolveAgentApplyAckRoute } from "../services/runtime/rpc/session-command.js";
 
 const sessionFilterSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  cursor: z.string().optional(),
   state: z.enum(["active", "suspended", "evicted"]).optional(),
   runtimeState: z.enum(["idle", "working", "blocked", "error"]).optional(),
 });
@@ -20,11 +22,21 @@ export async function sessionRoutes(app: FastifyInstance): Promise<void> {
   /** GET /agents/:uuid/sessions — sessions for one agent. */
   app.get<{ Params: { uuid: string } }>("/:uuid/sessions", async (request) => {
     const { agent, scope } = await requireAgentAccess(request, app.db, "visible");
-    const filters = sessionFilterSchema.parse(request.query);
-    const isManager = agent.managerId === scope.memberId;
-    const sessions = await sessionService.listAgentSessions(app.db, agent.uuid, filters);
-    if (isManager || scope.role === "admin") return sessions;
-    return sessionService.filterSessionsByParticipant(app.db, sessions, scope.humanAgentId);
+    const query = sessionFilterSchema.parse(request.query);
+    const paginated = query.limit !== undefined || query.cursor !== undefined;
+    const page = await sessionService.listAgentSessionsPage(
+      app.db,
+      agent.uuid,
+      {
+        role: scope.role,
+        memberId: scope.memberId,
+        humanAgentId: scope.humanAgentId,
+        isManager: agent.managerId === scope.memberId,
+        organizationId: scope.organizationId,
+      },
+      paginated ? { ...query, limit: query.limit ?? 20 } : query,
+    );
+    return paginated ? page : page.items;
   });
 
   /** GET /agents/:uuid/sessions/:chatId — session detail (gated on both agent visibility AND chat access). */
