@@ -78,6 +78,22 @@ function jsonResponse(body: unknown, ok = true, status = 200): Response {
   } as unknown as Response;
 }
 
+/**
+ * `installGlobalSpec`'s POSIX path runs npm through a detached runner
+ * (#2394). The registry-driven cases below pin the unchanged Windows
+ * tracked-child path, so force win32 for the call itself — the platform is
+ * read synchronously, before the returned promise settles.
+ */
+function withPlatform<T>(platform: NodeJS.Platform, fn: () => T): T {
+  const original = process.platform;
+  Object.defineProperty(process, "platform", { configurable: true, value: platform });
+  try {
+    return fn();
+  } finally {
+    Object.defineProperty(process, "platform", { configurable: true, value: original });
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   spawnSyncMock.mockImplementation((_command: string, args: string[]) =>
@@ -196,7 +212,7 @@ describe("global update helpers", () => {
     const output = vi.fn();
     const { installGlobalSpec } = await import("../core/update.js");
 
-    const installing = installGlobalSpec("latest", { output });
+    const installing = withPlatform("win32", () => installGlobalSpec("latest", { output }));
     child.stdout.emit("data", Buffer.from("+ first-tree@1.2.3\n"));
     child.stderr.emit("data", Buffer.from("progress\n"));
     child.emit("exit", 0, null);
@@ -219,7 +235,7 @@ describe("global update helpers", () => {
     registrySpawnMock.mockReturnValueOnce({ child });
     const { installGlobalSpec } = await import("../core/update.js");
 
-    const installing = installGlobalSpec("latest");
+    const installing = withPlatform("win32", () => installGlobalSpec("latest"));
     child.stdout.emit("data", Buffer.from("+ first-tree@latest)\n"));
     child.emit("exit", 0, null);
 
@@ -229,7 +245,7 @@ describe("global update helpers", () => {
     spawnSyncMock.mockReturnValueOnce({ status: 0, stdout: JSON.stringify({ engines: {} }), stderr: "" });
     const secondChild = new FakeChild();
     registrySpawnMock.mockReturnValueOnce({ child: secondChild });
-    const second = installGlobalSpec("latest");
+    const second = withPlatform("win32", () => installGlobalSpec("latest"));
     secondChild.stdout.emit("data", Buffer.from("+ first-tree@1.2.5\n"));
     secondChild.emit("exit", 0, null);
     await expect(second).resolves.toEqual({ ok: true, mode: "global", installedVersion: "1.2.5" });
@@ -246,7 +262,7 @@ describe("global update helpers", () => {
     registrySpawnMock.mockReturnValueOnce({ child: errored });
     const { installGlobalSpec } = await import("../core/update.js");
 
-    const first = installGlobalSpec("latest");
+    const first = withPlatform("win32", () => installGlobalSpec("latest"));
     errored.emit("error", new Error("spawn failed"));
     await expect(first).resolves.toMatchObject({
       ok: false,
@@ -256,7 +272,7 @@ describe("global update helpers", () => {
 
     const timedOut = new FakeChild();
     registrySpawnMock.mockReturnValueOnce({ child: timedOut });
-    const second = installGlobalSpec("latest");
+    const second = withPlatform("win32", () => installGlobalSpec("latest"));
     timedOut.stderr.emit("data", Buffer.from("still downloading\n"));
     timedOut.emit("exit", null, "SIGTERM");
     await expect(second).resolves.toMatchObject({
@@ -277,7 +293,7 @@ describe("global update helpers", () => {
     registrySpawnMock.mockReturnValueOnce({ child });
     const { installGlobalSpec } = await import("../core/update.js");
 
-    const installing = installGlobalSpec("latest");
+    const installing = withPlatform("win32", () => installGlobalSpec("latest"));
     child.emit("error", "spawn failed as string");
 
     await expect(installing).resolves.toMatchObject({

@@ -90,4 +90,65 @@ export function isLoopGuarded(target: string, path: string = defaultUpdateStateP
   return state.last.result === "blocked" && state.last.target === target;
 }
 
+/**
+ * Hand-off record written by the detached update-install child (see
+ * `update.ts` `installGlobalSpec`). The daemon's npm install now runs
+ * outside the service supervisor's kill scope, so the in-process child
+ * exit is no longer the completion signal — the detached child writes
+ * this file as its last action, and the waiting daemon treats the file
+ * as the only trustworthy "install finished" proof.
+ */
+export type DetachedInstallRecord = {
+  /** Exact spec the child was asked to install (echo-back guards races). */
+  spec: string;
+  /** Detached child's PID at spawn (diagnostics only, may be recycled). */
+  pid: number | null;
+  startedAt: string;
+  finishedAt: string;
+  ok: boolean;
+  /** npm stdout tail / error message when ok=false; parsed version when ok=true. */
+  detail: string | null;
+};
+
+function detachedInstallRecordPath(): string {
+  return join(defaultHome(), "state", "daemon-update-install.json");
+}
+
+export function writeDetachedInstallRecord(record: DetachedInstallRecord, path?: string): void {
+  const target = path ?? detachedInstallRecordPath();
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+}
+
+/**
+ * Read the most recent detached-install record. Returns `null` for a
+ * missing, malformed, or stale-spec record — the caller re-checks `spec`
+ * against what IT spawned so a leftover file from an older attempt can
+ * never be mistaken for this attempt's completion.
+ */
+export function readDetachedInstallRecord(
+  spec: string,
+  path: string = detachedInstallRecordPath(),
+): DetachedInstallRecord | null {
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const record = parsed as Partial<DetachedInstallRecord>;
+    if (record.spec !== spec) return null;
+    if (typeof record.ok !== "boolean") return null;
+    if (typeof record.startedAt !== "string" || typeof record.finishedAt !== "string") return null;
+    return {
+      spec: record.spec,
+      pid: typeof record.pid === "number" ? record.pid : null,
+      startedAt: record.startedAt,
+      finishedAt: record.finishedAt,
+      ok: record.ok,
+      detail: typeof record.detail === "string" ? record.detail : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export type { UpdateAttempt } from "@first-tree/shared";

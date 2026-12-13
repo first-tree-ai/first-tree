@@ -56,7 +56,26 @@ vi.mock("../core/bootstrap.js", () => bootstrapMocks);
 vi.mock("../core/cli-fetch.js", () => ({ cliFetch: cliFetchMock }));
 vi.mock("../core/output.js", () => ({ print: { line: printLineMock } }));
 vi.mock("@first-tree/client", () => childRegistryMocks);
-vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock }));
+vi.mock("node:child_process", async (importOriginal) => {
+  // Keep the real `spawn` so the POSIX detached-install path (#2394) can be
+  // forced onto win32 below; only `spawnSync` is stubbed (engine/prefix probes).
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawnSync: spawnSyncMock };
+});
+
+/**
+ * `installGlobalSpec` runs npm through a detached runner on POSIX (#2394);
+ * these tests pin the tracked-child path, so force win32 for the call —
+ * the platform is read synchronously, before the promise settles.
+ */
+function withPlatform<T>(platform: NodeJS.Platform, fn: () => T): T {
+  Object.defineProperty(process, "platform", { configurable: true, value: platform });
+  try {
+    return fn();
+  } finally {
+    Object.defineProperty(process, "platform", { configurable: true, value: originalPlatform });
+  }
+}
 
 class MockChild extends EventEmitter {
   stdout = new EventEmitter();
@@ -177,11 +196,11 @@ describe("core update helpers", () => {
     const child = new MockChild();
     installSpawn(child);
     const { installGlobalLatest, installGlobalSpec } = await import("../core/update.js");
-    const resultPromise = installGlobalSpec("0.6.0");
+    const resultPromise = withPlatform("win32", () => installGlobalSpec("0.6.0"));
     child.stdout.emit("data", Buffer.from("+ first-tree@0.6.0,\n"));
     child.emit("exit", 0, null);
     await expect(resultPromise).resolves.toEqual({ ok: true, mode: "global", installedVersion: "0.6.0" });
-    const npm = resolveNpmInvocation(["install", "-g", "first-tree@0.6.0"]);
+    const npm = resolveNpmInvocation(["install", "-g", "first-tree@0.6.0"], { platform: "win32" });
     expect(childRegistryMocks.getChildProcessRegistry().spawn).toHaveBeenCalledWith(
       npm.command,
       npm.args,
@@ -194,7 +213,7 @@ describe("core update helpers", () => {
 
     const child2 = new MockChild();
     installSpawn(child2);
-    const latestPromise = installGlobalLatest();
+    const latestPromise = withPlatform("win32", () => installGlobalLatest());
     child2.stdout.emit("data", Buffer.from("updated package\n"));
     child2.emit("exit", 0, null);
     await expect(latestPromise).resolves.toEqual({ ok: true, mode: "global", installedVersion: null });
@@ -272,7 +291,7 @@ describe("core update helpers", () => {
       spawnSyncMock.mockReturnValueOnce(metadata);
       const child = new MockChild();
       installSpawn(child);
-      const installing = installGlobalSpec("latest");
+      const installing = withPlatform("win32", () => installGlobalSpec("latest"));
       child.stdout.emit("data", Buffer.from(`+ first-tree@0.9.${index}\n`));
       child.emit("exit", 0, null);
       await expect(installing).resolves.toMatchObject({ ok: true, mode: "global" });
@@ -478,7 +497,7 @@ describe("core update helpers", () => {
     childRegistryMocks.classify.mockReturnValueOnce({ kind: "transient", reasonCode: "network" });
     const errorChild = new MockChild();
     installSpawn(errorChild);
-    const errorPromise = installGlobalSpec("latest");
+    const errorPromise = withPlatform("win32", () => installGlobalSpec("latest"));
     errorChild.emit("error", new Error("spawn failed"));
     await expect(errorPromise).resolves.toMatchObject({
       ok: false,
@@ -491,7 +510,9 @@ describe("core update helpers", () => {
     const failChild = new MockChild();
     installSpawn(failChild);
     const installOutput: string[] = [];
-    const failPromise = installGlobalSpec("latest", { output: (chunk) => installOutput.push(chunk) });
+    const failPromise = withPlatform("win32", () =>
+      installGlobalSpec("latest", { output: (chunk) => installOutput.push(chunk) }),
+    );
     failChild.stderr.emit("data", Buffer.from("line1\nline2\nline3\nline4\n"));
     failChild.emit("exit", 1, null);
     const failResult = await failPromise;
@@ -507,7 +528,7 @@ describe("core update helpers", () => {
 
     const timeoutChild = new MockChild();
     installSpawn(timeoutChild);
-    const timeoutPromise = installGlobalSpec("latest");
+    const timeoutPromise = withPlatform("win32", () => installGlobalSpec("latest"));
     timeoutChild.emit("exit", null, "SIGTERM");
     await expect(timeoutPromise).resolves.toMatchObject({
       ok: false,
@@ -526,7 +547,7 @@ describe("core update helpers", () => {
     });
     const { installGlobalSpec } = await import("../core/update.js");
 
-    await expect(installGlobalSpec("latest")).resolves.toEqual({
+    await expect(withPlatform("win32", () => installGlobalSpec("latest"))).resolves.toEqual({
       ok: false,
       mode: "global",
       reason: "spawn EINVAL",
