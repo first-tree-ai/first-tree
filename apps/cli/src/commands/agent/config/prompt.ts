@@ -73,7 +73,7 @@ export function registerAgentConfigPromptCommands(config: Command): void {
     .option("-f, --file <path>", "Read prompt text from this file")
     .option("--force", "Override the assembled-briefing heading heuristic (the generated marker is never overridable)")
     .action(async (agentName: string, opts: { file?: string; force?: boolean }) => {
-      const text = await readPromptInput(opts.file);
+      const text = await readPromptInputForCommand(opts.file);
       guardAgainstAssembledBriefing(text, opts.force === true);
       await replaceInlineFragment(agentName, text);
     });
@@ -91,10 +91,25 @@ export function registerAgentConfigAppendPromptCommand(config: Command): void {
     .option("-f, --file <path>", "Read prompt text from this file")
     .option("--force", "Override the assembled-briefing heading heuristic")
     .action(async (agentName: string, opts: { file?: string; force?: boolean }) => {
-      const text = await readPromptInput(opts.file);
+      const text = await readPromptInputForCommand(opts.file);
       guardAgainstAssembledBriefing(text, opts.force === true);
       await replaceInlineFragment(agentName, text);
     });
+}
+
+async function readPromptInputForCommand(file: string | undefined): Promise<string> {
+  try {
+    return await readPromptInput(file);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error as Error & { code?: unknown }).code === "PROMPT_TOO_LARGE"
+    ) {
+      fail("PROMPT_TOO_LARGE", error.message, 2);
+    }
+    throw error;
+  }
 }
 
 /** Inline-fragment predicate — the binding rows `prompt set` owns. */
