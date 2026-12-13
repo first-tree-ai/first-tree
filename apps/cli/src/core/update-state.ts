@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type UpdateAttempt, updateAttemptSchema } from "@first-tree/shared";
 import { defaultHome } from "@first-tree/shared/config";
@@ -240,9 +240,10 @@ function lockIsStale(lockPath: string): boolean {
  * welcome handler) and must keep heartbeats and message handling live.
  *
  * Ownership is decided by reading the file back and confirming it records
- * OUR pid: two takeover racers can both complete their atomic renames, but
- * only one pid survives in the file, so only that racer claims the lock and
- * only that racer's release removes it.
+ * OUR pid. Takeover racers serialize through a separate guard lock so only
+ * one process may rename the stale lock at a time; the read-back happens
+ * inside that guard, so a racer cannot mistake its overwritten rename for
+ * ownership.
  */
 export async function acquireUpdateInstallLock(options?: {
   timeoutMs?: number;
@@ -254,6 +255,9 @@ export async function acquireUpdateInstallLock(options?: {
   const deadline = Date.now() + Math.max(0, timeoutMs);
   const payload = lockPayload();
   while (true) {
+    const guardPath = `${lockPath}.takeover.lock`;
+    const guard = await acquireTakeoverGuard(guardPath, deadline);
+    if (guard === null) return null;
     let claimed = false;
     try {
       // "wx": fail if the file exists — the only race-free primitive Node has.
@@ -271,23 +275,37 @@ export async function acquireUpdateInstallLock(options?: {
         claimed = true;
       }
     }
-    // The read-back decides ownership: a racer whose atomic rename lost
-    // reads the winner's pid here and keeps waiting. Only claimed files
-    // count — a pre-existing lock that already records our pid (same
-    // process holds it, or a previous crash left our pid behind) must not
-    // hand out a second lock to this process.
-    if (claimed && lockHolderPid(lockPath) === process.pid) {
-      return {
-        release: () => {
-          // Only remove the file while it still records our pid — a stalled
-          // holder whose lock was taken over must not delete the new
-          // owner's lock.
-          if (lockHolderPid(lockPath) === process.pid) rmSyncSafe(lockPath);
-        },
-      };
+    try {
+      if (claimed && lockHolderPid(lockPath) === process.pid) {
+        return {
+          release: () => {
+            if (lockHolderPid(lockPath) === process.pid) rmSyncSafe(lockPath);
+          },
+        };
+      }
+    } finally {
+      guard.release();
     }
     if (Date.now() >= deadline) return null;
     await sleep(250);
+  }
+}
+
+async function acquireTakeoverGuard(guardPath: string, deadline: number): Promise<{ release: () => void } | null> {
+  while (true) {
+    try {
+      const handle = openSync(guardPath, "wx", 0o600);
+      try {
+        writeFileSync(handle, `${JSON.stringify({ pid: process.pid })}\n`);
+      } finally {
+        closeSync(handle);
+      }
+      return { release: () => rmSyncSafe(guardPath) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (Date.now() >= deadline) return null;
+      await sleep(250);
+    }
   }
 }
 

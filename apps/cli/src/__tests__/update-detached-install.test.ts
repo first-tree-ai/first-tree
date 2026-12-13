@@ -416,6 +416,71 @@ describe("detached npm install (daemon self-update restart safety)", () => {
       expect(existsSync(lockPath)).toBe(false);
     }, 30_000);
 
+    it("elects exactly one winner across repeated multi-process dead-holder takeovers", async () => {
+      // Real multi-process regression for the guard-serialized takeover.
+      // Racers wait on a shared gate so they hit the stale lock together,
+      // hold the lock while their peers are acquiring, and report the PID
+      // each process believes owns it. One per-round winner is the only
+      // acceptable outcome.
+      const rounds = Number(process.env.UPDATE_LOCK_TEST_ROUNDS ?? 3);
+      const racers = Number(process.env.UPDATE_LOCK_TEST_RACERS ?? 4);
+      const spawnReal = await realSpawn();
+      const modulePath = new URL("../core/update-state.ts", import.meta.url).pathname;
+      const racerScript = `
+        import { readFileSync } from "node:fs";
+        import { acquireUpdateInstallLock } from ${JSON.stringify(modulePath)};
+        while (true) {
+          try { readFileSync(process.argv[2]); break; } catch { await new Promise((resolve) => setTimeout(resolve, 1)); }
+        }
+        const lock = await acquireUpdateInstallLock({ timeoutMs: 0, path: process.argv[1] });
+        if (lock) {
+          const start = Date.now();
+          while (Date.now() - start < 150) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          lock.release();
+        }
+        process.stdout.write(JSON.stringify({ winner: lock !== null, pid: process.pid }));
+        process.exit(0);
+      `;
+      for (let round = 0; round < rounds; round += 1) {
+        const lockPath = join(home, "state", `npm-install-${round}.lock`);
+        const startPath = join(home, "state", `npm-install-${round}.start`);
+        writeFileSync(
+          lockPath,
+          `${JSON.stringify({ pid: 4194303, acquiredAt: "2026-12-12T00:00:00.000Z" })}\n`,
+          "utf8",
+        );
+        const winnerPids: number[] = [];
+        const children = Array.from(
+          { length: racers },
+          (_, index) =>
+            new Promise<void>((resolve, reject) => {
+              const child = spawnReal(
+                process.execPath,
+                ["--import", "tsx", "--input-type=module", "-e", racerScript, lockPath, startPath],
+                {
+                  cwd: new URL("../../", import.meta.url).pathname,
+                  stdio: ["ignore", "pipe", "pipe"],
+                },
+              );
+              let out = "";
+              let err = "";
+              child.stdout.on("data", (chunk: Buffer) => (out += chunk));
+              child.stderr.on("data", (chunk: Buffer) => (err += chunk));
+              child.on("close", (code) => {
+                if (code !== 0) return reject(new Error(`racer ${index} exited ${code}: ${err}`));
+                const result = JSON.parse(out) as { winner: boolean; pid: number };
+                if (result.winner) winnerPids.push(result.pid);
+                resolve();
+              });
+            }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        writeFileSync(startPath, "go", "utf8");
+        await Promise.all(children);
+        expect(winnerPids, `round ${round} winner pids`).toHaveLength(1);
+      }
+    }, 30_000);
+
     it("keeps the event loop live while waiting behind a live holder", async () => {
       // The old implementation spun on sleepSync (Atomics.wait), which froze
       // the event loop: any timer scheduled before the acquire would never
