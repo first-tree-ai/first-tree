@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
 import {
   type AgentResourceBindingInput,
   type EffectiveResourceRow,
   findAssembledBriefingFingerprint,
+  PROMPT_RESOURCE_BODY_MAX_CHARS,
 } from "@first-tree/shared";
 import type { Command } from "commander";
 import { fail, success } from "../../../cli/output.js";
@@ -133,16 +134,62 @@ function describePromptRow(row: EffectiveResourceRow): string {
 }
 
 async function readPromptInput(file: string | undefined): Promise<string> {
-  if (file) return readFileSync(file, "utf-8");
+  if (file) return readBoundedFile(file);
   if (!process.stdin.isTTY) {
     return new Promise<string>((resolve, reject) => {
       const chunks: Buffer[] = [];
-      process.stdin.on("data", (c: Buffer) => chunks.push(c));
-      process.stdin.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
-      process.stdin.on("error", reject);
+      let total = 0;
+      const onData = (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > PROMPT_RESOURCE_BODY_MAX_CHARS) {
+          process.stdin.destroy();
+          reject(promptTooLargeError());
+          return;
+        }
+        chunks.push(chunk);
+      };
+      const onEnd = () => {
+        process.stdin.off("data", onData);
+        process.stdin.off("error", onError);
+        resolve(Buffer.concat(chunks).toString("utf-8"));
+      };
+      const onError = (error: Error) => {
+        process.stdin.off("data", onData);
+        process.stdin.off("end", onEnd);
+        reject(error);
+      };
+      process.stdin.on("data", onData);
+      process.stdin.once("end", onEnd);
+      process.stdin.once("error", onError);
     });
   }
   fail("MISSING_INPUT", "Provide -f <file> or pipe prompt text via stdin", 2);
+}
+
+function readBoundedFile(file: string): string {
+  const descriptor = openSync(file, "r");
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (total <= PROMPT_RESOURCE_BODY_MAX_CHARS) {
+      const buffer = Buffer.allocUnsafe(PROMPT_RESOURCE_BODY_MAX_CHARS + 1 - total);
+      const bytesRead = readSync(descriptor, buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > PROMPT_RESOURCE_BODY_MAX_CHARS) throw promptTooLargeError();
+      chunks.push(buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(descriptor);
+  }
+  return Buffer.concat(chunks).toString("utf-8");
+}
+
+function promptTooLargeError(): Error & { code: string; exitCode: number } {
+  return Object.assign(new Error(`PROMPT_TOO_LARGE: prompt exceeds ${PROMPT_RESOURCE_BODY_MAX_CHARS} bytes`), {
+    code: "PROMPT_TOO_LARGE",
+    exitCode: 2,
+  });
 }
 
 /**

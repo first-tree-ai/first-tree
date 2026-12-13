@@ -21,6 +21,15 @@ export const capabilityStateSchema = z.enum(["ok", "missing", "error"]);
 export type CapabilityState = z.infer<typeof capabilityStateSchema>;
 
 /**
+ * Capability keys are provider ids or a deliberately small set of future ids;
+ * the key cap bounds adversarial snapshots without changing the open-ended
+ * record type. Entry caps stay separate so the server can report a precise
+ * boundary while keeping unknown-provider compatibility.
+ */
+export const CLIENT_CAPABILITY_KEY_MAX_CHARS = 128;
+export const CLIENT_CAPABILITIES_MAX_ENTRIES = 128;
+
+/**
  * Which on-disk artifact backs the runtime:
  *   - "bundled": the SDK-bundled binary (the default the runtime spawns).
  *   - "path":    a system `claude` / `codex` found on PATH, in a well-known
@@ -108,7 +117,15 @@ export type CapabilityEntry = z.infer<typeof capabilityEntrySchema>;
  * lookups (`agents.runtime_provider ∈ keys(capabilities)`) treat the keys
  * as `RuntimeProvider` strings.
  */
-export const clientCapabilitiesSchema = z.record(z.string(), capabilityEntrySchema);
+export const clientCapabilitiesSchema = z
+  .record(z.string().min(1).max(CLIENT_CAPABILITY_KEY_MAX_CHARS), capabilityEntrySchema)
+  .superRefine((capabilities, ctx) => {
+    if (Object.keys(capabilities).length <= CLIENT_CAPABILITIES_MAX_ENTRIES) return;
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `Capabilities must contain at most ${CLIENT_CAPABILITIES_MAX_ENTRIES} entries.`,
+    });
+  });
 export type ClientCapabilities = z.infer<typeof clientCapabilitiesSchema>;
 
 export const updateClientCapabilitiesSchema = z.object({

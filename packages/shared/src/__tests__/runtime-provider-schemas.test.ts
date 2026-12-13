@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   CAPABILITY_STATES,
+  CLIENT_CAPABILITIES_MAX_ENTRIES,
+  CLIENT_CAPABILITY_KEY_MAX_CHARS,
   capabilityEntrySchema,
   clientCapabilitiesSchema,
   DEFAULT_RUNTIME_PROVIDER,
@@ -165,6 +167,24 @@ describe("clientCapabilitiesSchema + updateClientCapabilitiesSchema", () => {
   it("updateClientCapabilitiesSchema requires top-level `capabilities` field", () => {
     expect(() => updateClientCapabilitiesSchema.parse({})).toThrow();
     expect(() => updateClientCapabilitiesSchema.parse({ capabilities: {} })).not.toThrow();
+  });
+
+  it("bounds capability keys and entry count while keeping future providers valid", () => {
+    const entry = {
+      state: "ok",
+      available: true,
+      detectedAt: new Date().toISOString(),
+    };
+    const maxKey = "a".repeat(CLIENT_CAPABILITY_KEY_MAX_CHARS);
+    const tooLongKey = "a".repeat(CLIENT_CAPABILITY_KEY_MAX_CHARS + 1);
+    expect(clientCapabilitiesSchema.safeParse({ [maxKey]: entry }).success).toBe(true);
+    expect(clientCapabilitiesSchema.safeParse({ [tooLongKey]: entry }).success).toBe(false);
+
+    const entries = Object.fromEntries(
+      Array.from({ length: CLIENT_CAPABILITIES_MAX_ENTRIES }, (_, index) => [`provider-${index}`, entry]),
+    );
+    expect(clientCapabilitiesSchema.safeParse(entries).success).toBe(true);
+    expect(clientCapabilitiesSchema.safeParse({ ...entries, extra: entry }).success).toBe(false);
   });
 
   it("rejects malformed entries inside the capabilities map", () => {
