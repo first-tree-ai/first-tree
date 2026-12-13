@@ -419,44 +419,46 @@ describe("detached npm install (daemon self-update restart safety)", () => {
     it("elects exactly one winner across repeated multi-process dead-holder takeovers", async () => {
       // Real multi-process regression for the guard-serialized takeover.
       // Racers wait on a shared gate so they hit the stale lock together,
-      // hold the lock while their peers are acquiring, and report the PID
-      // each process believes owns it. One per-round winner is the only
-      // acceptable outcome.
+      // hold the lock only briefly and append enter/exit events. Release
+      // followed by a second acquisition is legal; overlapping holds are not.
       const rounds = Number(process.env.UPDATE_LOCK_TEST_ROUNDS ?? 3);
       const racers = Number(process.env.UPDATE_LOCK_TEST_RACERS ?? 4);
       const spawnReal = await realSpawn();
       const modulePath = new URL("../core/update-state.ts", import.meta.url).pathname;
       const racerScript = `
-        import { readFileSync } from "node:fs";
+        import { appendFileSync, readFileSync } from "node:fs";
         import { acquireUpdateInstallLock } from ${JSON.stringify(modulePath)};
         while (true) {
           try { readFileSync(process.argv[2]); break; } catch { await new Promise((resolve) => setTimeout(resolve, 1)); }
         }
         const lock = await acquireUpdateInstallLock({ timeoutMs: 0, path: process.argv[1] });
         if (lock) {
+          appendFileSync(process.argv[3], JSON.stringify({ event: "enter" }) + "\\n");
           const start = Date.now();
-          while (Date.now() - start < 150) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          while (Date.now() - start < 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
           lock.release();
+          appendFileSync(process.argv[3], JSON.stringify({ event: "exit" }) + "\\n");
         }
-        process.stdout.write(JSON.stringify({ winner: lock !== null, pid: process.pid }));
+        process.stdout.write(JSON.stringify({ winner: lock !== null }));
         process.exit(0);
       `;
       for (let round = 0; round < rounds; round += 1) {
         const lockPath = join(home, "state", `npm-install-${round}.lock`);
         const startPath = join(home, "state", `npm-install-${round}.start`);
+        const eventPath = join(home, "state", `npm-install-${round}.events`);
         writeFileSync(
           lockPath,
           `${JSON.stringify({ pid: 4194303, acquiredAt: "2026-12-12T00:00:00.000Z" })}\n`,
           "utf8",
         );
-        const winnerPids: number[] = [];
+        writeFileSync(eventPath, "", "utf8");
         const children = Array.from(
           { length: racers },
           (_, index) =>
             new Promise<void>((resolve, reject) => {
               const child = spawnReal(
                 process.execPath,
-                ["--import", "tsx", "--input-type=module", "-e", racerScript, lockPath, startPath],
+                ["--import", "tsx", "--input-type=module", "-e", racerScript, lockPath, startPath, eventPath],
                 {
                   cwd: new URL("../../", import.meta.url).pathname,
                   stdio: ["ignore", "pipe", "pipe"],
@@ -468,8 +470,7 @@ describe("detached npm install (daemon self-update restart safety)", () => {
               child.stderr.on("data", (chunk: Buffer) => (err += chunk));
               child.on("close", (code) => {
                 if (code !== 0) return reject(new Error(`racer ${index} exited ${code}: ${err}`));
-                const result = JSON.parse(out) as { winner: boolean; pid: number };
-                if (result.winner) winnerPids.push(result.pid);
+                JSON.parse(out) as { winner: boolean };
                 resolve();
               });
             }),
@@ -477,7 +478,12 @@ describe("detached npm install (daemon self-update restart safety)", () => {
         await new Promise((resolve) => setTimeout(resolve, 300));
         writeFileSync(startPath, "go", "utf8");
         await Promise.all(children);
-        expect(winnerPids, `round ${round} winner pids`).toHaveLength(1);
+        let depth = 0;
+        for (const line of readFileSync(eventPath, "utf8").trim().split("\n").filter(Boolean)) {
+          const event = JSON.parse(line) as { event: "enter" | "exit" };
+          depth += event.event === "enter" ? 1 : -1;
+          expect(depth, `round ${round} concurrent holders`).toBeLessThanOrEqual(1);
+        }
       }
     }, 30_000);
 

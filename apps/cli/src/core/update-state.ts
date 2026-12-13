@@ -240,10 +240,9 @@ function lockIsStale(lockPath: string): boolean {
  * welcome handler) and must keep heartbeats and message handling live.
  *
  * Ownership is decided by reading the file back and confirming it records
- * OUR pid. Takeover racers serialize through a separate guard lock so only
- * one process may rename the stale lock at a time; the read-back happens
- * inside that guard, so a racer cannot mistake its overwritten rename for
- * ownership.
+ * OUR pid. Racers serialize through a separate guard lock so only one
+ * process may rename the stale lock at a time, and the guard stays with the
+ * lock until release so another takeover cannot start during the install.
  */
 export async function acquireUpdateInstallLock(options?: {
   timeoutMs?: number;
@@ -258,33 +257,34 @@ export async function acquireUpdateInstallLock(options?: {
     const guardPath = `${lockPath}.takeover.lock`;
     const guard = await acquireTakeoverGuard(guardPath, deadline);
     if (guard === null) return null;
-    let claimed = false;
+    let releaseGuard = true;
     try {
-      // "wx": fail if the file exists — the only race-free primitive Node has.
-      writeFileSync(lockPath, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
-      claimed = true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (lockIsStale(lockPath)) {
-        // Replace the file in one atomic rename; the read-back below
-        // decides which racer actually won.
-        const tmp = `${lockPath}.${process.pid}.takeover`;
-        rmSyncSafe(tmp);
-        writeFileSync(tmp, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
-        renameSync(tmp, lockPath);
+      let claimed = false;
+      try {
+        // "wx": fail if the file exists — the only race-free primitive Node has.
+        writeFileSync(lockPath, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
         claimed = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (lockIsStale(lockPath)) {
+          const tmp = `${lockPath}.${process.pid}.takeover`;
+          rmSyncSafe(tmp);
+          writeFileSync(tmp, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
+          renameSync(tmp, lockPath);
+          claimed = true;
+        }
       }
-    }
-    try {
       if (claimed && lockHolderPid(lockPath) === process.pid) {
+        releaseGuard = false;
         return {
           release: () => {
             if (lockHolderPid(lockPath) === process.pid) rmSyncSafe(lockPath);
+            guard.release();
           },
         };
       }
     } finally {
-      guard.release();
+      if (releaseGuard) guard.release();
     }
     if (Date.now() >= deadline) return null;
     await sleep(250);
@@ -300,7 +300,11 @@ async function acquireTakeoverGuard(guardPath: string, deadline: number): Promis
       } finally {
         closeSync(handle);
       }
-      return { release: () => rmSyncSafe(guardPath) };
+      return {
+        release: () => {
+          if (lockHolderPid(guardPath) === process.pid) rmSyncSafe(guardPath);
+        },
+      };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       if (Date.now() >= deadline) return null;
