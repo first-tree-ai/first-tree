@@ -23,13 +23,20 @@
 //      behavior that journal-append alone gives). Keep it in sync via
 //      `pnpm --filter @first-tree/server db:generate`, which now invokes
 //      scripts/sync-migration-head.mjs.
-//   4. Every new journal entry vs. origin/main has idx > max(main idx) —
+//   4. Every published .sql and snapshot file matches the SHA-256 recorded in
+//      artifact-hashes.json. The manifest is the only override surface:
+//      changing a hash is an explicit, reviewed change to this repository.
+//      Once the manifest exists on the comparison base, an entry removed from
+//      that base manifest is also rejected; a missing base manifest means the
+//      branch is bootstrapping the guard.
+//   5. Every new journal entry vs. origin/main has idx > max(main idx) —
 //      i.e. PRs may only append migrations, never reuse or rewrite a
 //      number already on main. When the comparison base isn't available
 //      (e.g. workflow_dispatch without a fetched main), the cross-branch
 //      check is skipped with a warning and the local checks still run.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +46,8 @@ const drizzleDir = resolve(repoRoot, "packages/server/drizzle");
 const metaDir = resolve(drizzleDir, "meta");
 const journalPath = resolve(drizzleDir, "meta/_journal.json");
 const journalRelPath = "packages/server/drizzle/meta/_journal.json";
+const hashesPath = resolve(drizzleDir, "artifact-hashes.json");
+const hashesRelPath = "packages/server/drizzle/artifact-hashes.json";
 const latestPath = resolve(drizzleDir, "LATEST");
 const latestRelPath = "packages/server/drizzle/LATEST";
 const zeroUuid = "00000000-0000-0000-0000-000000000000";
@@ -235,6 +244,102 @@ function readMainJournal() {
   };
 }
 
+function readHashes(source) {
+  let raw;
+  try {
+    raw = source.read();
+  } catch (err) {
+    fail(`${source.label}: cannot read artifact hash manifest (${err.message})`);
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    fail(`${source.label}: artifact hash manifest is not valid JSON (${err.message})`);
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    fail(`${source.label}: artifact hash manifest must be a JSON object`);
+    return null;
+  }
+  for (const [name, hash] of Object.entries(parsed)) {
+    if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
+      fail(`${source.label}: invalid SHA-256 for ${name}`);
+    }
+  }
+  return parsed;
+}
+
+function artifactHashes() {
+  const hashes = {};
+  for (const name of readdirSync(drizzleDir).filter((name) => name.endsWith(".sql"))) {
+    hashes[name] = createHash("sha256")
+      .update(readFileSync(resolve(drizzleDir, name)))
+      .digest("hex");
+  }
+  for (const name of readdirSync(metaDir).filter((name) => /^\d{4}_snapshot\.json$/.test(name))) {
+    hashes[`meta/${name}`] = createHash("sha256")
+      .update(readFileSync(resolve(metaDir, name)))
+      .digest("hex");
+  }
+  return hashes;
+}
+
+function validateArtifactHashes(base) {
+  let baseHasManifest = true;
+  try {
+    execFileSync("git", ["cat-file", "-e", `${base}:${hashesRelPath}`]);
+  } catch {
+    baseHasManifest = false;
+    console.warn(`warn: ${base}:${hashesRelPath} is not available; bootstrapping the hash manifest on this branch.`);
+  }
+
+  const headHashes = readHashes({
+    label: hashesRelPath,
+    read: () => readFileSync(hashesPath, "utf8"),
+  });
+  if (!headHashes) return;
+
+  const actual = artifactHashes();
+  for (const [name, expected] of Object.entries(headHashes)) {
+    if (!(name in actual)) {
+      fail(`${hashesRelPath}: hash entry ${name} has no matching file on HEAD`);
+    } else if (actual[name] !== expected) {
+      fail(`${hashesRelPath}: ${name} hash is ${expected} but HEAD has ${actual[name]}`);
+    }
+  }
+  for (const name of Object.keys(actual)) {
+    if (!(name in headHashes)) {
+      fail(`${hashesRelPath}: missing hash for ${name}`);
+    }
+  }
+
+  let mainHashes;
+  if (!baseHasManifest) return;
+  try {
+    mainHashes = readHashes({
+      label: `${base}:${hashesRelPath}`,
+      read: () => execFileSync("git", ["show", `${base}:${hashesRelPath}`], { encoding: "utf8" }),
+    });
+  } catch {
+    fail(`${base}:${hashesRelPath}: cannot read published hash manifest`);
+    return;
+  }
+  if (!mainHashes) return;
+
+  for (const [name, hash] of Object.entries(mainHashes)) {
+    if (!(name in headHashes)) {
+      fail(`${name}: published migration hash is missing from HEAD's ${hashesRelPath}`);
+    } else if (headHashes[name] !== hash) {
+      fail(
+        `${name}: published migration hash changed from ${hash} (${base}) to ${headHashes[name]} (HEAD); ` +
+          "historical migrations are immutable — use a new migration file",
+      );
+    }
+  }
+}
+
 const headEntries = readJournal({
   label: journalRelPath,
   read: () => readFileSync(journalPath, "utf8"),
@@ -245,6 +350,7 @@ if (headEntries) {
   validateFilesMatchJournal(headEntries);
   validateLatestSentinel(headEntries);
   validateSnapshotLinearity(headEntries);
+  validateArtifactHashes(process.env.MIGRATION_CHECK_BASE_REF ?? "origin/main");
 
   const mainSource = readMainJournal();
   if (!mainSource.skipped) {

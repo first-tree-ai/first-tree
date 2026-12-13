@@ -418,7 +418,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          # The migration guard reads published migration bytes from
+          # origin/main to verify their hashes have not changed.
+          fetch-depth: 0
       - name: Fetch main for cross-branch comparison
         # Only PR runs need to compare HEAD against main. On push-to-main
         # the local contiguity check is sufficient (a duplicate idx that
