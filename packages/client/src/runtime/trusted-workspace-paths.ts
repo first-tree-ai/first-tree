@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, parse, resolve, sep } from "node:path";
 import { defaultHome } from "@first-tree/shared/config";
 
 function errorCode(error: unknown): string | undefined {
@@ -10,10 +10,35 @@ function errorCode(error: unknown): string | undefined {
 }
 
 /**
- * Canonical form of the daemon-owned state anchor (`FIRST_TREE_HOME`, the
- * parent of `data/`, `config/`, `logs/` — and therefore of every agent
- * workspace `<data>/workspaces/<agent>` and legacy per-chat dir
- * `<workspaceRoot>/<chatId>`).
+ * Canonical form of a path that may not exist yet: realpath the longest
+ * existing, resolvable ancestor and keep a missing tail literal. Applied
+ * identically to both sides of the anchor comparison (#2449): a workspace path
+ * only reaches the comparison once it exists (so this is its realpath, with no
+ * missing tail), while `FIRST_TREE_HOME` may still be uncreated on first boot.
+ * A segment that is unresolvable for any other reason (not a directory,
+ * unreadable, a link loop) also stays literal — a literal spelling cannot
+ * contain a canonical path, so the comparison then fails closed.
+ */
+function canonicalizeExistingPrefix(path: string): string {
+  let existing = path;
+  const missing: string[] = [];
+  while (true) {
+    try {
+      return join(realpathSync(existing), ...missing);
+    } catch {
+      // Ancestor not resolvable yet; retry one level up.
+    }
+    const parent = dirname(existing);
+    if (parent === existing) return path;
+    missing.unshift(basename(existing));
+    existing = parent;
+  }
+}
+
+/**
+ * Canonical form of the daemon-owned state anchor (`FIRST_TREE_HOME`), the
+ * trust boundary for every agent workspace (`<data>/workspaces/<agent>`) and
+ * legacy per-chat dir (`<workspaceRoot>/<chatId>`).
  *
  * first-tree#2449 (Half A): `FIRST_TREE_HOME` is routinely spelled through an
  * OS alias on macOS (`/tmp` vs `/private/tmp`, `/var/folders/…` vs
@@ -22,13 +47,7 @@ function errorCode(error: unknown): string | undefined {
  * agent workspace under such a prefix was refused outright — even though
  * nothing about it is attacker-controlled. The anchor is the trust boundary:
  * above it, realpath may legitimately differ (OS aliases); at or below it,
- * the canonical location must still land inside the anchor and every
- * component below is still checked.
- *
- * Realpath of a not-yet-existing anchor is impossible (first boot), so the
- * resolved literal path stands in — component creation still goes through
- * `ensureTrustedWorkspaceRoot`'s per-component mkdir + verify loop, which
- * builds below the anchor's canonical form anyway.
+ * every component is still checked (see `symlinkIntoAnchor`).
  *
  * Lazy call at use time (never module-load): `FIRST_TREE_HOME` is set by the
  * CLI channel-env side effect before client code runs; a top-level const
@@ -36,12 +55,7 @@ function errorCode(error: unknown): string | undefined {
  * `apps/cli/src/__tests__/no-toplevel-default-home-const.test.ts`).
  */
 function trustedAnchor(): string {
-  const anchor = resolve(defaultHome());
-  try {
-    return realpathSync(anchor);
-  } catch {
-    return anchor;
-  }
+  return canonicalizeExistingPrefix(resolve(defaultHome()));
 }
 
 /**
@@ -56,6 +70,28 @@ function canonicalIsInsideAnchor(canonical: string, anchor: string): boolean {
   return canonical === anchor || canonical.startsWith(anchor + sep);
 }
 
+/**
+ * The first symlinked component of `absolute` whose target is at or inside the
+ * anchor, or undefined. Issue #2449 option 1: every workspace-path component
+ * at or below the anchor is still compared with lstat. A link there re-opens
+ * the SEC-003 write-follow surface even when its target stays inside the
+ * anchor (e.g. one agent's workspace linking into another agent's runtime
+ * dir), so it stays refused. Components strictly above the anchor (the OS
+ * aliases themselves, operator links above `FIRST_TREE_HOME`) resolve outside
+ * the anchor by construction and are the only spelling difference the anchor
+ * comparison accepts.
+ */
+function symlinkIntoAnchor(absolute: string, anchor: string): string | undefined {
+  let prefix = parse(absolute).root;
+  for (const name of absolute.slice(prefix.length).split(sep)) {
+    prefix = join(prefix, name);
+    if (lstatSync(prefix).isSymbolicLink() && canonicalIsInsideAnchor(realpathSync(prefix), anchor)) {
+      return prefix;
+    }
+  }
+  return undefined;
+}
+
 export function requireTrustedDirectory(path: string, label: string): string {
   const absolute = resolve(path);
   const stat = lstatSync(absolute);
@@ -63,8 +99,12 @@ export function requireTrustedDirectory(path: string, label: string): string {
     throw new Error(`${label} must be a real directory and must not be a symlink: ${absolute}`);
   }
   const canonical = realpathSync(absolute);
-  if (canonical !== absolute && !canonicalIsInsideAnchor(canonical, trustedAnchor())) {
-    throw new Error(`${label} must not traverse a symlinked or aliased ancestor: ${absolute}`);
+  if (canonical !== absolute) {
+    const anchor = trustedAnchor();
+    const linked = symlinkIntoAnchor(absolute, anchor);
+    if (linked !== undefined || !canonicalIsInsideAnchor(canonical, anchor)) {
+      throw new Error(`${label} must not traverse a symlinked or aliased ancestor: ${linked ?? absolute}`);
+    }
   }
   return canonical;
 }

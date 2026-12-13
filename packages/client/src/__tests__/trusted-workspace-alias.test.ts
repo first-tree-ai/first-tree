@@ -1,196 +1,218 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourcePublicationLock } from "../runtime/context-source.js";
 import {
   atomicWriteTrustedFile,
   ensureTrustedWorkspaceRoot,
   requireTrustedDirectory,
 } from "../runtime/trusted-workspace-paths.js";
+import { acquireAgentHome } from "../runtime/workspace.js";
 
 /**
- * first-tree#2449 Half A: `FIRST_TREE_HOME` spelled through an OS alias
- * (`/tmp` vs `/private/tmp`, `/var/folders/…` vs `/private/var/…`) used to be
- * refused outright by the strict `realpath === resolve` predicate. The fix
- * anchors the comparison at the daemon-owned state root
- * (`<FIRST_TREE_HOME>/data`): above the anchor, realpath may differ (OS
- * aliases); below it, every symlink escape must still be refused.
+ * first-tree#2449 Half A: `FIRST_TREE_HOME` spelled through an alias (`/tmp`
+ * vs `/private/tmp`, `/var/folders/…` vs `/private/var/folders/…`, or an
+ * operator link above the home) used to be refused outright by the strict
+ * `realpath === resolve` predicate. The fix anchors the comparison at
+ * `FIRST_TREE_HOME`: above the anchor, realpath may differ; at or below it,
+ * every symlinked component must still be refused.
+ *
+ * The same suite runs twice: against the macOS OS alias when one exists, and
+ * against a symlink this file plants above the home (the issue's
+ * `~/work -> /Volumes/work` shape), so Linux CI exercises the predicate too.
  *
  * The 3 negative cases mirror the issue report's "must keep failing" set:
  *  1. a symlink planted INSIDE the anchored tree is still refused,
  *  2. a path that only looks anchored (canonical escapes the anchor) is refused,
- *  3. atomicWriteTrustedFile still refuses to traverse a planted link.
- * Plus a cross case: alias normalization must not let an aliased parent carry
- * an escaping symlink past the check.
+ *  3. atomicWriteTrustedFile still refuses to publish through a planted link.
+ * Cross cases pin the rest of the #1609 surface: a link inside the anchor
+ * whose target is also inside is refused (no cross-workspace redirect), and a
+ * link outside the anchor reached around it into the tree is refused.
  */
-describe("trusted workspace paths under an aliased anchor (#2449 Half A)", () => {
-  let home: string;
-  let originalHome: string | undefined;
 
-  beforeEach(() => {
-    originalHome = process.env.FIRST_TREE_HOME;
-    // vitest.setup.ts pins TMPDIR to the canonical /private/var spelling so
-    // ordinary fixtures don't accidentally exercise the alias path. This
-    // file tests the alias path ON PURPOSE: build the home under an aliased
-    // prefix (/tmp → /private/tmp on macOS; fallback /var → /private/var).
-    // The env var FIRST_TREE_HOME then carries the alias exactly as an
-    // operator's `FIRST_TREE_HOME=/tmp/ft` would.
-    const aliasRoot = existsSync("/tmp") && realpathSync("/tmp") === "/private/tmp" ? "/tmp" : "/var";
-    home = mkdtempSync(join(aliasRoot, "ft-alias-anchor-"));
-    mkdirSync(join(home, "data"), { recursive: true });
-    vi.stubEnv("FIRST_TREE_HOME", home);
-  });
+/** Refusals shared by a symlinked final component and a traversed ancestor. */
+const UNTRUSTED =
+  /must not traverse a symlinked or aliased ancestor|must be a real directory and must not be a symlink/;
 
-  afterEach(() => {
-    if (originalHome === undefined) delete process.env.FIRST_TREE_HOME;
-    else process.env.FIRST_TREE_HOME = originalHome;
-    vi.unstubAllEnvs();
-    rmSync(home, { recursive: true, force: true });
-  });
+const scratch = realpathSync(tmpdir());
 
-  /** The same directory spelled through an alias when one exists. */
-  function aliased(path: string): string {
-    const canonical = realpathSync(path);
-    for (const [alias, real] of [
-      ["/tmp", "/private/tmp"],
-      ["/var", "/private/var"],
-    ] as const) {
-      if (canonical === real || canonical.startsWith(`${real}/`)) {
-        return join(alias, canonical.slice(real.length + 1));
-      }
+const OUTSIDE_PREFIX = "ft-anchor-outside-";
+
+function anchorSuite(kind: string, aliasedRoot: string, canonicalRoot: string): void {
+  describe(`${kind}: trusted workspace paths under an aliased anchor (#2449 Half A)`, () => {
+    let home: string;
+    let outsideDirs: string[];
+
+    /**
+     * vitest.setup.ts pins TMPDIR to a canonical spelling so ordinary fixtures
+     * never cross a symlink. This suite crosses one ON PURPOSE: the home is
+     * created under the aliased root, so `FIRST_TREE_HOME` carries the alias
+     * exactly as an operator's `FIRST_TREE_HOME=/tmp/ft` would.
+     */
+    beforeEach(() => {
+      home = mkdtempSync(join(aliasedRoot, "ft-anchor-home-"));
+      outsideDirs = [];
+      vi.stubEnv("FIRST_TREE_HOME", home);
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+      for (const dir of outsideDirs) rmSync(dir, { recursive: true, force: true });
+    });
+
+    /** A directory outside the anchor, for escape targets. */
+    function outsideDir(): string {
+      const dir = mkdtempSync(join(scratch, OUTSIDE_PREFIX));
+      outsideDirs.push(dir);
+      return dir;
     }
-    // No alias on this platform — exercise the same code path via the real
-    // spelling; the red→green cases still validate the anchor logic itself.
-    return canonical;
-  }
 
-  it("accepts a workspace under an aliased FIRST_TREE_HOME (red → green)", () => {
-    const workspace = join(aliased(home), "workspaces", "agent-a");
-    // On macOS this path's realpath differs from its literal spelling —
-    // the exact shape the old predicate refused. Prove the alias is live
-    // before asserting the acceptance (else the case is vacuous).
-    expect(realpathSync(home)).not.toBe(home);
-    expect(() => ensureTrustedWorkspaceRoot(workspace)).not.toThrow();
-    // The tree was created (canonical form on disk) and the workspace is
-    // accepted when spelled through the alias again.
-    expect(existsSync(join(realpathSync(workspace)))).toBe(true);
-    expect(requireTrustedDirectory(workspace, "Agent workspace root")).toBe(realpathSync(workspace));
-  });
+    /** The alias spelling of a path that lives under the canonical root. */
+    function aliased(path: string): string {
+      const canonical = realpathSync(path);
+      return join(aliasedRoot, canonical.slice(canonicalRoot.length + 1));
+    }
 
-  it("accepts a nested publication write under the aliased home (red → green)", () => {
-    const workspace = join(aliased(home), "workspaces", "agent-b");
-    ensureTrustedWorkspaceRoot(workspace);
-    // The runtime dir mirrors acquireAgentHome → ensureWorkspaceRuntimeDir:
-    // trusted root first, then a marker dir created under it, then a
-    // trusted-file publication through the canonical parent.
-    const runtimeDir = join(workspace, ".first-tree-workspace");
-    mkdirSync(runtimeDir, { mode: 0o700 });
-    expect(() => atomicWriteTrustedFile(join(runtimeDir, "AGENTS.md"), "# briefing\n")).not.toThrow();
-    expect(existsSync(join(runtimeDir, "AGENTS.md"))).toBe(true);
-  });
+    it("accepts a workspace under an aliased FIRST_TREE_HOME (red → green)", () => {
+      // The home path's realpath differs from its spelling — the exact shape
+      // the old predicate refused. Prove the alias is live before asserting.
+      expect(realpathSync(home)).not.toBe(home);
+      const workspace = join(home, "data", "workspaces", "agent-a");
 
-  it("accepts an aliased ANCESTOR above an existing workspace root (red → green)", () => {
-    const canonicalWorkspace = join(home, "workspaces", "agent-c");
-    mkdirSync(canonicalWorkspace, { recursive: true });
-    // Spelling only the ancestor portion through the alias.
-    expect(() => requireTrustedDirectory(aliased(canonicalWorkspace), "Agent workspace root")).not.toThrow();
-  });
+      expect(() => ensureTrustedWorkspaceRoot(workspace)).not.toThrow();
+      expect(realpathSync(workspace)).toBe(join(realpathSync(home), "data", "workspaces", "agent-a"));
+      expect(requireTrustedDirectory(workspace, "Agent workspace root")).toBe(realpathSync(workspace));
+    });
 
-  it("keeps refusing a symlink planted INSIDE the anchored tree", () => {
-    const workspaces = join(home, "workspaces");
-    mkdirSync(join(workspaces, "real"), { recursive: true });
-    symlinkSync(join(workspaces, "real"), join(workspaces, "linked"));
-    const escaped = join(aliased(workspaces), "linked", "workspace");
+    it("accepts a nested publication write under the aliased home (red → green)", () => {
+      const workspace = join(home, "data", "workspaces", "agent-b");
+      ensureTrustedWorkspaceRoot(workspace);
+      // Mirrors acquireAgentHome → ensureWorkspaceRuntimeDir → publication.
+      const runtimeDir = join(workspace, ".first-tree-workspace");
+      mkdirSync(runtimeDir, { mode: 0o700 });
 
-    // The planted link's own component fails the lstat check ("must be a
-    // real directory") — a stronger refusal than the ancestor comparison,
-    // and the escape never lands on disk either way.
-    expect(() => ensureTrustedWorkspaceRoot(escaped)).toThrow(
-      /must not traverse a symlinked or aliased ancestor|must be a real directory and must not be a symlink/,
-    );
-    expect(existsSync(join(workspaces, "real", "workspace"))).toBe(false);
-  });
+      expect(() => atomicWriteTrustedFile(join(runtimeDir, "AGENTS.md"), "# briefing\n")).not.toThrow();
+      expect(existsSync(join(realpathSync(workspace), ".first-tree-workspace", "AGENTS.md"))).toBe(true);
+    });
 
-  it("keeps refusing a path that only LOOKS anchored: alias spelling with a canonical outside the anchor", () => {
-    // An aliased prefix pointing OUTSIDE the anchored tree: a directory
-    // whose literal spelling passes under the anchor string but whose
-    // canonical form escapes the anchor (symlinked middle component).
-    const outside = mkdtempSync(join(realpathSync(tmpdir()), "ft-alias-outside-"));
-    try {
+    it("accepts an aliased ANCESTOR above an existing workspace root (red → green)", () => {
+      const canonicalWorkspace = join(realpathSync(home), "data", "workspaces", "agent-c");
+      mkdirSync(canonicalWorkspace, { recursive: true });
+
+      expect(() => requireTrustedDirectory(aliased(canonicalWorkspace), "Agent workspace root")).not.toThrow();
+    });
+
+    it("keeps refusing a symlink planted INSIDE the anchored tree", () => {
+      const workspaces = join(home, "workspaces");
+      mkdirSync(join(workspaces, "real"), { recursive: true });
+      symlinkSync(join(workspaces, "real"), join(workspaces, "linked"));
+
+      expect(() => ensureTrustedWorkspaceRoot(join(workspaces, "linked", "workspace"))).toThrow(UNTRUSTED);
+      expect(existsSync(join(workspaces, "real", "workspace"))).toBe(false);
+    });
+
+    it("keeps refusing a path whose canonical form escapes the anchor", () => {
+      const outside = outsideDir();
+      mkdirSync(join(outside, "deep", "workspace"), { recursive: true });
       const workspaces = join(home, "workspaces");
       mkdirSync(workspaces, { recursive: true });
       symlinkSync(outside, join(workspaces, "escape"));
-      const planted = join(aliased(workspaces), "escape", "payload");
 
-      expect(() => ensureTrustedWorkspaceRoot(planted)).toThrow(
-        /must not traverse a symlinked or aliased ancestor|must be a real directory/,
-      );
+      // Reaches the containment branch: the final component is a real dir,
+      // but its canonical location is outside the anchor.
+      expect(() =>
+        requireTrustedDirectory(join(workspaces, "escape", "deep", "workspace"), "Agent workspace root"),
+      ).toThrow(/must not traverse a symlinked or aliased ancestor/);
+      expect(() => ensureTrustedWorkspaceRoot(join(workspaces, "escape", "payload"))).toThrow(UNTRUSTED);
       expect(existsSync(join(outside, "payload"))).toBe(false);
-    } finally {
-      rmSync(outside, { recursive: true, force: true });
-    }
-  });
+    });
 
-  it("keeps atomicWriteTrustedFile refusing to publish through a planted link", () => {
-    const outside = mkdtempSync(join(realpathSync(tmpdir()), "ft-alias-brief-"));
-    try {
-      const workspace = join(home, "workspaces", "agent-d");
+    it("keeps atomicWriteTrustedFile refusing to publish through a planted link", () => {
+      const outside = outsideDir();
+      const workspace = join(home, "data", "workspaces", "agent-d");
       mkdirSync(workspace, { recursive: true });
       symlinkSync(outside, join(workspace, ".first-tree-workspace"));
-      const runtimeDir = join(aliased(workspace), ".first-tree-workspace");
 
-      expect(() => atomicWriteTrustedFile(join(runtimeDir, "AGENTS.md"), "# briefing\n")).toThrow(
-        /must not traverse a symlinked or aliased ancestor|must be a real directory/,
-      );
+      expect(() =>
+        atomicWriteTrustedFile(join(workspace, ".first-tree-workspace", "AGENTS.md"), "# briefing\n"),
+      ).toThrow(UNTRUSTED);
       expect(existsSync(join(outside, "AGENTS.md"))).toBe(false);
-    } finally {
-      rmSync(outside, { recursive: true, force: true });
-    }
-  });
+    });
 
-  it("cross case: alias normalization does not carry an escaping symlink past the anchor check", () => {
-    // The subtle combination: the workspace is spelled through the OS alias
-    // AND contains a symlinked component. Normalizing the alias must not
-    // also swallow the escaping symlink — the canonical form must land
-    // outside the anchor and be refused.
-    const outside = mkdtempSync(join(realpathSync(tmpdir()), "ft-alias-cross-"));
-    try {
+    it("cross case: a link below the anchor pointing back INTO the anchor is refused", () => {
+      const victim = join(home, "data", "victim");
+      mkdirSync(join(victim, "ws"), { recursive: true });
       const workspaces = join(home, "workspaces");
       mkdirSync(workspaces, { recursive: true });
-      symlinkSync(outside, join(workspaces, "hop"));
-      // Alias spelling of an alias-traversing, symlink-carrying path.
-      const planted = join(aliased(workspaces), "hop", "deep", "workspace");
+      // Target is inside the anchor, so the containment check alone would let
+      // it through — the per-component lstat walk is what refuses it.
+      symlinkSync(victim, join(workspaces, "hop"));
 
-      expect(() => ensureTrustedWorkspaceRoot(planted)).toThrow(
-        /must not traverse a symlinked or aliased ancestor|must be a real directory/,
+      expect(() => requireTrustedDirectory(join(workspaces, "hop", "ws"), "Agent workspace root")).toThrow(
+        /must not traverse a symlinked or aliased ancestor/,
       );
-      expect(existsSync(join(outside, "deep"))).toBe(false);
-    } finally {
-      rmSync(outside, { recursive: true, force: true });
-    }
+      expect(() => ensureTrustedWorkspaceRoot(join(workspaces, "hop", "fresh"))).toThrow(UNTRUSTED);
+      expect(existsSync(join(victim, "fresh"))).toBe(false);
+    });
+
+    it("cross case: a link OUTSIDE the anchor reached around into it is refused", () => {
+      const workspace = join(home, "data", "workspaces", "agent-f");
+      mkdirSync(join(workspace, "sub"), { recursive: true });
+      const outside = outsideDir();
+      symlinkSync(workspace, join(outside, "into"));
+
+      expect(() => requireTrustedDirectory(join(outside, "into", "sub"), "Agent workspace root")).toThrow(
+        /must not traverse a symlinked or aliased ancestor/,
+      );
+    });
+
+    it("accepts both spellings of the same workspace once it exists", () => {
+      const workspace = join(home, "data", "workspaces", "agent-e");
+      ensureTrustedWorkspaceRoot(workspace);
+
+      expect(() => requireTrustedDirectory(workspace, "Agent workspace root")).not.toThrow();
+      expect(() => requireTrustedDirectory(aliased(workspace), "Agent workspace root")).not.toThrow();
+    });
+
+    it("acquires the agent home and takes the publication lock through the alias", async () => {
+      // Real callers from the issue: workspace.ts and context-source.ts.
+      const workspace = acquireAgentHome(join(home, "data", "workspaces", "agent-g"));
+      expect(existsSync(join(realpathSync(workspace), ".first-tree-workspace"))).toBe(true);
+
+      await expect(withSourcePublicationLock(workspace, async () => "ok")).resolves.toBe("ok");
+    });
+  });
+}
+
+const OS_ALIASES = [
+  ["/tmp", "/private/tmp"],
+  ["/var", "/private/var"],
+] as const;
+
+/** The first OS alias that is live on this platform (macOS), if any. */
+const osAlias = OS_ALIASES.map(([alias, real]) => ({ alias, real })).find(({ alias, real }) => {
+  try {
+    return lstatSync(alias).isSymbolicLink() && realpathSync(alias) === real;
+  } catch {
+    return false;
+  }
+});
+
+if (osAlias) anchorSuite(`OS alias ${osAlias.alias}`, osAlias.alias, osAlias.real);
+
+// Platform-independent twin of the OS-alias suite: a symlink above the home,
+// the issue's `~/work -> /Volumes/work` shape. Runs on Linux CI too.
+describe("planted symlink above the home", () => {
+  const real = mkdtempSync(join(scratch, "ft-anchor-real-"));
+  const link = `${real}-link`;
+  symlinkSync(real, link, "junction");
+
+  afterAll(() => {
+    unlinkSync(link);
+    rmSync(real, { recursive: true, force: true });
   });
 
-  it("cross case: alias above the anchor plus a symlink BELOW the anchor is still refused", () => {
-    const workspaces = join(home, "workspaces");
-    mkdirSync(join(workspaces, "inside"), { recursive: true });
-    symlinkSync(join(workspaces, "inside"), join(workspaces, "inside-link"));
-    // Path traverses the OS alias first, then a symlink INSIDE the anchored
-    // tree. The alias is fine; the symlink's own component still fails lstat.
-    const planted = join(aliased(workspaces), "inside-link", "workspace");
-    expect(() => ensureTrustedWorkspaceRoot(planted)).toThrow(
-      /must not traverse a symlinked or aliased ancestor|must be a real directory and must not be a symlink/,
-    );
-  });
-
-  it("anchors at the canonical data dir even when the anchor itself is aliased", () => {
-    // The anchor path is spelled through /tmp but resolved canonically:
-    // FIRST_TREE_HOME=/tmp/... (aliased) must still anchor workspaces
-    // created under the same tree spelled the real way.
-    const viaAlias = join(aliased(home), "workspaces", "agent-e");
-    ensureTrustedWorkspaceRoot(viaAlias);
-    // Now the same tree spelled canonically must also be accepted — both
-    // spellings canonicalize to the same anchor-relative location.
-    const viaReal = join(home, "workspaces", "agent-e");
-    expect(() => requireTrustedDirectory(viaReal, "Agent workspace root")).not.toThrow();
-  });
+  anchorSuite("symlinked parent", link, real);
 });
