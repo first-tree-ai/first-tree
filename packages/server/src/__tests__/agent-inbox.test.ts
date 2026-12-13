@@ -4,7 +4,7 @@ import { createTestAgent, useTestApp } from "./helpers.js";
 describe("Agent Inbox API", () => {
   const getApp = useTestApp();
 
-  it("polls inbox; first poll claims pending entries, subsequent poll is empty", async () => {
+  it("keeps pending entries unchanged when the debug GET reads the inbox", async () => {
     const app = getApp();
     const a1 = await createTestAgent(app, { name: "inbox-a1" });
     const a2 = await createTestAgent(app, { name: "inbox-a2" });
@@ -23,15 +23,15 @@ describe("Agent Inbox API", () => {
       receiverNames: [a2.agent.name],
     });
 
-    const pollRes = await a2.request("GET", "/api/v1/agent/inbox");
-    expect(pollRes.statusCode).toBe(200);
-    const entries = pollRes.json();
+    const firstRes = await a2.request("GET", "/api/v1/agent/inbox");
+    expect(firstRes.statusCode).toBe(200);
+    const entries = firstRes.json();
     expect(entries.length).toBeGreaterThanOrEqual(1);
+    expect(entries.every((entry: { status: string }) => entry.status === "pending")).toBe(true);
 
-    // GET /inbox claims pending entries (`pending → delivered`), so a follow-up
-    // poll without a WS-path ack returns 0 — the entries are in flight.
-    const pollRes2 = await a2.request("GET", "/api/v1/agent/inbox");
-    expect(pollRes2.json()).toHaveLength(0);
+    const secondRes = await a2.request("GET", "/api/v1/agent/inbox");
+    expect(secondRes.statusCode).toBe(200);
+    expect(secondRes.json()).toEqual(entries);
   });
 
   it("rejects unauthenticated inbox access", async () => {
