@@ -31,7 +31,7 @@ import {
   portableShimContents,
   resolvePortableInstallContext,
 } from "./portable-install-context.js";
-import { readDetachedInstallRecord } from "./update-state.js";
+import { acquireUpdateInstallLock, readDetachedInstallRecord } from "./update-state.js";
 
 /** Hard ceiling on a single `npm install -g` invocation (5 min). */
 const NPM_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -180,6 +180,8 @@ export type ExecuteUpdateResult =
 
 export type InstallGlobalSpecOptions = {
   output?: (chunk: string) => void;
+  /** How long to wait behind another process's npm-install lock (0 = fail fast). */
+  lockTimeoutMs?: number;
 };
 
 function writeInstallOutput(options: InstallGlobalSpecOptions | undefined, chunk: string): void {
@@ -658,12 +660,25 @@ export async function installPortableSpec(spec: string): Promise<ExecuteUpdateRe
   const metadataUrl = portableMetadataUrl(spec);
   if (typeof metadataUrl !== "string") return failPortable(metadataUrl.reason);
 
+  // Cross-process npm mutex: portable installs swap `current` and rewrite
+  // shims while the daemon's npm install may be reifying the same install
+  // roots; serialize across processes like the global path does.
+  const installLock = acquireUpdateInstallLock();
+  if (installLock === null) {
+    return failPortable(
+      "Another first-tree process is running an install (daemon self-update or another upgrade); retry after it finishes.",
+      true,
+      "npm_install_in_progress",
+    );
+  }
   try {
     const raw = await fetchPortableJson(metadataUrl);
     const parsed = spec === "latest" ? portableLatestSchema.parse(raw) : portableManifestSchema.parse(raw);
     return await installPortableMeta(parsed, platform);
   } catch (err) {
     return portableInstallFailure(err);
+  } finally {
+    installLock.release();
   }
 }
 
@@ -696,8 +711,40 @@ export async function fetchPortableLatestVersion(): Promise<VersionLookupResult>
  * version from the server and MUST install that exact version. The dist-tag
  * form remains for default `upgrade` fallback before server URL configuration
  * and for hidden compatibility with older operator scripts.
+ *
+ * Single-flight: one daemon process runs at most one `npm install -g` against
+ * the global prefix at a time. The detached install's state slot is a single
+ * file cleared at start (first-tree#2394), so a second concurrent call would
+ * clear the first install's completion record and start a second npm reifying
+ * the same prefix — the exact concurrency this fix exists to prevent. A call
+ * made while an install is in flight returns the in-flight promise so both
+ * callers observe the same outcome; the slot clears in `finally` regardless
+ * of success or failure.
+ *
+ * Cross-process: the daemon's detached install and an operator's
+ * `first-tree upgrade` are separate processes reifying the same global
+ * prefix. Both acquire the `<home>/state/npm-install.lock` file mutex
+ * (see update-state.acquireUpdateInstallLock) around the actual install —
+ * detached and tracked paths alike — so concurrent reify across processes
+ * is refused instead of corrupted.
  */
+let inFlightInstall: Promise<ExecuteUpdateResult> | null = null;
+
 export async function installGlobalSpec(
+  spec: string,
+  options?: InstallGlobalSpecOptions,
+): Promise<ExecuteUpdateResult> {
+  if (inFlightInstall !== null) {
+    return inFlightInstall;
+  }
+  const attempt = installGlobalSpecUnqueued(spec, options).finally(() => {
+    if (inFlightInstall === attempt) inFlightInstall = null;
+  });
+  inFlightInstall = attempt;
+  return attempt;
+}
+
+async function installGlobalSpecUnqueued(
   spec: string,
   options?: InstallGlobalSpecOptions,
 ): Promise<ExecuteUpdateResult> {
@@ -717,6 +764,28 @@ export async function installGlobalSpec(
       reason: "self-update disabled: this binary's channel does not publish to npm (dev channel).",
     };
   }
+  // Cross-process npm mutex: the daemon's detached install may be mid-reify
+  // on this same prefix. Fail with a clear operator reason rather than
+  // corrupting the tree; the update paths retry later.
+  const installLock = acquireUpdateInstallLock({ timeoutMs: options?.lockTimeoutMs });
+  if (installLock === null) {
+    return {
+      ok: false,
+      mode: "global",
+      reason:
+        "Another first-tree process is running an npm install against this prefix (daemon self-update or another upgrade); retry after it finishes.",
+      retryable: true,
+      reasonCode: "npm_install_in_progress",
+    };
+  }
+  try {
+    return await installGlobalSpecLocked(spec, options);
+  } finally {
+    installLock.release();
+  }
+}
+
+async function installGlobalSpecLocked(spec: string, options?: InstallGlobalSpecOptions): Promise<ExecuteUpdateResult> {
   // Channel-mismatch guard: if the spec is a concrete version (not a
   // dist-tag like "latest"), refuse to install when its inferred channel
   // does not match this binary's channel. The common trigger is a server

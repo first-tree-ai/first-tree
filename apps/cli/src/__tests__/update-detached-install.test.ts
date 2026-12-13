@@ -258,6 +258,96 @@ describe("detached npm install (daemon self-update restart safety)", () => {
       expect(killSpy).toHaveBeenCalledWith(-4321, "SIGKILL");
     }, 30_000);
 
+    it("joins an in-flight install instead of spawning a second runner (same-process defense)", async () => {
+      vi.useFakeTimers();
+      const recordPath = join(home, "state", "daemon-update-install.json");
+      const { installGlobalSpec } = await import("../core/update.js");
+      // The first install completes one poll cycle after both calls start.
+      setTimeout(() => {
+        writeDetachedInstallRecord(
+          {
+            spec: "0.6.0",
+            pid: 1234,
+            startedAt: "2026-12-13T00:00:00.000Z",
+            finishedAt: "2026-12-13T00:00:02.000Z",
+            ok: true,
+            detail: "0.6.0",
+          },
+          recordPath,
+        );
+      }, 4_000);
+      const first = installGlobalSpec("0.6.0", { output: () => {} });
+      const second = installGlobalSpec("0.6.0", { output: () => {} });
+      await vi.advanceTimersByTimeAsync(6_000);
+      await expect(first).resolves.toEqual({ ok: true, mode: "global", installedVersion: "0.6.0" });
+      await expect(second).resolves.toEqual({ ok: true, mode: "global", installedVersion: "0.6.0" });
+      // Two calls, one detached runner — a second `npm install -g` against
+      // the same global prefix is exactly the concurrent-reify hazard.
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+      // The slot cleared, so a later call starts a fresh install.
+      spawnMock.mockClear();
+      const third = installGlobalSpec("0.6.0", { output: () => {} });
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 40_000);
+      await expect(third).resolves.toMatchObject({ ok: false, reasonCode: "npm_timeout" });
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+    }, 30_000);
+
+    it("refuses to install while another live process holds the npm-install lock", async () => {
+      const lockPath = join(home, "state", "npm-install.lock");
+      // Simulate the daemon's detached install holding the lock from another
+      // process — a PID that reports alive (our own PID probes alive in this
+      // process, which is exactly what a cross-process holder looks like).
+      writeFileSync(
+        lockPath,
+        `${JSON.stringify({ pid: process.pid, acquiredAt: new Date().toISOString() })}\n`,
+        "utf8",
+      );
+      const { installGlobalSpec } = await import("../core/update.js");
+      // timeoutMs 0 → no waiting behind the live holder; the install fails
+      // fast with the operator-facing reason.
+      await expect(
+        installGlobalSpec("0.6.0", { output: () => {}, lockTimeoutMs: 0 }),
+      ).resolves.toMatchObject({
+        ok: false,
+        retryable: true,
+        reasonCode: "npm_install_in_progress",
+        reason: expect.stringContaining("Another first-tree process is running an npm install"),
+      });
+      expect(spawnMock).not.toHaveBeenCalled();
+      // The refused call must not have removed the holder's lock.
+      expect(existsSync(lockPath)).toBe(true);
+    }, 30_000);
+
+    it("takes over a stale lock whose holder pid is dead and proceeds with the install", async () => {
+      vi.useFakeTimers();
+      const lockPath = join(home, "state", "npm-install.lock");
+      const recordPath = join(home, "state", "daemon-update-install.json");
+      // PID 2^22-1 is far above any realistic PID ceiling; process.kill
+      // probes it as ESRCH (dead) on macOS and Linux alike.
+      const deadPid = 4_194_303;
+      writeFileSync(lockPath, `${JSON.stringify({ pid: deadPid, acquiredAt: "2026-12-12T00:00:00.000Z" })}\n`, "utf8");
+      setTimeout(() => {
+        writeDetachedInstallRecord(
+          {
+            spec: "0.6.0",
+            pid: 1234,
+            startedAt: "2026-12-13T00:00:00.000Z",
+            finishedAt: "2026-12-13T00:00:02.000Z",
+            ok: true,
+            detail: "0.6.0",
+          },
+          recordPath,
+        );
+      }, 4_000);
+      const { installGlobalSpec } = await import("../core/update.js");
+      const pending = installGlobalSpec("0.6.0", { output: () => {} });
+      await vi.advanceTimersByTimeAsync(6_000);
+      await expect(pending).resolves.toEqual({ ok: true, mode: "global", installedVersion: "0.6.0" });
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+      // The taken-over lock is released after the install.
+      expect(existsSync(lockPath)).toBe(false);
+    }, 30_000);
+
     it("clears a stale record for the same spec before spawning", async () => {
       vi.useFakeTimers();
       const recordPath = join(home, "state", "daemon-update-install.json");

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type UpdateAttempt, updateAttemptSchema } from "@first-tree/shared";
 import { defaultHome } from "@first-tree/shared/config";
@@ -152,3 +152,98 @@ export function readDetachedInstallRecord(
 }
 
 export type { UpdateAttempt } from "@first-tree/shared";
+
+/**
+ * Cross-process npm-install mutex (first-tree#2394 round 5). The daemon's
+ * detached install and an operator's `first-tree upgrade` are separate
+ * processes that both run `npm install -g` against the same global prefix —
+ * concurrent reify is exactly the half-written-`node_modules` corruption
+ * this issue exists to prevent. A lock file with an exclusively-created
+ * `wx` write (O_EXCL) gives a race-free acquire across processes; the
+ * holder's PID enables stale-lock takeover when a holder died without
+ * cleanup (SIGKILL, power loss).
+ */
+export type UpdateInstallLock = {
+  /** Remove the lock file. Only call when you hold the lock. Safe to call twice. */
+  release: () => void;
+};
+
+export const UPDATE_INSTALL_LOCK_TIMEOUT_MS = 30 * 1000;
+
+function updateInstallLockPath(path?: string): string {
+  return path ?? join(defaultHome(), "state", "npm-install.lock");
+}
+
+function processAlive(pid: number): boolean {
+  if (pid === process.pid) return true;
+  try {
+    // Signal 0 probes liveness without signalling. ESRCH → dead.
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * Acquire the cross-process install lock, or `null` when another live
+ * process holds it. A lock whose recorded PID is dead is taken over
+ * (rewritten) instead of blocking forever. The timeout bounds how long an
+ * operator's upgrade waits behind the daemon's install before giving up
+ * with a clear reason; pass 0 to fail immediately.
+ */
+export function acquireUpdateInstallLock(options?: { timeoutMs?: number; path?: string }): UpdateInstallLock | null {
+  const timeoutMs = options?.timeoutMs ?? UPDATE_INSTALL_LOCK_TIMEOUT_MS;
+  const lockPath = updateInstallLockPath(options?.path);
+  mkdirSync(dirname(lockPath), { recursive: true });
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  const payload = JSON.stringify({ pid: process.pid, acquiredAt: new Date().toISOString() });
+  while (true) {
+    try {
+      // "wx": fail if the file exists — the only race-free primitive Node has.
+      writeFileSync(lockPath, `${payload}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      return { release: () => rmSyncSafe(lockPath) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    // Lock exists — stale takeover if its holder is provably dead.
+    try {
+      const holder = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown };
+      const pid = typeof holder.pid === "number" ? holder.pid : null;
+      if (pid !== null && !processAlive(pid)) {
+        // Takeover replaces the file in one step; two dead-holder racers
+        // may both win one rename, but only one rewrite survives and the
+        // loser's next writeFileSync re-acquires cleanly.
+        const tmp = `${lockPath}.${process.pid}.takeover`;
+        writeFileSync(tmp, `${payload}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+        renameSync(tmp, lockPath);
+        return { release: () => rmSyncSafe(lockPath) };
+      }
+    } catch {
+      // Unreadable lock: treat as held by someone (fail closed).
+    }
+    if (Date.now() >= deadline) return null;
+    sleepSync(250);
+  }
+}
+
+function rmSyncSafe(path: string): void {
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // already gone — releasing a lock twice must not throw
+  }
+}
+
+function sleepSync(ms: number): void {
+  // No cross-process-safe async needed here: callers hold no event-loop
+  // obligations while installing, and Atomics.wait needs a SharedArrayBuffer
+  // unavailable in some contexts.
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    // busy-wait in 50ms slices keeps this simple and bounded
+    const slice = Math.min(50, end - Date.now());
+    if (slice <= 0) break;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, slice);
+  }
+}
