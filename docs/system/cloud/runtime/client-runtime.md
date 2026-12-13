@@ -875,7 +875,12 @@ metadata, and a single heartbeat covers the multiplexed connection.
   is never trimmed. An over-bound trigger is logged and withheld, retried on
   every recovery cycle, and reaches the terminal `undeliverable` inbox status
   after `INBOX_DELIVER_MAX_ATTEMPTS` cycles (the row stops replaying and
-  ACK-through skips it, so the chat recovers). Without the cap, `ws` accepts
+  ACK-through skips it, so the chat recovers). Only `pending` and `delivered`
+  are retryable; `undeliverable` is terminal and stays quarantined even when
+  the sender-side config changes — the sender's frame bound is clamped to the
+  protocol constant, and redelivering the message body is an explicit
+  management action (drop it, or shrink it via a new message and a new inbox
+  entry). Without the cap, `ws` accepts
   frames up to its 100 MiB default and buffers the whole payload before it is
   stringified and parsed. An oversized frame is rejected on the frame header
   and surfaces as an `error` with code `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`;

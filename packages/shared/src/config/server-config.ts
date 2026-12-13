@@ -509,14 +509,17 @@ export const serverConfigSchema = defineConfig({
     }),
     /**
      * Operational override for the serialized `inbox:deliver` frame bound the
-     * sender enforces (`INBOX_DELIVER_FRAME_MAX_BYTES` when unset). Raising it
-     * is the recovery lever for an already-stored trigger that no longer fits
-     * the default: the sender retries over-cap triggers on every recovery
-     * cycle, so a higher bound turns the next cycle into a successful
-     * delivery instead of the terminal `undeliverable` quarantine. The client
-     * receiver cap is a separate value — raising only this one requires the
-     * receiving client to accept the larger frames (its own `maxPayload`
-     * override).
+     * sender enforces (`INBOX_DELIVER_FRAME_MAX_BYTES` when unset). The sender
+     * physically clamps this to the protocol constant — `INBOX_DELIVER_FRAME_MAX_BYTES`
+     * is what the receiver's `maxPayload` is derived from, so a one-sided
+     * raise would break the negotiation and put the sender into an endless
+     * oversized-frame replay loop. This setting can therefore only equal or
+     * narrow the bound (tightening, tests); it is NOT a recovery lever for
+     * an over-cap trigger. Recovery for an already-stored trigger that no
+     * longer fits is an explicit management action on the message body
+     * (drop it, or shrink it via a new message and a new inbox entry); the
+     * trigger itself reaches the terminal `undeliverable` status after
+     * `INBOX_DELIVER_MAX_ATTEMPTS` cycles and is never reclaimed by config.
      */
     deliverFrameMaxBytes: field(z.number().int().min(1024).default(INBOX_DELIVER_FRAME_MAX_BYTES), {
       env: "FIRST_TREE_INBOX_DELIVER_FRAME_MAX_BYTES",

@@ -309,16 +309,15 @@ describe("Agent WS — inbox:deliver frame byte bound", () => {
     }
   }, 30000);
 
-  it("delivers an already-stored over-cap trigger once the serialization fits again", async () => {
-    // Compatibility case for an existing accepted trigger (review round 3):
-    // a stored row that is over-cap on one delivery cycle must not be
-    // quarantined while it can still be delivered. The sender retries on
-    // every recovery cycle; the recovery lever is a raised
-    // `config.inbox.deliverFrameMaxBytes` (real ops would restart the server
-    // with it, the test boots a second app on the same DB), and the
-    // receiving client widens its own `maxPayload` override to match. The
-    // stored trigger is preserved and delivered instead of dropped.
-    const { admin, agent, chat, ws } = await createRecipientAndChat("ws-frame-retry");
+  it("ignores a one-sided sender raise of deliverFrameMaxBytes and keeps the protocol bound", async () => {
+    // `INBOX_DELIVER_FRAME_MAX_BYTES` is a negotiated protocol constant: the
+    // receiver's maxPayload derives from it. Raising only the sender-side
+    // config must not change delivery behavior — the sender clamps the
+    // configured value to the constant, so the over-cap trigger keeps
+    // counting retry attempts under the 8 MiB protocol bound and no frame
+    // above it is ever emitted (a one-sided raise would disconnect clients
+    // and replay the oversized frame forever).
+    const { admin, agent, chat, ws } = await createRecipientAndChat("ws-frame-clamp");
     try {
       const trigger = await sendMessage(app.db, chat.id, admin.humanAgentUuid, {
         source: "api",
@@ -327,24 +326,23 @@ describe("Agent WS — inbox:deliver frame byte bound", () => {
         metadata: { mentions: [agent.uuid] },
       });
 
-      // Attempt 1 under the 8 MiB default: withheld, attempt recorded,
-      // entry stays `delivered` for recovery.
+      // Attempt 1 under the default app: withheld, attempt recorded, entry
+      // stays `delivered` for recovery.
       await app.notifier.notify(agent.inboxId, trigger.message.id);
       await expectNoDeliverFrame(ws);
-      let rows = await loadEntryStatuses(agent.inboxId, chat.id);
-      expect(rows[0]?.status).toBe("delivered");
-      await closeSocket(ws);
 
-      // Recovery cycle: server restarted with a raised deliverFrameMaxBytes
-      // (same shared test DB), client reconnects with a 16 MiB receiver.
-      // Bind resets the delivered row to pending, the drain re-serializes
-      // within the raised bound, and the stored trigger lands.
+      // "Restart" with a raised sender config on the same test DB, then
+      // reconnect the SAME client (receiver still at the protocol bound).
+      // The raised config must be a no-op: bind resets the delivered row,
+      // the drain withholds again under the clamped bound, and attempt 2 is
+      // recorded — the entry is not delivered and no over-bound frame goes
+      // out.
       const wideApp = await createTestApp({ inbox: { deliverFrameMaxBytes: 16 * 1_048_576 } });
       await wideApp.listen({ port: 0, host: "127.0.0.1" });
       const wideAddr = wideApp.server.address();
       if (!wideAddr || typeof wideAddr === "string") throw new Error("wide test server has no address");
       const wideWsUrl = `ws://127.0.0.1:${wideAddr.port}/api/v1/agent/ws/client`;
-      const wideWs = new WebSocket(wideWsUrl, { maxPayload: 16 * 1_048_576 });
+      const wideWs = new WebSocket(wideWsUrl, { maxPayload: WS_CLIENT_MAX_PAYLOAD_BYTES });
       await new Promise<void>((resolve, reject) => {
         wideWs.once("open", () => resolve());
         wideWs.once("error", reject);
@@ -365,19 +363,103 @@ describe("Agent WS — inbox:deliver frame byte bound", () => {
         );
         await waitForFrame(wideWs, (m) => (m as { type?: string }).type === "agent:bound");
 
-        const framesPromise = collectDeliverFrames(wideWs, 1);
+        // Bind reset-and-drain is the retry cycle. Still no frame.
+        await expectNoDeliverFrame(wideWs, 1500);
         await sendHeartbeat(wideWs);
-        const [frame] = await framesPromise;
-        if (!frame) throw new Error("missing inbox:deliver frame after recovery");
-        expect(frame.message.id).toBe(trigger.message.id);
 
-        const ackPromise = waitForFrame(wideWs, (m) => (m as { type?: string }).type === "inbox:ack:accepted");
-        wideWs.send(JSON.stringify({ type: "inbox:ack", entryId: frame.entryId, ref: "recovered" }));
-        const ack = (await ackPromise) as { disposition?: string };
-        expect(ack.disposition).toBe("acked");
+        const rows = await wideApp.db
+          .select({ status: inboxEntries.status, attempts: inboxEntries.deliveryAttempts })
+          .from(inboxEntries)
+          .where(and(eq(inboxEntries.inboxId, agent.inboxId), eq(inboxEntries.chatId, chat.id)));
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.status).toBe("delivered");
+        expect(rows[0]?.attempts).toBe(2);
+      } finally {
+        await closeSocket(wideWs);
+        await wideApp.close();
+      }
+    } finally {
+      await closeSocket(ws);
+    }
+  }, 45000);
 
-        rows = await loadEntryStatuses(agent.inboxId, chat.id);
-        expect(rows[0]?.status).toBe("acked");
+  it("does not reclaim an undeliverable entry when the sender config is raised", async () => {
+    // Terminal quarantine is final: once the entry reaches `undeliverable`,
+    // raising the sender-side bound (or restarting with one) must not
+    // redeliver or otherwise move the row — recovery for the message body is
+    // an explicit management action, not a config change.
+    const { admin, agent, chat, ws } = await createRecipientAndChat("ws-frame-noclaim");
+    try {
+      const trigger = await sendMessage(app.db, chat.id, admin.humanAgentUuid, {
+        source: "api",
+        format: "text",
+        content: "z".repeat(9 * 1024 * 1024),
+        metadata: { mentions: [agent.uuid] },
+      });
+
+      // Drive the row to the terminal status: attempt 1 (notify drain) plus
+      // two recovery cycles (attempts 2 and 3).
+      await app.notifier.notify(agent.inboxId, trigger.message.id);
+      await expectNoDeliverFrame(ws);
+      await sendHeartbeat(ws);
+      for (let cycle = 2; cycle <= 3; cycle += 1) {
+        const recoverPromise = waitForFrame(ws, (m) => (m as { type?: string }).type === "inbox:recover:accepted");
+        ws.send(
+          JSON.stringify({
+            type: "inbox:recover",
+            agentId: agent.uuid,
+            chatId: chat.id,
+            ref: `recover-cycle-${cycle}`,
+          }),
+        );
+        await recoverPromise;
+        await expectNoDeliverFrame(ws);
+        await sendHeartbeat(ws);
+      }
+      const rows = await loadEntryStatuses(agent.inboxId, chat.id);
+      expect(rows[0]?.status).toBe("undeliverable");
+      await closeSocket(ws);
+
+      // Restart with a raised sender config: the terminal row must stay
+      // untouched (no redelivery, no reset, status unchanged), and the
+      // client must not receive any frame for it.
+      const wideApp = await createTestApp({ inbox: { deliverFrameMaxBytes: 16 * 1_048_576 } });
+      await wideApp.listen({ port: 0, host: "127.0.0.1" });
+      const wideAddr = wideApp.server.address();
+      if (!wideAddr || typeof wideAddr === "string") throw new Error("wide test server has no address");
+      const wideWsUrl = `ws://127.0.0.1:${wideAddr.port}/api/v1/agent/ws/client`;
+      const wideWs = new WebSocket(wideWsUrl, { maxPayload: WS_CLIENT_MAX_PAYLOAD_BYTES });
+      await new Promise<void>((resolve, reject) => {
+        wideWs.once("open", () => resolve());
+        wideWs.once("error", reject);
+      });
+      try {
+        wideWs.send(JSON.stringify({ type: "auth", token: admin.accessToken }));
+        await waitForFrame(wideWs, (m) => (m as { type?: string }).type === "auth:ok");
+        wideWs.send(JSON.stringify({ type: "client:register", clientId: admin.clientId }));
+        await waitForFrame(wideWs, (m) => (m as { type?: string }).type === "client:registered");
+        wideWs.send(
+          JSON.stringify({
+            type: "agent:bind",
+            agentId: agent.uuid,
+            ref: "bind-after-terminal",
+            runtimeType: agent.runtimeProvider,
+            runtimeVersion: "0.0.0",
+          }),
+        );
+        await waitForFrame(wideWs, (m) => (m as { type?: string }).type === "agent:bound");
+
+        // Bind reset-and-drain runs; the terminal row is skipped entirely.
+        await expectNoDeliverFrame(wideWs, 1500);
+        await sendHeartbeat(wideWs);
+
+        const terminalRows = await wideApp.db
+          .select({ status: inboxEntries.status, attempts: inboxEntries.deliveryAttempts })
+          .from(inboxEntries)
+          .where(and(eq(inboxEntries.inboxId, agent.inboxId), eq(inboxEntries.chatId, chat.id)));
+        expect(terminalRows).toHaveLength(1);
+        expect(terminalRows[0]?.status).toBe("undeliverable");
+        expect(terminalRows[0]?.attempts).toBe(3);
       } finally {
         await closeSocket(wideWs);
         await wideApp.close();

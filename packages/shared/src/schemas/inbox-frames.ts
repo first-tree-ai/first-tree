@@ -41,10 +41,14 @@ export const INBOX_DELIVER_FRAME_MAX_BYTES = 8 * 1_048_576;
  * terminal `undeliverable` status. The number is deliberately small: the
  * attempts happen across separate claim/send cycles (notify drain, heartbeat
  * repair, ack top-up), so 3 gives the row roughly one working session's worth
- * of second chances — long enough to ride out a transient condition (e.g. a
- * temporarily larger cap via per-connection override on a debugging client),
- * short enough that an over-bound trigger still settles within a few drains
- * instead of stalling the chat's ACK cursor indefinitely. Existing rows and
+ * of second chances — long enough to ride out a transient client-side
+ * condition (e.g. a debugging client with a wider `maxPayload` override
+ * reconnecting), short enough that an over-bound trigger still settles
+ * within a few drains instead of stalling the chat's ACK cursor
+ * indefinitely. The sender-side bound itself is clamped to the protocol
+ * constant (a one-sided raise would break the receiver negotiation), so
+ * reaching this cap is final: reclaiming the message body is an explicit
+ * management action, not a config change. Existing rows and
  * in-process producers have no write-side size guarantee, so this retry then
  * terminal-quarantine path is the compatibility bridge the #2479 review asked
  * for: delivery is preserved first, and the chat recovers instead of

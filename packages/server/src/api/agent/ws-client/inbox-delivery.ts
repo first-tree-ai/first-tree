@@ -91,10 +91,17 @@ export function createInboxDeliveryCoordinator(
   inboxMaxInFlightPerAgentChat: number,
   opts: { deliverFrameMaxBytes?: number } = {},
 ) {
-  // The sender bound is the shared protocol constant unless the operator
-  // raised it (config.inbox.deliverFrameMaxBytes) — the recovery lever for
-  // an already-stored trigger that no longer fits the default.
-  const deliverFrameMaxBytes = opts.deliverFrameMaxBytes ?? INBOX_DELIVER_FRAME_MAX_BYTES;
+  // `INBOX_DELIVER_FRAME_MAX_BYTES` is a negotiated protocol constant: the
+  // receiver's `maxPayload` is derived from it, so raising the sender-side
+  // `config.inbox.deliverFrameMaxBytes` above it breaks the negotiation by
+  // construction — the client would reject the frame and disconnect, and the
+  // redelivery loop would replay the oversized frame forever. Physically
+  // clamp the configured value to the constant so the one-sided raise cannot
+  // send what the other end cannot receive; the config only narrows.
+  const deliverFrameMaxBytes = Math.min(
+    opts.deliverFrameMaxBytes ?? INBOX_DELIVER_FRAME_MAX_BYTES,
+    INBOX_DELIVER_FRAME_MAX_BYTES,
+  );
   type InboxInFlightChatBucket = {
     chatId: string | null;
     entryIds: Set<number>;
@@ -290,9 +297,11 @@ export function createInboxDeliveryCoordinator(
       // `delivered` so the next bind/recovery reset retries it. After
       // `INBOX_DELIVER_MAX_ATTEMPTS` the row flips to the terminal
       // `undeliverable` status: no more replay, ACK-through skips it, and
-      // the chat recovers instead of wedging on `prefix_gap`. A raised
-      // `config.inbox.deliverFrameMaxBytes` turns any later cycle into a
-      // successful delivery of the already-stored trigger.
+      // the chat recovers instead of wedging on `prefix_gap`. The bound
+      // cannot be raised past the protocol constant (clamped above), so the
+      // only recovery for an over-cap trigger is an explicit management
+      // action on the message body itself (drop it, or shrink it via a new
+      // message and a new inbox entry).
       const attempt = await inboxService.recordTriggerDeliveryAttempt(app.db, entry.id, INBOX_DELIVER_MAX_ATTEMPTS);
       app.log.error(
         {

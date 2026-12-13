@@ -113,10 +113,16 @@ cannot be sent at all: the sender records a delivery attempt and the entry is
 retried on every recovery cycle (bind reset, same-socket recover); after
 `INBOX_DELIVER_MAX_ATTEMPTS` failed cycles the row reaches the terminal
 `undeliverable` status — it stops being claimed and ACK-through skips it, so
-the chat's cursor recovers instead of wedging on `prefix_gap`. The message
-itself remains in `messages` for history surfaces, and a raised
-`config.inbox.deliverFrameMaxBytes` turns the next retry cycle into a
-successful delivery of the already-stored trigger.
+the chat's cursor recovers instead of wedging on `prefix_gap`. The only
+retryable statuses are `pending` and `delivered`; `undeliverable` is terminal
+and is never reclaimed by raising the sender-side
+`config.inbox.deliverFrameMaxBytes` — that setting is physically clamped to
+the protocol constant, because `INBOX_DELIVER_FRAME_MAX_BYTES` is what the
+receiver's `maxPayload` derives from and a one-sided raise would disconnect
+clients and replay oversized frames forever. The message itself remains in
+`messages` for history surfaces; delivering its content again is an explicit
+management action — drop it, or shrink it via a new message that creates a
+new inbox entry.
 
 ## Recovery
 
