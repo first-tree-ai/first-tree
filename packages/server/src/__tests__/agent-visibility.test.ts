@@ -762,11 +762,14 @@ describe("Chat Access Control", () => {
 
       const res = await member.req("GET", `/api/v1/orgs/${adminBundle.admin.organizationId}/chats?scope=grouped`);
       expect(res.statusCode).toBe(200);
-      const body = res.json<Array<{ agent: { uuid: string }; chats: Array<{ id: string }> }>>();
+      const body = res.json<{
+        items: Array<{ agent: { uuid: string }; chats: Array<{ id: string }> }>;
+        nextCursor: string | null;
+      }>();
 
       // Should have at least one agent group with chats
-      expect(body.length).toBeGreaterThanOrEqual(1);
-      const agentUuids = body.map((g) => g.agent.uuid);
+      expect(body.items.length).toBeGreaterThanOrEqual(1);
+      const agentUuids = body.items.map((g) => g.agent.uuid);
       // Should include the member's human agent or the assistant
       expect(agentUuids.some((id) => id === member.agentId || id === assistant.uuid)).toBe(true);
     });
@@ -806,9 +809,59 @@ describe("Chat Access Control", () => {
       // B should NOT see A's chat
       const res = await memberB.req("GET", `/api/v1/orgs/${adminBundle.admin.organizationId}/chats?scope=grouped`);
       expect(res.statusCode).toBe(200);
-      const body = res.json<Array<{ agent: { uuid: string }; chats: Array<{ id: string }> }>>();
-      const allChatIds = body.flatMap((g) => g.chats.map((c) => c.id));
+      const body = res.json<{
+        items: Array<{ agent: { uuid: string }; chats: Array<{ id: string }> }>;
+        nextCursor: string | null;
+      }>();
+      const allChatIds = body.items.flatMap((g) => g.chats.map((c) => c.id));
       expect(allChatIds).not.toContain(chatA.id);
+    });
+
+    it("pages grouped chats with a bounded limit and stable keyset cursor", async () => {
+      const app = getApp();
+      const adminBundle = await authedRequest(app);
+      const member = await createMemberAndLogin(app, adminBundle);
+      const assistant = await seedAgent(app, {
+        name: "chat-page-pa",
+        type: "agent",
+        visibility: "private",
+        managerId: member.memberId,
+      });
+      const createdIds: string[] = [];
+      for (let i = 0; i < 3; i += 1) {
+        const chat = await createChat(app.db, member.agentId, {
+          type: "group",
+          participantIds: [assistant.uuid],
+          topic: `page chat ${i}`,
+        });
+        createdIds.push(chat.id);
+      }
+
+      const first = await member.req(
+        "GET",
+        `/api/v1/orgs/${adminBundle.admin.organizationId}/chats?scope=grouped&limit=2`,
+      );
+      expect(first.statusCode).toBe(200);
+      const firstBody = first.json<{
+        items: Array<{ chats: Array<{ id: string; updatedAt: string }> }>;
+        nextCursor: string | null;
+      }>();
+      const firstIds = [...new Set(firstBody.items.flatMap((g) => g.chats.map((c) => c.id)))];
+      expect(firstIds).toHaveLength(2);
+      expect(firstBody.nextCursor).toBeTruthy();
+
+      const second = await member.req(
+        "GET",
+        `/api/v1/orgs/${adminBundle.admin.organizationId}/chats?scope=grouped&limit=2&cursor=${encodeURIComponent(firstBody.nextCursor ?? "")}`,
+      );
+      expect(second.statusCode).toBe(200);
+      const secondBody = second.json<{
+        items: Array<{ chats: Array<{ id: string; updatedAt: string }> }>;
+        nextCursor: string | null;
+      }>();
+      const secondIds = [...new Set(secondBody.items.flatMap((g) => g.chats.map((c) => c.id)))];
+      expect(new Set([...firstIds, ...secondIds]).size).toBe(3);
+      expect([...firstIds, ...secondIds].every((id) => createdIds.includes(id))).toBe(true);
     });
   });
 
