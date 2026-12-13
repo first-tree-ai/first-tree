@@ -221,10 +221,18 @@ function remoteBranchState(repoFullName: string, branch: string, localHead: stri
  * The remote URL to push through, matching what `gh repo create --source`
  * used to install: the user's `git_protocol` config decides between SSH and
  * HTTPS, so credentials that only work over SSH still reach their forge.
+ *
+ * `git_protocol` lives in gh's host-scoped config, so a bare `gh config get`
+ * misses it — an isolated GH_CONFIG_DIR with `git_protocol=ssh` on
+ * `github.com` still answers `https` to the bare query. Read it for the
+ * host the push targets; anything unreadable falls back to HTTPS.
  */
 function githubPushRemoteUrl(repoFullName: string): string {
   try {
-    if (runCommand("gh", ["config", "get", "git_protocol"], process.cwd()).trim().toLowerCase() === "ssh") {
+    const protocol = runCommand("gh", ["config", "get", "git_protocol", "--host", "github.com"], process.cwd())
+      .trim()
+      .toLowerCase();
+    if (protocol === "ssh") {
       return `git@github.com:${repoFullName}.git`;
     }
   } catch {

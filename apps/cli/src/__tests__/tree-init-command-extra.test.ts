@@ -1972,6 +1972,46 @@ describe("tree init command action", () => {
     expect(summary).toMatchObject({ htmlUrl: `https://github.com/${repoFullName}`, bound: false });
   });
 
+  it("reads git_protocol from the github.com host config, not the bare query", async () => {
+    const { initCommand } = await import("../commands/tree/init.js");
+    const base = makeTempDir();
+    process.chdir(base);
+    const repoFullName = "octocat/host-protocol-context-tree";
+    // Injected fake: gh stores git_protocol per host. With the host-scoped
+    // value `ssh` and the bare (hostless) query answering `https`, the
+    // remote must still take the SSH form — a bare `gh config get
+    // git_protocol` misses github.com's host-scoped setting (verified in an
+    // isolated GH_CONFIG_DIR) and would pick HTTPS for SSH-only credentials.
+    const commands: string[][] = [];
+    let remoteUrl: string | null = null;
+    treeSharedMocks.runCommand.mockImplementation((tool: string, args: string[]) => {
+      if (args[0] === "--version" || (tool === "gh" && args[0] === "auth" && args[1] === "status")) return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === "user") return "octocat";
+      if (tool === "gh" && args[0] === "config" && args[1] === "get" && args[2] === "git_protocol") {
+        commands.push(args);
+        return Array.isArray(args) && args.includes("--host") && args.includes("github.com") ? "ssh" : "https";
+      }
+      if (tool === "gh" && args[0] === "repo" && args[1] === "create") return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
+        return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
+      }
+      if (tool === "git" && args[0] === "remote" && args[1] === "add" && args[2] === "origin") {
+        remoteUrl = String(args[3]);
+        return "";
+      }
+      if (tool === "git" && args[0] === "push") return "";
+      return "";
+    });
+
+    await initCommand.action(context(commandWithOptions({ bind: false, title: "Host Protocol" }), true));
+
+    expect(process.exitCode).toBeUndefined();
+    expect(commands).toEqual([["config", "get", "git_protocol", "--host", "github.com"]]);
+    expect(remoteUrl).toBe(`git@github.com:${repoFullName}.git`);
+    const summary = JSON.parse(String(vi.mocked(console.log).mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+    expect(summary).toMatchObject({ htmlUrl: `https://github.com/${repoFullName}`, bound: false });
+  });
+
   it("gives a resume command when this run created the remote but the push cannot be completed", async () => {
     const { initCommand } = await import("../commands/tree/init.js");
     const base = makeTempDir();
