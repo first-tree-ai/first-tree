@@ -1,0 +1,2 @@
+CREATE INDEX "idx_inbox_silent_acked" ON "inbox_entries" USING btree ("notify","status") WHERE notify = false AND status = 'acked';--> statement-breakpoint
+CREATE INDEX "idx_inbox_silent_stale_pending" ON "inbox_entries" USING btree ("notify","status","created_at") WHERE notify = false AND status = 'pending';
