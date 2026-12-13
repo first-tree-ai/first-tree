@@ -1,11 +1,59 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { defaultHome } from "@first-tree/shared/config";
 
 function errorCode(error: unknown): string | undefined {
   return typeof error === "object" && error !== null && "code" in error
     ? String(Reflect.get(error, "code"))
     : undefined;
+}
+
+/**
+ * Canonical form of the daemon-owned state anchor (`FIRST_TREE_HOME`, the
+ * parent of `data/`, `config/`, `logs/` — and therefore of every agent
+ * workspace `<data>/workspaces/<agent>` and legacy per-chat dir
+ * `<workspaceRoot>/<chatId>`).
+ *
+ * first-tree#2449 (Half A): `FIRST_TREE_HOME` is routinely spelled through an
+ * OS alias on macOS (`/tmp` vs `/private/tmp`, `/var/folders/…` vs
+ * `/private/var/folders/…`). The old predicate required
+ * `realpathSync(absolute) === resolve(absolute)` on the whole path, so any
+ * agent workspace under such a prefix was refused outright — even though
+ * nothing about it is attacker-controlled. The anchor is the trust boundary:
+ * above it, realpath may legitimately differ (OS aliases); at or below it,
+ * the canonical location must still land inside the anchor and every
+ * component below is still checked.
+ *
+ * Realpath of a not-yet-existing anchor is impossible (first boot), so the
+ * resolved literal path stands in — component creation still goes through
+ * `ensureTrustedWorkspaceRoot`'s per-component mkdir + verify loop, which
+ * builds below the anchor's canonical form anyway.
+ *
+ * Lazy call at use time (never module-load): `FIRST_TREE_HOME` is set by the
+ * CLI channel-env side effect before client code runs; a top-level const
+ * here would break multi-env isolation (see
+ * `apps/cli/src/__tests__/no-toplevel-default-home-const.test.ts`).
+ */
+function trustedAnchor(): string {
+  const anchor = resolve(defaultHome());
+  try {
+    return realpathSync(anchor);
+  } catch {
+    return anchor;
+  }
+}
+
+/**
+ * True when the canonical path stays at or below the canonical anchor. This
+ * is the security-relevant direction: realpath collapses OS aliases (so
+ * `/tmp/ft/...` canonicalizes under `/private/tmp/ft/...`) but it does NOT
+ * hide a symlink whose target escapes the anchor — a link inside the anchored
+ * tree pointing outside canonicalizes OUTSIDE the anchor and is refused
+ * exactly as before. Symlink escapes therefore stay refused (SEC-003 / #1609).
+ */
+function canonicalIsInsideAnchor(canonical: string, anchor: string): boolean {
+  return canonical === anchor || canonical.startsWith(anchor + sep);
 }
 
 export function requireTrustedDirectory(path: string, label: string): string {
@@ -15,7 +63,7 @@ export function requireTrustedDirectory(path: string, label: string): string {
     throw new Error(`${label} must be a real directory and must not be a symlink: ${absolute}`);
   }
   const canonical = realpathSync(absolute);
-  if (canonical !== absolute) {
+  if (canonical !== absolute && !canonicalIsInsideAnchor(canonical, trustedAnchor())) {
     throw new Error(`${label} must not traverse a symlinked or aliased ancestor: ${absolute}`);
   }
   return canonical;
