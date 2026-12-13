@@ -663,7 +663,7 @@ export async function installPortableSpec(spec: string): Promise<ExecuteUpdateRe
   // Cross-process npm mutex: portable installs swap `current` and rewrite
   // shims while the daemon's npm install may be reifying the same install
   // roots; serialize across processes like the global path does.
-  const installLock = acquireUpdateInstallLock();
+  const installLock = await acquireUpdateInstallLock();
   if (installLock === null) {
     return failPortable(
       "Another first-tree process is running an install (daemon self-update or another upgrade); retry after it finishes.",
@@ -767,7 +767,7 @@ async function installGlobalSpecUnqueued(
   // Cross-process npm mutex: the daemon's detached install may be mid-reify
   // on this same prefix. Fail with a clear operator reason rather than
   // corrupting the tree; the update paths retry later.
-  const installLock = acquireUpdateInstallLock({ timeoutMs: options?.lockTimeoutMs });
+  const installLock = await acquireUpdateInstallLock({ timeoutMs: options?.lockTimeoutMs });
   if (installLock === null) {
     return {
       ok: false,

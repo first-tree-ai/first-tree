@@ -170,6 +170,15 @@ export type UpdateInstallLock = {
 
 export const UPDATE_INSTALL_LOCK_TIMEOUT_MS = 30 * 1000;
 
+/**
+ * A lock older than this is stale regardless of whether its holder PID
+ * probes alive — PID reuse or a wedged-but-live holder must not wedge
+ * updates forever. Sized above the detached install's own ceiling (the
+ * 5-minute npm poll plus its 30s confirmation grace) with headroom, so a
+ * healthy install is never taken over mid-run.
+ */
+export const UPDATE_INSTALL_LOCK_STALE_MS = 6 * 60 * 1000;
+
 function updateInstallLockPath(path?: string): string {
   return path ?? join(defaultHome(), "state", "npm-install.lock");
 }
@@ -185,45 +194,100 @@ function processAlive(pid: number): boolean {
   }
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function lockPayload(): string {
+  return `${JSON.stringify({ pid: process.pid, acquiredAt: new Date().toISOString() })}\n`;
+}
+
+/** PID recorded in the lock file, or null when unreadable or corrupt. */
+function lockHolderPid(lockPath: string): number | null {
+  try {
+    const holder = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown };
+    return typeof holder.pid === "number" ? holder.pid : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when the lock must be taken over: stale, dead holder, or unreadable. */
+function lockIsStale(lockPath: string): boolean {
+  let holder: { pid?: unknown; acquiredAt?: unknown };
+  try {
+    holder = JSON.parse(readFileSync(lockPath, "utf8")) as typeof holder;
+  } catch {
+    // Unreadable/corrupt lock must not force operators to delete files by hand.
+    return true;
+  }
+  const acquiredAt = typeof holder.acquiredAt === "string" ? Date.parse(holder.acquiredAt) : NaN;
+  if (Number.isNaN(acquiredAt) || Date.now() - acquiredAt > UPDATE_INSTALL_LOCK_STALE_MS) return true;
+  const pid = typeof holder.pid === "number" ? holder.pid : null;
+  return pid === null || !processAlive(pid);
+}
+
 /**
  * Acquire the cross-process install lock, or `null` when another live
- * process holds it. A lock whose recorded PID is dead is taken over
- * (rewritten) instead of blocking forever. The timeout bounds how long an
- * operator's upgrade waits behind the daemon's install before giving up
- * with a clear reason; pass 0 to fail immediately.
+ * process holds it. A lock that is stale (past UPDATE_INSTALL_LOCK_STALE_MS,
+ * unreadable, or whose recorded PID is dead) is taken over instead of
+ * blocking forever. The timeout bounds how long a caller waits behind the
+ * daemon's install before giving up with a clear reason; pass 0 to fail
+ * immediately.
+ *
+ * The wait is a plain `setTimeout` promise — never a synchronous spin —
+ * because callers run inside the daemon's event loop (UpdateManager's
+ * welcome handler) and must keep heartbeats and message handling live.
+ *
+ * Ownership is decided by reading the file back and confirming it records
+ * OUR pid: two takeover racers can both complete their atomic renames, but
+ * only one pid survives in the file, so only that racer claims the lock and
+ * only that racer's release removes it.
  */
-export function acquireUpdateInstallLock(options?: { timeoutMs?: number; path?: string }): UpdateInstallLock | null {
+export async function acquireUpdateInstallLock(options?: {
+  timeoutMs?: number;
+  path?: string;
+}): Promise<UpdateInstallLock | null> {
   const timeoutMs = options?.timeoutMs ?? UPDATE_INSTALL_LOCK_TIMEOUT_MS;
   const lockPath = updateInstallLockPath(options?.path);
   mkdirSync(dirname(lockPath), { recursive: true });
   const deadline = Date.now() + Math.max(0, timeoutMs);
-  const payload = JSON.stringify({ pid: process.pid, acquiredAt: new Date().toISOString() });
+  const payload = lockPayload();
   while (true) {
+    let claimed = false;
     try {
       // "wx": fail if the file exists — the only race-free primitive Node has.
-      writeFileSync(lockPath, `${payload}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-      return { release: () => rmSyncSafe(lockPath) };
+      writeFileSync(lockPath, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      claimed = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    // Lock exists — stale takeover if its holder is provably dead.
-    try {
-      const holder = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown };
-      const pid = typeof holder.pid === "number" ? holder.pid : null;
-      if (pid !== null && !processAlive(pid)) {
-        // Takeover replaces the file in one step; two dead-holder racers
-        // may both win one rename, but only one rewrite survives and the
-        // loser's next writeFileSync re-acquires cleanly.
+      if (lockIsStale(lockPath)) {
+        // Replace the file in one atomic rename; the read-back below
+        // decides which racer actually won.
         const tmp = `${lockPath}.${process.pid}.takeover`;
-        writeFileSync(tmp, `${payload}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+        rmSyncSafe(tmp);
+        writeFileSync(tmp, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
         renameSync(tmp, lockPath);
-        return { release: () => rmSyncSafe(lockPath) };
+        claimed = true;
       }
-    } catch {
-      // Unreadable lock: treat as held by someone (fail closed).
+    }
+    // The read-back decides ownership: a racer whose atomic rename lost
+    // reads the winner's pid here and keeps waiting. Only claimed files
+    // count — a pre-existing lock that already records our pid (same
+    // process holds it, or a previous crash left our pid behind) must not
+    // hand out a second lock to this process.
+    if (claimed && lockHolderPid(lockPath) === process.pid) {
+      return {
+        release: () => {
+          // Only remove the file while it still records our pid — a stalled
+          // holder whose lock was taken over must not delete the new
+          // owner's lock.
+          if (lockHolderPid(lockPath) === process.pid) rmSyncSafe(lockPath);
+        },
+      };
     }
     if (Date.now() >= deadline) return null;
-    sleepSync(250);
+    await sleep(250);
   }
 }
 
@@ -232,18 +296,5 @@ function rmSyncSafe(path: string): void {
     rmSync(path, { force: true });
   } catch {
     // already gone — releasing a lock twice must not throw
-  }
-}
-
-function sleepSync(ms: number): void {
-  // No cross-process-safe async needed here: callers hold no event-loop
-  // obligations while installing, and Atomics.wait needs a SharedArrayBuffer
-  // unavailable in some contexts.
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    // busy-wait in 50ms slices keeps this simple and bounded
-    const slice = Math.min(50, end - Date.now());
-    if (slice <= 0) break;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, slice);
   }
 }

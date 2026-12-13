@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { detachedInstallRunnerScript, installGlobalSpec } from "../core/update.js";
-import { readDetachedInstallRecord, writeDetachedInstallRecord } from "../core/update-state.js";
+import {
+  acquireUpdateInstallLock,
+  readDetachedInstallRecord,
+  UPDATE_INSTALL_LOCK_STALE_MS,
+  writeDetachedInstallRecord,
+} from "../core/update-state.js";
 
 const originalHome = process.env.FIRST_TREE_HOME;
 
@@ -85,6 +90,11 @@ describe("detached npm install (daemon self-update restart safety)", () => {
   async function realSpawnSync() {
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     return actual.spawnSync;
+  }
+
+  async function realSpawn() {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    return actual.spawn;
   }
 
   describe("state-file record (update-state)", () => {
@@ -305,9 +315,7 @@ describe("detached npm install (daemon self-update restart safety)", () => {
       const { installGlobalSpec } = await import("../core/update.js");
       // timeoutMs 0 → no waiting behind the live holder; the install fails
       // fast with the operator-facing reason.
-      await expect(
-        installGlobalSpec("0.6.0", { output: () => {}, lockTimeoutMs: 0 }),
-      ).resolves.toMatchObject({
+      await expect(installGlobalSpec("0.6.0", { output: () => {}, lockTimeoutMs: 0 })).resolves.toMatchObject({
         ok: false,
         retryable: true,
         reasonCode: "npm_install_in_progress",
@@ -347,6 +355,131 @@ describe("detached npm install (daemon self-update restart safety)", () => {
       // The taken-over lock is released after the install.
       expect(existsSync(lockPath)).toBe(false);
     }, 30_000);
+
+    it("elects exactly one winner when two processes race to take over the same dead holder's lock", async () => {
+      // Real two-process test: both racers are tsx child processes that run
+      // acquireUpdateInstallLock against the same dead-holder lock and
+      // report outcome JSON on stdout. This exercises the actual O_EXCL /
+      // rename / read-back sequence across real processes — no hooks or
+      // in-process simulation of the race.
+      const lockPath = join(home, "state", "npm-install.lock");
+      const deadPid = 4_194_303;
+      writeFileSync(lockPath, `${JSON.stringify({ pid: deadPid, acquiredAt: "2026-12-12T00:00:00.000Z" })}\n`, "utf8");
+      const racerScript = `
+        import { existsSync as fileExists, readFileSync } from "node:fs";
+        import { acquireUpdateInstallLock } from ${JSON.stringify(new URL("../core/update-state.ts", import.meta.url).pathname)};
+        const lock = await acquireUpdateInstallLock({ timeoutMs: 1_000, path: process.argv[2] });
+        if (lock === null) {
+          process.stdout.write(JSON.stringify({ winner: false }));
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 2_500));
+          const held = readFileSync(process.argv[2], "utf8");
+          lock.release();
+          const lockGoneAfterRelease = !fileExists(process.argv[2]);
+          process.stdout.write(JSON.stringify({ winner: true, heldPid: JSON.parse(held).pid, lockGoneAfterRelease }));
+        }
+        process.exit(0);
+      `;
+      const spawnReal = await realSpawn();
+      const racer = (name: string) =>
+        new Promise<{ winner: boolean; heldPid?: number; lockGoneAfterRelease?: boolean }>((resolve, reject) => {
+          const child = spawnReal(
+            process.execPath,
+            ["--import", "tsx", "--input-type=module", "-e", racerScript, name, lockPath],
+            {
+              cwd: new URL("../../", import.meta.url).pathname,
+              stdio: ["ignore", "pipe", "pipe"],
+            },
+          );
+          let out = "";
+          child.stdout.on("data", (chunk: Buffer) => (out += chunk));
+          child.on("close", (code) =>
+            code === 0 ? resolve(JSON.parse(out)) : reject(new Error(`${name} exited ${code}`)),
+          );
+        });
+      const [a, b] = await Promise.all([racer("a"), racer("b")]);
+      const winners = [a, b].filter((r) => r.winner);
+      // Exactly one racer owns the lock. The loser's timeout (1s) is shorter
+      // than the winner's hold (2.5s), so a losing racer that kept waiting
+      // — instead of the old double-rename bug granting both the lock —
+      // gives up while the winner still holds. Under the bug both racers
+      // won instantly via rename; here only the read-back-confirmed owner
+      // wins.
+      expect(winners).toHaveLength(1);
+      const loser = [a, b].find((r) => !r.winner);
+      expect(loser).toBeDefined();
+      // The winner held a genuine child PID, still recorded in the file
+      // right before its release — proof the loser never overwrote or
+      // deleted the winner's lock mid-hold.
+      expect(typeof winners[0].heldPid).toBe("number");
+      expect(winners[0].lockGoneAfterRelease).toBe(true);
+      expect(existsSync(lockPath)).toBe(false);
+    }, 30_000);
+
+    it("keeps the event loop live while waiting behind a live holder", async () => {
+      // The old implementation spun on sleepSync (Atomics.wait), which froze
+      // the event loop: any timer scheduled before the acquire would never
+      // fire while waiting. With the async wait the timer must fire.
+      const lockPath = join(home, "state", "npm-install.lock");
+      // Our own pid probes alive in-process — indistinguishable from a live
+      // cross-process holder for the lock's purposes.
+      writeFileSync(
+        lockPath,
+        `${JSON.stringify({ pid: process.pid, acquiredAt: new Date().toISOString() })}\n`,
+        "utf8",
+      );
+      let timerFired = false;
+      setTimeout(() => (timerFired = true), 10);
+      const lock = await acquireUpdateInstallLock({ timeoutMs: 700, path: lockPath });
+      expect(lock).toBeNull();
+      expect(timerFired).toBe(true);
+    });
+
+    it("takes over a lock that is stale by age even when its holder pid is reused by a live process", async () => {
+      const lockPath = join(home, "state", "npm-install.lock");
+      // Our own live pid with an acquiredAt beyond the staleness ceiling:
+      // the pre-fix code would probe the pid alive and wait out the whole
+      // timeout; the fix must take over immediately.
+      const stale = new Date(Date.now() - UPDATE_INSTALL_LOCK_STALE_MS - 60_000).toISOString();
+      writeFileSync(lockPath, `${JSON.stringify({ pid: process.pid, acquiredAt: stale })}\n`, "utf8");
+      const lock = await acquireUpdateInstallLock({ timeoutMs: 0, path: lockPath });
+      expect(lock).not.toBeNull();
+      lock?.release();
+      expect(existsSync(lockPath)).toBe(false);
+    });
+
+    it("takes over an unreadable or corrupt lock file instead of waiting out the timeout", async () => {
+      const lockPath = join(home, "state", "npm-install.lock");
+      writeFileSync(lockPath, "not json at all", "utf8");
+      const lock = await acquireUpdateInstallLock({ timeoutMs: 0, path: lockPath });
+      expect(lock).not.toBeNull();
+      lock?.release();
+      expect(existsSync(lockPath)).toBe(false);
+    });
+
+    it("release does not delete a lock that was taken over by another process", async () => {
+      // A stalled holder whose lock was stolen (dead-pid takeover while it
+      // was alive mid-install) must not remove the new owner's lock.
+      const lockPath = join(home, "state", "npm-install.lock");
+      const deadPid = 4_194_303;
+      writeFileSync(lockPath, `${JSON.stringify({ pid: deadPid, acquiredAt: "2026-12-12T00:00:00.000Z" })}\n`, "utf8");
+      const stalled = await acquireUpdateInstallLock({ timeoutMs: 0, path: lockPath });
+      expect(stalled).not.toBeNull();
+      // Simulate the takeover: the file now records a different (live)
+      // holder's pid.
+      writeFileSync(
+        lockPath,
+        `${JSON.stringify({ pid: process.pid + 1, acquiredAt: new Date().toISOString() })}\n`,
+        "utf8",
+      );
+      stalled?.release();
+      // The takeover owner's lock must survive the stalled holder's release.
+      expect(existsSync(lockPath)).toBe(true);
+      const owner = await acquireUpdateInstallLock({ timeoutMs: 0, path: lockPath });
+      expect(owner).not.toBeNull();
+      owner?.release();
+      expect(existsSync(lockPath)).toBe(false);
+    });
 
     it("clears a stale record for the same spec before spawning", async () => {
       vi.useFakeTimers();
