@@ -332,6 +332,28 @@ describe("ClientConnection — additional branch coverage", () => {
     await rejection;
   });
 
+  it("gives a silent bind a deadline, cleans up its entry, and recovers via reconnect (PERF-042)", async () => {
+    vi.useFakeTimers();
+    const connection = await makeConnection();
+    const internal = priv(connection);
+    const socket = await openRegisteredConnection(connection);
+
+    const bindPromise = internal.sendBind("agent-stalled", "codex");
+    const rejection = expect(bindPromise).rejects.toThrow("agent:bind timed out after 15000ms");
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await rejection;
+
+    expect(internal.pendingBinds.size).toBe(0);
+    expect(socket.terminate).toHaveBeenCalledOnce();
+
+    // The terminated socket drives the normal close path: pending binds are
+    // rejected and the reconnect loop gets the controlled retry decision.
+    socket.emit("close", 1006);
+    await flushMicrotasks();
+    expect(internal.pendingBinds.size).toBe(0);
+  });
+
   it("rejects agent-scoped recoveries and session events when a rebind is rejected or skipped", async () => {
     const connection = await makeConnection();
     const internal = priv(connection);

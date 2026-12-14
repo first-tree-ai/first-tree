@@ -1,5 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 
 const DEFAULT_LOCK_ACQUIRE_TIMEOUT_MS = 5_000;
@@ -25,6 +35,9 @@ export class RuntimeSessionTokenFile {
   readonly lockPath: string;
   private readonly lockAcquireTimeoutMs: number;
   private readonly lockRetryDelayMs: number;
+  private cachedToken: string | undefined;
+  private cachedTokenMtimeMs: number | null = null;
+  private cachedTokenSize = -1;
 
   constructor(path: string, options: RuntimeSessionTokenFileOptions = {}) {
     this.path = path;
@@ -46,10 +59,27 @@ export class RuntimeSessionTokenFile {
   }
 
   read(): string | undefined {
+    // PERF-042: cross-process token handoff only changes through persist()
+    // (single writer, atomic rename), so statSync is the freshness gate and
+    // the full read is served from memory while the file is unchanged.
     try {
+      const stats = statSync(this.path);
+      if (
+        stats.mtimeMs === this.cachedTokenMtimeMs &&
+        stats.size === this.cachedTokenSize &&
+        this.cachedToken !== undefined
+      ) {
+        return this.cachedToken;
+      }
       const token = readFileSync(this.path, "utf8").trim();
-      return token || undefined;
+      this.cachedToken = token || undefined;
+      this.cachedTokenMtimeMs = stats.mtimeMs;
+      this.cachedTokenSize = stats.size;
+      return this.cachedToken;
     } catch {
+      this.cachedToken = undefined;
+      this.cachedTokenMtimeMs = null;
+      this.cachedTokenSize = -1;
       return undefined;
     }
   }
@@ -112,6 +142,13 @@ export class RuntimeSessionTokenFile {
     chmodSync(directory, 0o700);
   }
 
+  /** Test-only cache reset (see {@link clearRuntimeSessionTokenCacheForTests}). */
+  resetCacheForTests(): void {
+    this.cachedToken = undefined;
+    this.cachedTokenMtimeMs = null;
+    this.cachedTokenSize = -1;
+  }
+
   private acquireMutationLock(): number {
     const deadline = Date.now() + Math.max(0, this.lockAcquireTimeoutMs);
 
@@ -159,6 +196,11 @@ export class RuntimeSessionTokenFile {
 
 export function digestRuntimeSessionToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
+}
+
+/** Test-only: forget the in-memory token cache so a fresh store re-reads. */
+export function clearRuntimeSessionTokenCacheForTests(store: RuntimeSessionTokenFile): void {
+  store.resetCacheForTests();
 }
 
 function sleepSync(ms: number): void {

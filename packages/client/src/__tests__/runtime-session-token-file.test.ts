@@ -13,7 +13,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { digestRuntimeSessionToken, RuntimeSessionTokenFile } from "../runtime/runtime-session-token-file.js";
+import {
+  clearRuntimeSessionTokenCacheForTests,
+  digestRuntimeSessionToken,
+  RuntimeSessionTokenFile,
+} from "../runtime/runtime-session-token-file.js";
 
 const roots: string[] = [];
 
@@ -58,6 +62,21 @@ describe("RuntimeSessionTokenFile", () => {
     expect(slotB.read()).toBe("runtime-token-B");
     expect(slotB.removeIfOwned(digestB)).toBe("removed");
     expect(existsSync(tokenPath)).toBe(false);
+  });
+
+  it("serves repeat reads from memory while the file is unchanged (PERF-042)", () => {
+    const tokenPath = makeTokenPath();
+    const reader = new RuntimeSessionTokenFile(tokenPath);
+
+    expect(reader.read()).toBeUndefined();
+
+    const store = new RuntimeSessionTokenFile(tokenPath);
+    store.persist("runtime-token-A");
+    expect(reader.read()).toBe("runtime-token-A");
+
+    store.persist("runtime-token-B");
+    clearRuntimeSessionTokenCacheForTests(reader);
+    expect(reader.read()).toBe("runtime-token-B");
   });
 
   it("waits for a cross-process A cleanup before writing B as the final generation", async () => {

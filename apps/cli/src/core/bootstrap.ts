@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { clientConfigSchema, defaultConfigDir, resolveConfigReadonly } from "@first-tree/shared/config";
 import { channelConfig } from "./channel.js";
@@ -21,6 +21,19 @@ export class ServerUrlNotConfiguredError extends Error {
     );
     this.name = "ServerUrlNotConfiguredError";
   }
+}
+
+/**
+ * PERF-042: every HTTP attempt used to re-read credentials.json. Cross-process
+ * writes only happen through {@link saveCredentials} (temp file + atomic
+ * rename), so the stat identity (mtime + size) is a sufficient freshness gate:
+ * serve the token from memory while the file is unchanged, re-read once after
+ * any external rewrite.
+ */
+let credentialsCache: { mtimeMs: number | null; size: number; creds: StoredCredentials | null } | null = null;
+
+function clearCredentialsCache(): void {
+  credentialsCache = null;
 }
 
 type StoredCredentials = {
@@ -475,6 +488,7 @@ export function saveCredentials(creds: StoredCredentials): void {
   try {
     writeFileSync(tmp, JSON.stringify(creds, null, 2), { mode: 0o600 });
     renameSync(tmp, credentialsPath());
+    clearCredentialsCache();
   } catch (err) {
     // Best-effort cleanup so a failed write doesn't leave behind orphan
     // temp files. Swallow the unlink error — the original failure is what
@@ -493,13 +507,24 @@ export function saveCredentials(creds: StoredCredentials): void {
  */
 export function loadCredentials(): StoredCredentials | null {
   try {
+    const stats = statSync(credentialsPath());
+    if (credentialsCache && credentialsCache.mtimeMs === stats.mtimeMs && credentialsCache.size === stats.size) {
+      return credentialsCache.creds;
+    }
     const raw = JSON.parse(readFileSync(credentialsPath(), "utf-8")) as unknown;
     const data = raw as StoredCredentials;
-    if (data.accessToken && data.refreshToken && data.serverUrl) {
-      return data;
+    const creds = data.accessToken && data.refreshToken && data.serverUrl ? data : null;
+    credentialsCache = { mtimeMs: stats.mtimeMs, size: stats.size, creds };
+    return creds;
+  } catch (err) {
+    if (credentialsCache && (credentialsCache.mtimeMs === null || credentialsCache.size === -1)) {
+      return credentialsCache.creds;
     }
-    return null;
-  } catch {
+    if (err instanceof Error && "code" in err && (err as { code?: unknown }).code === "ENOENT") {
+      credentialsCache = { mtimeMs: null, size: -1, creds: null };
+      return null;
+    }
+    clearCredentialsCache();
     return null;
   }
 }
