@@ -565,13 +565,10 @@ describe("detached npm install (daemon self-update restart safety)", () => {
       writeFileSync(lockPath, `${JSON.stringify({ pid: deadPid, acquiredAt: "2026-12-12T00:00:00.000Z" })}\n`, "utf8");
       const stalled = await acquireUpdateInstallLock({ timeoutMs: 0, path: lockPath });
       expect(stalled).not.toBeNull();
-      // Simulate the takeover: the file now records a different (live)
-      // holder's pid.
-      writeFileSync(
-        lockPath,
-        `${JSON.stringify({ pid: process.pid + 1, acquiredAt: new Date().toISOString() })}\n`,
-        "utf8",
-      );
+      // Simulate the takeover: the file now records a different holder's
+      // pid. A dead pid keeps the follow-up acquire deterministic; a pid
+      // derived from process.pid can be alive on CI and block the takeover.
+      writeFileSync(lockPath, `${JSON.stringify({ pid: deadPid, acquiredAt: new Date().toISOString() })}\n`, "utf8");
       stalled?.release();
       // The takeover owner's lock must survive the stalled holder's release.
       expect(existsSync(lockPath)).toBe(true);
