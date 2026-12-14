@@ -118,6 +118,10 @@ describe("GET /agents/:uuid/sessions — authorization and pagination", () => {
     };
   }
 
+  function encodeCursor(updatedAtText: string, chatId: string): string {
+    return Buffer.from(`v1|${updatedAtText}|${chatId}`, "utf8").toString("base64url");
+  }
+
   it("filters unauthorized sessions in SQL before hydrating summaries", async () => {
     const app = getApp();
     const admin = await createAdminContext(app);
@@ -222,6 +226,47 @@ describe("GET /agents/:uuid/sessions — authorization and pagination", () => {
 
     const badCursor = await listSessions(app, admin.accessToken, agent.uuid, "?limit=2&cursor=not-a-cursor");
     expect(badCursor.statusCode).toBe(400);
+  });
+
+  it("rejects calendar-invalid cursor timestamps without reaching PostgreSQL", async () => {
+    const app = getApp();
+    const admin = await createAdminContext(app);
+    const agent = await createAgent(app.db, {
+      name: `bad-cursor-${randomUUID().slice(0, 6)}`,
+      type: "agent",
+      displayName: "Bad Cursor Agent",
+      managerId: admin.memberId,
+      clientId: admin.clientId,
+    });
+    const chatId = await seedChat(app, admin.organizationId, "cursor validation");
+
+    const invalidTimestamps = [
+      "2026-02-30",
+      "2026-02-30 00:00:00+00",
+      "2026-02-29 00:00:00+00",
+      "2026-13-01 00:00:00+00",
+      "2026-01-01 24:00:00+00",
+      "2026-01-01 00:00:00+16",
+    ];
+    for (const timestamp of invalidTimestamps) {
+      const cursor = encodeCursor(timestamp, chatId);
+      const res = await listSessions(
+        app,
+        admin.accessToken,
+        agent.uuid,
+        `?limit=2&cursor=${encodeURIComponent(cursor)}`,
+      );
+      expect(res.statusCode, timestamp).toBe(400);
+    }
+
+    const leapCursor = encodeCursor("2024-02-29 00:00:00+00", chatId);
+    const leap = await listSessions(
+      app,
+      admin.accessToken,
+      agent.uuid,
+      `?limit=2&cursor=${encodeURIComponent(leapCursor)}`,
+    );
+    expect(leap.statusCode).toBe(200);
   });
 
   it("keeps sub-millisecond updated_at rows when paging one row at a time", async () => {

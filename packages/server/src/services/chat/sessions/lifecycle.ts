@@ -59,6 +59,44 @@ const AGENT_SESSION_CURSOR_PREFIX = "v1";
 
 type AgentSessionCursor = { updatedAtText: string; chatId: string };
 
+const POSTGRES_TIMESTAMPTZ_TEXT =
+  /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?([+-])(\d{2})(?::(\d{2}))?$/;
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    return leapYear ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+function isValidAgentSessionCursorTimestamp(value: string): boolean {
+  const match = POSTGRES_TIMESTAMPTZ_TEXT.exec(value);
+  if (!match) return false;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const offsetHour = Number(match[9]);
+  const offsetMinute = match[10] === undefined ? 0 : Number(match[10]);
+
+  return (
+    year >= 1 &&
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= daysInMonth(year, month) &&
+    hour <= 23 &&
+    minute <= 59 &&
+    second <= 59 &&
+    offsetHour <= 15 &&
+    offsetMinute <= 59
+  );
+}
+
 function encodeAgentSessionCursor(updatedAtText: string, chatId: string): string {
   return Buffer.from(`${AGENT_SESSION_CURSOR_PREFIX}|${updatedAtText}|${chatId}`, "utf8").toString("base64url");
 }
@@ -76,7 +114,7 @@ function decodeAgentSessionCursor(cursor: string): AgentSessionCursor {
     parts[0] !== AGENT_SESSION_CURSOR_PREFIX ||
     !parts[1] ||
     !parts[2] ||
-    Number.isNaN(new Date(parts[1]).getTime())
+    !isValidAgentSessionCursorTimestamp(parts[1])
   ) {
     throw new BadRequestError(`Invalid cursor: ${cursor}`);
   }
