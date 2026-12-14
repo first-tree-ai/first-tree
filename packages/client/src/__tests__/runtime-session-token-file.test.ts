@@ -6,8 +6,10 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,6 +79,28 @@ describe("RuntimeSessionTokenFile", () => {
     store.persist("runtime-token-B");
     clearRuntimeSessionTokenCacheForTests(reader);
     expect(reader.read()).toBe("runtime-token-B");
+  });
+
+  it("re-reads after an atomic same-size replacement that restores mtime (PERF-042)", () => {
+    const tokenPath = makeTokenPath();
+    const store = new RuntimeSessionTokenFile(tokenPath);
+    const fixedTime = new Date("2025-01-01T00:00:00.000Z");
+
+    store.persist("runtime-token-A");
+    utimesSync(tokenPath, fixedTime, fixedTime);
+    expect(store.read()).toBe("runtime-token-A");
+    const before = statSync(tokenPath, { bigint: true });
+
+    const replacementPath = `${tokenPath}.replacement`;
+    writeFileSync(replacementPath, "runtime-token-B\n", { mode: 0o600 });
+    renameSync(replacementPath, tokenPath);
+    utimesSync(tokenPath, fixedTime, fixedTime);
+    const after = statSync(tokenPath, { bigint: true });
+
+    expect(after.size).toBe(before.size);
+    expect(after.mtimeNs).toBe(before.mtimeNs);
+    if (process.platform !== "win32") expect(after.ino).not.toBe(before.ino);
+    expect(store.read()).toBe("runtime-token-B");
   });
 
   it("waits for a cross-process A cleanup before writing B as the final generation", async () => {

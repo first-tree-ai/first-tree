@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { type BigIntStats, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { clientConfigSchema, defaultConfigDir, resolveConfigReadonly } from "@first-tree/shared/config";
 import { channelConfig } from "./channel.js";
@@ -23,24 +23,43 @@ export class ServerUrlNotConfiguredError extends Error {
   }
 }
 
-/**
- * PERF-042: every HTTP attempt used to re-read credentials.json. Cross-process
- * writes only happen through {@link saveCredentials} (temp file + atomic
- * rename), so the stat identity (mtime + size) is a sufficient freshness gate:
- * serve the token from memory while the file is unchanged, re-read once after
- * any external rewrite.
- */
-let credentialsCache: { mtimeMs: number | null; size: number; creds: StoredCredentials | null } | null = null;
-
-function clearCredentialsCache(): void {
-  credentialsCache = null;
-}
-
 type StoredCredentials = {
   accessToken: string;
   refreshToken: string;
   serverUrl: string;
 };
+
+/**
+ * PERF-042: every HTTP attempt used to re-read credentials.json. The cache is
+ * keyed by path and the OS file identity, not mtime + size alone: an atomic
+ * rename can replace the file with a different generation of the same size
+ * and a restored mtime, and dev + ino (+ ctime/mtime nanoseconds) still
+ * distinguish it. Where ino is unusable (Windows reports 0), the file content
+ * is the identity and is retained for comparison.
+ */
+type CredentialsCacheEntry = {
+  path: string;
+  dev: bigint;
+  ino: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  size: bigint;
+  raw?: string;
+  creds: StoredCredentials | null;
+};
+
+let credentialsCache: CredentialsCacheEntry | null = null;
+let missingCredentialsPath: string | null = null;
+
+// Windows has no stable inode identity; fall back to comparing content.
+function inodeIdentityUsable(stats: BigIntStats): boolean {
+  return process.platform !== "win32" && stats.ino !== 0n;
+}
+
+function clearCredentialsCache(): void {
+  credentialsCache = null;
+  missingCredentialsPath = null;
+}
 
 /**
  * Resolve First Tree server URL from flag, env, or config.
@@ -506,27 +525,59 @@ export function saveCredentials(creds: StoredCredentials): void {
  * Load persisted credentials saved by the `connect` command.
  */
 export function loadCredentials(): StoredCredentials | null {
+  const path = credentialsPath();
   try {
-    const stats = statSync(credentialsPath());
-    if (credentialsCache && credentialsCache.mtimeMs === stats.mtimeMs && credentialsCache.size === stats.size) {
-      return credentialsCache.creds;
+    const stats = statSync(path, { bigint: true });
+    if (credentialsCacheMatches(path, stats)) {
+      if (inodeIdentityUsable(stats)) return credentialsCache?.creds ?? null;
+      const raw = readFileSync(path, "utf-8");
+      if (raw === credentialsCache?.raw) return credentialsCache.creds;
+      return cacheCredentials(path, stats, raw);
     }
-    const raw = JSON.parse(readFileSync(credentialsPath(), "utf-8")) as unknown;
-    const data = raw as StoredCredentials;
-    const creds = data.accessToken && data.refreshToken && data.serverUrl ? data : null;
-    credentialsCache = { mtimeMs: stats.mtimeMs, size: stats.size, creds };
-    return creds;
+    return cacheCredentials(path, stats, readFileSync(path, "utf-8"));
   } catch (err) {
-    if (credentialsCache && (credentialsCache.mtimeMs === null || credentialsCache.size === -1)) {
-      return credentialsCache.creds;
-    }
+    if (missingCredentialsPath === path) return null;
     if (err instanceof Error && "code" in err && (err as { code?: unknown }).code === "ENOENT") {
-      credentialsCache = { mtimeMs: null, size: -1, creds: null };
+      missingCredentialsPath = path;
+      credentialsCache = null;
       return null;
     }
     clearCredentialsCache();
     return null;
   }
+}
+
+function credentialsCacheMatches(path: string, stats: BigIntStats): boolean {
+  if (
+    !credentialsCache ||
+    credentialsCache.path !== path ||
+    credentialsCache.size !== stats.size ||
+    credentialsCache.mtimeNs !== stats.mtimeNs ||
+    credentialsCache.ctimeNs !== stats.ctimeNs
+  ) {
+    return false;
+  }
+  if (inodeIdentityUsable(stats)) {
+    return credentialsCache.ino === stats.ino && credentialsCache.dev === stats.dev;
+  }
+  return credentialsCache.raw !== undefined;
+}
+
+function cacheCredentials(path: string, stats: BigIntStats, raw: string): StoredCredentials | null {
+  const data = JSON.parse(raw) as StoredCredentials;
+  const creds = data.accessToken && data.refreshToken && data.serverUrl ? data : null;
+  credentialsCache = {
+    path,
+    dev: stats.dev,
+    ino: stats.ino,
+    mtimeNs: stats.mtimeNs,
+    ctimeNs: stats.ctimeNs,
+    size: stats.size,
+    ...(inodeIdentityUsable(stats) ? {} : { raw }),
+    creds,
+  };
+  missingCredentialsPath = null;
+  return creds;
 }
 
 /**

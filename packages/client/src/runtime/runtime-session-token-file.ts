@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  type BigIntStats,
   chmodSync,
   closeSync,
   mkdirSync,
@@ -36,8 +37,13 @@ export class RuntimeSessionTokenFile {
   private readonly lockAcquireTimeoutMs: number;
   private readonly lockRetryDelayMs: number;
   private cachedToken: string | undefined;
-  private cachedTokenMtimeMs: number | null = null;
-  private cachedTokenSize = -1;
+  private cachedTokenPath: string | null = null;
+  private cachedTokenDev = 0n;
+  private cachedTokenIno = 0n;
+  private cachedTokenMtimeNs = 0n;
+  private cachedTokenCtimeNs = 0n;
+  private cachedTokenSize = -1n;
+  private cachedTokenRaw: string | undefined;
 
   constructor(path: string, options: RuntimeSessionTokenFileOptions = {}) {
     this.path = path;
@@ -60,26 +66,21 @@ export class RuntimeSessionTokenFile {
 
   read(): string | undefined {
     // PERF-042: cross-process token handoff only changes through persist()
-    // (single writer, atomic rename), so statSync is the freshness gate and
-    // the full read is served from memory while the file is unchanged.
+    // (single writer, atomic rename). The cache identity includes the path and
+    // dev + ino (+ ctime/mtime nanoseconds), so a same-size replacement with a
+    // restored mtime is still detected. Windows reports ino 0; there the file
+    // content is the identity and is retained for comparison.
     try {
-      const stats = statSync(this.path);
-      if (
-        stats.mtimeMs === this.cachedTokenMtimeMs &&
-        stats.size === this.cachedTokenSize &&
-        this.cachedToken !== undefined
-      ) {
-        return this.cachedToken;
+      const stats = statSync(this.path, { bigint: true });
+      if (this.cacheMatches(stats)) {
+        if (inodeIdentityUsable(stats)) return this.cachedToken;
+        const raw = readFileSync(this.path, "utf8");
+        if (raw === this.cachedTokenRaw) return this.cachedToken;
+        return this.remember(raw, stats);
       }
-      const token = readFileSync(this.path, "utf8").trim();
-      this.cachedToken = token || undefined;
-      this.cachedTokenMtimeMs = stats.mtimeMs;
-      this.cachedTokenSize = stats.size;
-      return this.cachedToken;
+      return this.remember(readFileSync(this.path, "utf8"), stats);
     } catch {
-      this.cachedToken = undefined;
-      this.cachedTokenMtimeMs = null;
-      this.cachedTokenSize = -1;
+      this.resetCacheForTests();
       return undefined;
     }
   }
@@ -145,8 +146,41 @@ export class RuntimeSessionTokenFile {
   /** Test-only cache reset (see {@link clearRuntimeSessionTokenCacheForTests}). */
   resetCacheForTests(): void {
     this.cachedToken = undefined;
-    this.cachedTokenMtimeMs = null;
-    this.cachedTokenSize = -1;
+    this.cachedTokenPath = null;
+    this.cachedTokenDev = 0n;
+    this.cachedTokenIno = 0n;
+    this.cachedTokenMtimeNs = 0n;
+    this.cachedTokenCtimeNs = 0n;
+    this.cachedTokenSize = -1n;
+    this.cachedTokenRaw = undefined;
+  }
+
+  private cacheMatches(stats: BigIntStats): boolean {
+    if (
+      this.cachedTokenPath !== this.path ||
+      this.cachedTokenSize !== stats.size ||
+      this.cachedTokenMtimeNs !== stats.mtimeNs ||
+      this.cachedTokenCtimeNs !== stats.ctimeNs
+    ) {
+      return false;
+    }
+    if (inodeIdentityUsable(stats)) {
+      return this.cachedTokenIno === stats.ino && this.cachedTokenDev === stats.dev;
+    }
+    return this.cachedTokenRaw !== undefined;
+  }
+
+  private remember(raw: string, stats: BigIntStats): string | undefined {
+    const token = raw.trim();
+    this.cachedToken = token || undefined;
+    this.cachedTokenPath = this.path;
+    this.cachedTokenDev = stats.dev;
+    this.cachedTokenIno = stats.ino;
+    this.cachedTokenMtimeNs = stats.mtimeNs;
+    this.cachedTokenCtimeNs = stats.ctimeNs;
+    this.cachedTokenSize = stats.size;
+    this.cachedTokenRaw = inodeIdentityUsable(stats) ? undefined : raw;
+    return this.cachedToken;
   }
 
   private acquireMutationLock(): number {
@@ -205,6 +239,11 @@ export function clearRuntimeSessionTokenCacheForTests(store: RuntimeSessionToken
 
 function sleepSync(ms: number): void {
   Atomics.wait(LOCK_WAIT_BUFFER, 0, 0, ms);
+}
+
+// Windows has no stable inode identity; fall back to comparing content.
+function inodeIdentityUsable(stats: BigIntStats): boolean {
+  return process.platform !== "win32" && stats.ino !== 0n;
 }
 
 function errorCode(error: unknown): unknown {
