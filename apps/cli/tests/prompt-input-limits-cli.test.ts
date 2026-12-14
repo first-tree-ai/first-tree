@@ -18,10 +18,15 @@ afterEach(() => {
   }
 });
 
-function runCli(args: string[], stdin?: string): { status: number | null; stderr: string; stdout: string } {
+function runCli(
+  args: string[],
+  stdin?: string,
+  env?: NodeJS.ProcessEnv,
+): { status: number | null; stderr: string; stdout: string } {
   const result = spawnSync(process.execPath, ["--import", TSX_IMPORT, CLI_ENTRY, ...args], {
     cwd: CLI_ROOT,
     encoding: "utf-8",
+    env: { ...process.env, ...env },
     input: stdin,
     timeout: 30_000,
   });
@@ -44,6 +49,38 @@ describe("real CLI prompt input limits", () => {
       ...result,
     }))) {
       expect(result).toMatchObject({ status: 2 });
+      expect(result.stderr).toContain("PROMPT_TOO_LARGE");
+      expect(result.stderr).not.toContain("Error:");
+    }
+  });
+
+  it("measures multibyte input in the schema's UTF-16 code units, not bytes", () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "ft-cli-prompt-units-"));
+    tempRoots.push(tempRoot);
+    const atLimit = "é".repeat(32 * 1024);
+    expect(Buffer.byteLength(atLimit)).toBe(64 * 1024);
+    const file = join(tempRoot, "at-limit.md");
+    writeFileSync(file, atLimit);
+    // Isolated HOME has no credentials: an accepted prompt stops at the auth
+    // boundary instead of touching this machine's server or agent.
+    const isolatedEnv = { HOME: tempRoot, FIRST_TREE_SERVER_URL: "http://127.0.0.1:1" };
+
+    for (const result of [
+      runCli(["agent", "config", "prompt", "set", "agent", "--file", file], undefined, isolatedEnv),
+      runCli(["agent", "config", "prompt", "set", "agent"], atLimit, isolatedEnv),
+      runCli(["agent", "config", "append-prompt", "agent", "--file", file], undefined, isolatedEnv),
+    ]) {
+      expect(result.status).not.toBe(2);
+      expect(result.stderr).not.toContain("PROMPT_TOO_LARGE");
+    }
+
+    const overLimit = join(tempRoot, "over-limit.md");
+    writeFileSync(overLimit, "é".repeat(32 * 1024 + 1));
+    for (const result of [
+      runCli(["agent", "config", "prompt", "set", "agent", "--file", overLimit], undefined, isolatedEnv),
+      runCli(["agent", "config", "prompt", "set", "agent"], "é".repeat(32 * 1024 + 1), isolatedEnv),
+    ]) {
+      expect(result.status).toBe(2);
       expect(result.stderr).toContain("PROMPT_TOO_LARGE");
       expect(result.stderr).not.toContain("Error:");
     }

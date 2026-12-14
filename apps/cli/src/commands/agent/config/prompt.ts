@@ -1,4 +1,5 @@
 import { closeSync, openSync, readSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import {
   type AgentResourceBindingInput,
   type EffectiveResourceRow,
@@ -152,21 +153,28 @@ async function readPromptInput(file: string | undefined): Promise<string> {
   if (file) return readBoundedFile(file);
   if (!process.stdin.isTTY) {
     return new Promise<string>((resolve, reject) => {
-      const chunks: Buffer[] = [];
+      const decoder = new StringDecoder("utf-8");
+      const chunks: string[] = [];
       let total = 0;
       const onData = (chunk: Buffer) => {
-        total += chunk.length;
+        const text = decoder.write(chunk);
+        total += text.length;
         if (total > PROMPT_RESOURCE_BODY_MAX_CHARS) {
           process.stdin.destroy();
           reject(promptTooLargeError());
           return;
         }
-        chunks.push(chunk);
+        chunks.push(text);
       };
       const onEnd = () => {
         process.stdin.off("data", onData);
         process.stdin.off("error", onError);
-        resolve(Buffer.concat(chunks).toString("utf-8"));
+        const tail = decoder.end();
+        if (total + tail.length > PROMPT_RESOURCE_BODY_MAX_CHARS) {
+          reject(promptTooLargeError());
+          return;
+        }
+        resolve(chunks.join("") + tail);
       };
       const onError = (error: Error) => {
         process.stdin.off("data", onData);
@@ -183,25 +191,29 @@ async function readPromptInput(file: string | undefined): Promise<string> {
 
 function readBoundedFile(file: string): string {
   const descriptor = openSync(file, "r");
-  const chunks: Buffer[] = [];
+  const decoder = new StringDecoder("utf-8");
+  const chunks: string[] = [];
   let total = 0;
+  const buffer = Buffer.allocUnsafe(PROMPT_RESOURCE_BODY_MAX_CHARS + 1);
   try {
-    while (total <= PROMPT_RESOURCE_BODY_MAX_CHARS) {
-      const buffer = Buffer.allocUnsafe(PROMPT_RESOURCE_BODY_MAX_CHARS + 1 - total);
+    for (;;) {
       const bytesRead = readSync(descriptor, buffer, 0, buffer.length, null);
       if (bytesRead === 0) break;
-      total += bytesRead;
+      const text = decoder.write(buffer.subarray(0, bytesRead));
+      total += text.length;
       if (total > PROMPT_RESOURCE_BODY_MAX_CHARS) throw promptTooLargeError();
-      chunks.push(buffer.subarray(0, bytesRead));
+      chunks.push(text);
     }
   } finally {
     closeSync(descriptor);
   }
-  return Buffer.concat(chunks).toString("utf-8");
+  const tail = decoder.end();
+  if (total + tail.length > PROMPT_RESOURCE_BODY_MAX_CHARS) throw promptTooLargeError();
+  return chunks.join("") + tail;
 }
 
 function promptTooLargeError(): Error & { code: string; exitCode: number } {
-  return Object.assign(new Error(`PROMPT_TOO_LARGE: prompt exceeds ${PROMPT_RESOURCE_BODY_MAX_CHARS} bytes`), {
+  return Object.assign(new Error(`PROMPT_TOO_LARGE: prompt exceeds ${PROMPT_RESOURCE_BODY_MAX_CHARS} characters`), {
     code: "PROMPT_TOO_LARGE",
     exitCode: 2,
   });
