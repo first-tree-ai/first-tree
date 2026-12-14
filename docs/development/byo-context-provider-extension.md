@@ -1,3 +1,8 @@
+---
+title: "Adding a BYO Context provider"
+description: "Reference for extending the BYO Context provider set beyond claude-code and codex."
+---
+
 # Adding a BYO Context provider
 
 Reference for extending the BYO Context provider set beyond `claude-code` and `codex`. Written while triaging #2463; the decisions below were made by the maintainer.
