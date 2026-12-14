@@ -113,26 +113,36 @@ export function createBackgroundTasks(
         60_000,
       );
 
-      heartbeatTimer = setInterval(
-        singleFlight(async () => {
-          try {
-            await presenceService.heartbeatInstance(app.db, instanceId);
-            const staleSeconds = app.config.runtime.presenceCleanupSeconds;
-            await presenceService.cleanupStalePresence(app.db, staleSeconds);
-            await clientService.cleanupStaleClients(app.db, staleSeconds);
-            const staleAgents = await presenceService.markStaleAgents(app.db, staleSeconds);
-            if (staleAgents.length > 0) {
-              log.info({ count: staleAgents.length, agentIds: staleAgents }, "marked agents as stale");
-              for (const agentId of staleAgents) {
-                notificationService.notifyAgentEvent(app.db, agentId, "agent_stale", "medium").catch(() => {});
-              }
+      // Liveness and maintenance keep separate single-flight slots: peers read
+      // last_heartbeat to decide whether this instance still owns live routes,
+      // so a stalled cleanup must never suppress a later heartbeat (PERF-035).
+      const heartbeatTick = singleFlight(async () => {
+        try {
+          await presenceService.heartbeatInstance(app.db, instanceId);
+        } catch (err) {
+          log.error({ err }, "failed to heartbeat presence");
+        }
+      });
+      const maintenanceTick = singleFlight(async () => {
+        try {
+          const staleSeconds = app.config.runtime.presenceCleanupSeconds;
+          await presenceService.cleanupStalePresence(app.db, staleSeconds);
+          await clientService.cleanupStaleClients(app.db, staleSeconds);
+          const staleAgents = await presenceService.markStaleAgents(app.db, staleSeconds);
+          if (staleAgents.length > 0) {
+            log.info({ count: staleAgents.length, agentIds: staleAgents }, "marked agents as stale");
+            for (const agentId of staleAgents) {
+              notificationService.notifyAgentEvent(app.db, agentId, "agent_stale", "medium").catch(() => {});
             }
-          } catch (err) {
-            log.error({ err }, "failed to heartbeat / cleanup presence");
           }
-        }),
-        30_000,
-      );
+        } catch (err) {
+          log.error({ err }, "failed to cleanup stale presence");
+        }
+      });
+      heartbeatTimer = setInterval(() => {
+        heartbeatTick();
+        maintenanceTick();
+      }, 30_000);
 
       const archiveSweepSeconds = app.config.runtime.archiveSweepIntervalSeconds;
       if (archiveSweepSeconds > 0) {

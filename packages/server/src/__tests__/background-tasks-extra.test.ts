@@ -169,10 +169,7 @@ describe("createBackgroundTasks", () => {
     expect(serviceMocks.sweepChatArchive).not.toHaveBeenCalled();
     expect(loggerMocks.error).toHaveBeenCalledWith({ err: expect.any(Error) }, "failed initial heartbeat");
     expect(loggerMocks.error).toHaveBeenCalledWith({ err: expect.any(Error) }, "failed to prune silent inbox rows");
-    expect(loggerMocks.error).toHaveBeenCalledWith(
-      { err: expect.any(Error) },
-      "failed to heartbeat / cleanup presence",
-    );
+    expect(loggerMocks.error).toHaveBeenCalledWith({ err: expect.any(Error) }, "failed to heartbeat presence");
 
     await tasks.stop();
   });
@@ -277,6 +274,28 @@ describe("createBackgroundTasks", () => {
     releaseFirstPrune();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(pruneCalls).toBe(2);
+
+    await tasks.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps the heartbeat on its own single-flight slot when cleanup stalls", async () => {
+    const { createBackgroundTasks } = await import("../services/background-tasks.js");
+    serviceMocks.cleanupStalePresence.mockImplementationOnce(() => new Promise(() => {}));
+    const app = makeApp(0);
+    const tasks = createBackgroundTasks(app, "srv_stalled_cleanup", { cronSchedulerEnabled: false });
+
+    tasks.start();
+    serviceMocks.heartbeatInstance.mockClear();
+
+    // The first maintenance run hangs; the next tick's heartbeat must still run.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(serviceMocks.heartbeatInstance).toHaveBeenCalledTimes(2);
+    expect(serviceMocks.cleanupStalePresence).toHaveBeenCalledTimes(1);
+    expect(serviceMocks.cleanupStaleClients).not.toHaveBeenCalled();
+    expect(serviceMocks.markStaleAgents).not.toHaveBeenCalled();
 
     await tasks.stop();
     expect(vi.getTimerCount()).toBe(0);
