@@ -251,4 +251,34 @@ describe("createBackgroundTasks", () => {
     await stop;
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("skips an overlapping interval tick while the previous run is still in flight", async () => {
+    const { createBackgroundTasks } = await import("../services/background-tasks.js");
+    let releaseFirstPrune = (): void => undefined;
+    let pruneCalls = 0;
+    serviceMocks.pruneStaleSilentEntries.mockImplementation(() => {
+      pruneCalls += 1;
+      if (pruneCalls === 1) {
+        return new Promise((resolve) => {
+          releaseFirstPrune = () => resolve({ ackedDeleted: 0, stalePendingDeleted: 0 });
+        });
+      }
+      return Promise.resolve({ ackedDeleted: 0, stalePendingDeleted: 0 });
+    });
+    const app = makeApp(0);
+    const tasks = createBackgroundTasks(app, "srv_overlap", { cronSchedulerEnabled: false });
+
+    tasks.start();
+    // A degraded dependency keeps the first prune running past the next
+    // one-minute tick: the second tick must be skipped, not overlapped.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(pruneCalls).toBe(1);
+
+    releaseFirstPrune();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(pruneCalls).toBe(2);
+
+    await tasks.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

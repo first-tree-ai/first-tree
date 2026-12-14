@@ -104,6 +104,36 @@ describe("runVisibilityAwareInterval", () => {
     cleanup();
   });
 
+  it("skips interval firings while a pending async tick is still in flight", async () => {
+    const { runVisibilityAwareInterval } = await import("../visibility-interval.js");
+    const gate: { resolve: () => void } = { resolve: () => undefined };
+    let tickCalls = 0;
+    const tick = vi.fn(() => {
+      tickCalls += 1;
+      if (tickCalls === 1) {
+        return new Promise<void>((resolve) => {
+          gate.resolve = resolve;
+        });
+      }
+      return undefined;
+    });
+
+    const cleanup = runVisibilityAwareInterval(tick, 1000);
+    expect(tick).toHaveBeenCalledTimes(1);
+
+    // The first tick is still pending when the next cadence fires: it must be
+    // skipped instead of stacking a second overlapping request.
+    vi.advanceTimersByTime(2000);
+    expect(tick).toHaveBeenCalledTimes(1);
+
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTime(1000);
+    expect(tick).toHaveBeenCalledTimes(2);
+
+    cleanup();
+  });
+
   it("does not resume on focus while the page is still hidden", async () => {
     const { runVisibilityAwareInterval } = await import("../visibility-interval.js");
     const tick = vi.fn();

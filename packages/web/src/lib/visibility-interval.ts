@@ -38,11 +38,25 @@
  */
 export function runVisibilityAwareInterval(tick: () => void | Promise<void>, intervalMs: number): () => void {
   let handle: ReturnType<typeof setInterval> | null = null;
+  let inFlight = false;
 
+  // Skip a firing while the previous async tick is still pending: a degraded
+  // API that outlives the interval must not stack overlapping requests
+  // (PERF-035).
   const start = (): void => {
     if (handle !== null) return;
-    void tick();
-    handle = setInterval(tick, intervalMs);
+    const guarded = (): void => {
+      if (inFlight) return;
+      const result = tick();
+      if (result instanceof Promise) {
+        inFlight = true;
+        void result.finally(() => {
+          inFlight = false;
+        });
+      }
+    };
+    guarded();
+    handle = setInterval(guarded, intervalMs);
   };
 
   const stop = (): void => {
