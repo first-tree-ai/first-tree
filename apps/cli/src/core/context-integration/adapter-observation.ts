@@ -262,6 +262,12 @@ function isMissing(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && Reflect.get(error, "code") === "ENOENT";
 }
 
+const PROVIDER_NAMES: Record<ContextIntegrationProvider, string> = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+};
+
 function providerName(provider: ContextIntegrationProvider): string {
-  return provider === "codex" ? "Codex" : "Claude Code";
+  return PROVIDER_NAMES[provider];
 }

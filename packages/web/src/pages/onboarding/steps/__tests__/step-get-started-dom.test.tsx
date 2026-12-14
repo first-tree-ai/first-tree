@@ -148,7 +148,7 @@ async function openContinueWithout(container: HTMLElement): Promise<void> {
 
 async function openByo(container: HTMLElement): Promise<void> {
   await openContinueWithout(container);
-  await click(buttonByText(container, "Use the Context Tree in Claude Code or Codex"));
+  await click(buttonByText(container, "Use the Context Tree in Claude Code, Codex, or OpenCode"));
   await flushQueries();
 }
 
@@ -198,7 +198,7 @@ describe("StepGetStarted", () => {
     expect(container.textContent).toContain("Connect computer");
     expect(container.textContent).toContain("Meet your agent");
     expect(container.textContent).not.toContain("Pick a team agent");
-    expect(container.textContent).not.toContain("Use the Context Tree in Claude Code or Codex");
+    expect(container.textContent).not.toContain("Use the Context Tree in Claude Code, Codex, or OpenCode");
     expect(mocks.listAgents).not.toHaveBeenCalled();
     await click(buttonByText(container, "Set up my agent"));
     expect(value.goNext).toHaveBeenCalledTimes(1);
@@ -259,11 +259,11 @@ describe("StepGetStarted", () => {
     const value = flow();
     const container = await renderStep(value);
     expect(container.textContent).not.toContain("Pick a team agent");
-    expect(container.textContent).not.toContain("Use the Context Tree in Claude Code or Codex");
+    expect(container.textContent).not.toContain("Use the Context Tree in Claude Code, Codex, or OpenCode");
     await openContinueWithout(container);
     expect(container.textContent).toContain("Pick a team agent");
     expect(container.textContent).toContain("Dev Assistant");
-    expect(container.textContent).toContain("Use the Context Tree in Claude Code or Codex");
+    expect(container.textContent).toContain("Use the Context Tree in Claude Code, Codex, or OpenCode");
   });
 
   it("Team-agent quick start stays resumable without requiring a personal Computer", async () => {
@@ -298,7 +298,7 @@ describe("StepGetStarted", () => {
     expect(value.prepareByoBootstrap).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Set up in your coding agent");
     expect(container.textContent).toContain("Setup prompt");
-    expect(container.textContent).toContain("Claude Code or Codex for Acme");
+    expect(container.textContent).toContain("Claude Code, Codex, or OpenCode for Acme");
     expect(container.textContent).toContain("Connects this computer if needed");
     expect(container.textContent).toContain("enables Team Context for this local project");
     expect(container.textContent).toContain("zero, one, or many source repositories");
@@ -320,7 +320,7 @@ describe("StepGetStarted", () => {
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("context enable --provider 'claude-code'"));
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("context enable --provider 'codex'"));
     expect(buttonByText(container, "Copied")).toBeTruthy();
-    expect(container.textContent).toContain("Paste into Claude Code or Codex opened at the project");
+    expect(container.textContent).toContain("Paste into Claude Code, Codex, or OpenCode opened at the project");
     await flushQueries();
     expect(buttonByText(container, "Copied")).toBeTruthy();
   });
@@ -424,7 +424,7 @@ describe("StepGetStarted", () => {
 
     expect(buttonByText(container, "Claude Code")).toBeUndefined();
     expect(buttonByText(container, "Codex")).toBeUndefined();
-    expect(container.textContent).toContain("Claude Code or Codex for Acme");
+    expect(container.textContent).toContain("Claude Code, Codex, or OpenCode for Acme");
     expect(mocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "claude-code", "onboarding");
   });
 
@@ -442,7 +442,7 @@ describe("StepGetStarted", () => {
     const container = await renderStep(value);
     await openByo(container);
     await click(buttonByText(container, "Copy setup prompt"));
-    expect(container.textContent).toContain("Paste into Claude Code or Codex opened at the project");
+    expect(container.textContent).toContain("Paste into Claude Code, Codex, or OpenCode opened at the project");
     expect(buttonByText(container, "Finish onboarding")).toBeUndefined();
   });
 
@@ -452,7 +452,7 @@ describe("StepGetStarted", () => {
     const value = flow();
     const container = await renderStep(value);
     await openContinueWithout(container);
-    expect(container.textContent).not.toContain("Use the Context Tree in Claude Code or Codex");
+    expect(container.textContent).not.toContain("Use the Context Tree in Claude Code, Codex, or OpenCode");
   });
 
   it("offers a retry when Team Context readiness cannot be checked", async () => {
@@ -463,7 +463,7 @@ describe("StepGetStarted", () => {
     expect(container.textContent).toContain("Couldn't check this option");
     await click(buttonByText(container, "Try Context Tree access again"));
     await flushQueries();
-    expect(buttonByText(container, "Use the Context Tree in Claude Code or Codex")).toBeTruthy();
+    expect(buttonByText(container, "Use the Context Tree in Claude Code, Codex, or OpenCode")).toBeTruthy();
   });
 
   it("pages through every roster page so a later-page agent still shows", async () => {
@@ -509,10 +509,10 @@ describe("StepGetStarted", () => {
     const container = await renderStep(value);
     await openContinueWithout(container);
     expect(container.textContent).toContain("No Team agent is available right now");
-    expect(container.textContent).toContain("Use the Context Tree in Claude Code or Codex");
+    expect(container.textContent).toContain("Use the Context Tree in Claude Code, Codex, or OpenCode");
     await click(buttonByText(container, "Back"));
     expect(container.textContent).toContain("Set up your First Tree agent");
-    expect(container.textContent).not.toContain("Use the Context Tree in Claude Code or Codex");
+    expect(container.textContent).not.toContain("Use the Context Tree in Claude Code, Codex, or OpenCode");
     expect(value.goNext).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,11 @@
 // @vitest-environment happy-dom
 
-import type { OrgContextTreeFeaturesOutput, OrgContextTreeOutput, TeamSetupCapabilities } from "@first-tree/shared";
+import type {
+  ContextEnablementHandoff,
+  OrgContextTreeFeaturesOutput,
+  OrgContextTreeOutput,
+  TeamSetupCapabilities,
+} from "@first-tree/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -980,7 +985,7 @@ describe("Settings Setup overview", () => {
   it("nests optional personal coding-agent access under a bound Context Tree without assuming this browser's Computer", async () => {
     resourceMocks.listTeamResourcesForOrg.mockResolvedValue([]);
     contextEnablementMocks.getContextEnablementHandoff.mockImplementation(
-      async (_organizationId: string, provider: "claude-code" | "codex") => ({
+      async (_organizationId: string, provider: ContextEnablementHandoff["provider"]) => ({
         organizationId: "org-1",
         teamDisplayName: "Acme",
         role: "admin",
@@ -997,7 +1002,7 @@ describe("Settings Setup overview", () => {
 
     expect(personalAccess.textContent).toContain("Setup prompt");
     expect(personalAccess.textContent).toContain(
-      "Open your project in Claude Code or Codex, then paste this prompt into the conversation.",
+      "Open your project in Claude Code, Codex, or OpenCode, then paste this prompt into the conversation.",
     );
     expect(personalAccess.textContent).toContain("View setup prompt");
     expect(personalAccess.textContent).not.toContain("Copy setup prompt");
@@ -1038,7 +1043,7 @@ describe("Settings Setup overview", () => {
     authMock.value = { ...authMock.value, role: "member" };
     resourceMocks.listTeamResourcesForOrg.mockResolvedValue([]);
     contextEnablementMocks.getContextEnablementHandoff.mockImplementation(
-      async (_organizationId: string, provider: "claude-code" | "codex") => ({
+      async (_organizationId: string, provider: ContextEnablementHandoff["provider"]) => ({
         organizationId: "org-1",
         teamDisplayName: "Acme",
         role: "member",

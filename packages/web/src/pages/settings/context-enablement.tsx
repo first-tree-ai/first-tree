@@ -25,7 +25,8 @@ export function OnboardingContextPersonalAccess({ organizationId, ready }: { org
             Use Team Context in your coding agent
           </h2>
           <p className="text-caption" style={{ margin: "var(--sp-1) 0 0", color: "var(--fg-3)" }}>
-            Optional · Copy one setup prompt into Claude Code or Codex. That conversation stays outside First Tree Chat.
+            Optional · Copy one setup prompt into Claude Code, Codex, or OpenCode. That conversation stays outside First
+            Tree Chat.
           </p>
         </div>
       </div>
@@ -41,29 +42,31 @@ export function OnboardingContextPersonalAccess({ organizationId, ready }: { org
 }
 
 export async function prepareOnboardingByoSetupPrompt(organizationId: string): Promise<string> {
-  const [bootstrap, claudeHandoff, codexHandoff] = await Promise.all([
+  const [bootstrap, claudeHandoff, codexHandoff, opencodeHandoff] = await Promise.all([
     generateConnectToken(),
     getContextEnablementHandoff(organizationId, "claude-code", "onboarding"),
     getContextEnablementHandoff(organizationId, "codex", "onboarding"),
+    getContextEnablementHandoff(organizationId, "opencode", "onboarding"),
   ]);
   return buildByoSetupPrompt({
     organizationId,
     bootstrapCommand: bootstrap.bootstrapCommand,
-    handoffs: [claudeHandoff, codexHandoff],
+    handoffs: [claudeHandoff, codexHandoff, opencodeHandoff],
     intent: "onboarding",
   });
 }
 
 export async function prepareSettingsByoSetupPrompt(organizationId: string): Promise<string> {
-  const [bootstrap, claudeHandoff, codexHandoff] = await Promise.all([
+  const [bootstrap, claudeHandoff, codexHandoff, opencodeHandoff] = await Promise.all([
     generateConnectToken(),
     getContextEnablementHandoff(organizationId, "claude-code"),
     getContextEnablementHandoff(organizationId, "codex"),
+    getContextEnablementHandoff(organizationId, "opencode"),
   ]);
   return buildByoSetupPrompt({
     organizationId,
     bootstrapCommand: bootstrap.bootstrapCommand,
-    handoffs: [claudeHandoff, codexHandoff],
+    handoffs: [claudeHandoff, codexHandoff, opencodeHandoff],
     intent: "settings",
   });
 }
@@ -86,7 +89,7 @@ export function ContextPersonalAccess({
           Setup prompt
         </div>
         <div className="text-label" style={{ marginTop: "var(--sp-0_5)", color: "var(--fg-3)" }}>
-          Open your project in Claude Code or Codex, then paste this prompt into the conversation.
+          Open your project in Claude Code, Codex, or OpenCode, then paste this prompt into the conversation.
         </div>
       </div>
       <ByoSetupPromptActions

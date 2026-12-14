@@ -28,7 +28,9 @@ export function runContextAdapterSync(context: CommandContext): void {
       message:
         provider === "claude-code"
           ? "First Tree Context was updated. It will be used in the next Claude session."
-          : "First Tree Context was updated. Review /hooks if Codex asks you to trust the updated Hook; otherwise it is guaranteed for the next session.",
+          : provider === "opencode"
+            ? "First Tree Context was updated. Reload any open OpenCode session so the updated Plugin is used."
+            : "First Tree Context was updated. Review /hooks if Codex asks you to trust the updated Hook; otherwise it is guaranteed for the next session.",
     });
   } catch (error) {
     if (
