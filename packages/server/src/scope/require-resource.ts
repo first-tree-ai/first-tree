@@ -1,5 +1,5 @@
 import { AGENT_STATUSES, AGENT_TYPES, AGENT_VISIBILITY } from "@first-tree/shared";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, exists, inArray, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import type { Database } from "../db/connection.js";
 import { agents } from "../db/schema/agents.js";
@@ -224,20 +224,26 @@ export async function requireChatAccess<P extends { chatId: string }>(
   }
 
   // Supervised speaker — any agent the caller manages.
-  const participantRows = await db
-    .select({ agentId: chatMembership.agentId })
-    .from(chatMembership)
-    .where(and(eq(chatMembership.chatId, chatId), eq(chatMembership.accessMode, "speaker")));
-
-  if (participantRows.length === 0) {
-    throw new NotFoundError(`Chat "${chatId}" not found`);
-  }
-
-  const participantIds = participantRows.map((p) => p.agentId);
   const [managed] = await db
-    .select({ uuid: agents.uuid })
+    .select({ one: sql`1` })
     .from(agents)
-    .where(and(inArray(agents.uuid, participantIds), eq(agents.managerId, caller.memberId)))
+    .where(
+      and(
+        eq(agents.managerId, caller.memberId),
+        exists(
+          db
+            .select({ one: sql`1` })
+            .from(chatMembership)
+            .where(
+              and(
+                eq(chatMembership.chatId, chatId),
+                eq(chatMembership.agentId, agents.uuid),
+                eq(chatMembership.accessMode, "speaker"),
+              ),
+            ),
+        ),
+      ),
+    )
     .limit(1);
 
   if (!managed) throw new NotFoundError(`Chat "${chatId}" not found`);

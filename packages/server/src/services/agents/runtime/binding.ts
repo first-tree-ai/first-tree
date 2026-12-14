@@ -1,5 +1,5 @@
 import type { RuntimeProvider } from "@first-tree/shared";
-import { eq, getTableColumns } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentPresence } from "../../../db/schema/agent-presence.js";
 import { agents } from "../../../db/schema/agents.js";
@@ -97,27 +97,52 @@ export async function ensureClientSupportsRuntimeProvider(
 }
 
 /**
- * Reusable projection for single-agent reads + mutation responses: every
- * column on `agents` plus `agent_presence.runtimeState` (the M1+ authority
- * for "is this agent running"; NULL when the agent has no presence row
- * yet, i.e. never bound a runtime client).
+ * Reusable agent projection for single-agent reads, authorization loads,
+ * and mutation responses: every `agents` column except the inline
+ * `avatarImageData` blob (fetched only by the dedicated avatar route via
+ * `getAgentAvatarImage`) plus `agent_presence.runtimeState` (the M1+
+ * authority for "is this agent running"; NULL when the agent has no
+ * presence row yet, i.e. never bound a runtime client).
  *
  * Threading this through `getAgent`, `requireAgentAccess`, and every
  * mutation service is what keeps `runtimeState` on the wire across all
  * single-agent endpoints — see PR #571 review: the previous shape lost
  * the field on `GET /:uuid` and every PATCH/suspend/reactivate
  * response, which made management surfaces (Team / Settings) read a
- * fictitious "offline" state.
+ * fictitious "offline" state. Serialization keeps avatar bytes off the
+ * hot path — `GET /agents/:uuid` and `/agent/me` rely on the
+ * `avatarImageUrl` URL instead.
  *
  * Returns `null` when no row exists (the caller decides whether that's a
  * 404 or an internal invariant violation post-update).
  */
+export const agentRowWithRuntimeColumns = {
+  uuid: agents.uuid,
+  name: agents.name,
+  organizationId: agents.organizationId,
+  type: agents.type,
+  displayName: agents.displayName,
+  delegateMention: agents.delegateMention,
+  inboxId: agents.inboxId,
+  status: agents.status,
+  source: agents.source,
+  visibility: agents.visibility,
+  metadata: agents.metadata,
+  managerId: agents.managerId,
+  clientId: agents.clientId,
+  runtimeProvider: agents.runtimeProvider,
+  avatarColorToken: agents.avatarColorToken,
+  avatarImageMime: agents.avatarImageMime,
+  avatarImageUpdatedAt: agents.avatarImageUpdatedAt,
+  skills: agents.skills,
+  createdAt: agents.createdAt,
+  updatedAt: agents.updatedAt,
+  runtimeState: agentPresence.runtimeState,
+};
+
 export async function selectAgentRowWithRuntime(db: SelectDbLike, uuid: string): Promise<AgentRowWithRuntime | null> {
   const [row] = await db
-    .select({
-      ...getTableColumns(agents),
-      runtimeState: agentPresence.runtimeState,
-    })
+    .select(agentRowWithRuntimeColumns)
     .from(agents)
     .leftJoin(agentPresence, eq(agents.uuid, agentPresence.agentId))
     .where(eq(agents.uuid, uuid))
@@ -125,4 +150,6 @@ export async function selectAgentRowWithRuntime(db: SelectDbLike, uuid: string):
   return row ?? null;
 }
 
-export type AgentRowWithRuntime = typeof agents.$inferSelect & { runtimeState: string | null };
+export type AgentRowWithRuntime = Omit<typeof agents.$inferSelect, "avatarImageData"> & {
+  runtimeState: string | null;
+};
