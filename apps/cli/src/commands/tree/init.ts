@@ -196,6 +196,51 @@ type RemoteRefState =
   | { kind: "unexpected-head"; sha: string }
   | { kind: "unknown"; reason: string };
 
+type GhApiHttpResponse = { status: number; body: string };
+
+/** Status line and body of a `gh api --include` response, or undefined when there is none. */
+function parseGhApiHttpResponse(raw: string): GhApiHttpResponse | undefined {
+  const status = /^HTTP\/[\d.]+\s+(\d{3})\b/.exec(raw);
+  if (status === null) {
+    return undefined;
+  }
+  const separator = raw.includes("\r\n\r\n") ? "\r\n\r\n" : "\n\n";
+  const bodyStart = raw.indexOf(separator);
+  return {
+    status: Number(status[1]),
+    body: bodyStart === -1 ? "" : raw.slice(bodyStart + separator.length),
+  };
+}
+
+/**
+ * Reads a GitHub API object together with the response's HTTP status. The
+ * status comes from the status line, never from text that may also contain
+ * the repository name or the ref.
+ */
+function ghApiRecordWithStatus(endpoint: string): { status: number; record: Record<string, unknown> } {
+  const response = parseGhApiHttpResponse(runCommand("gh", ["api", endpoint, "--include"], process.cwd()));
+  if (response === undefined) {
+    throw new Error(`gh api did not report an HTTP status for ${endpoint}`);
+  }
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`gh api returned HTTP ${response.status} for ${endpoint}`);
+  }
+  const parsed: unknown = JSON.parse(response.body);
+  if (!isRecord(parsed)) {
+    throw new Error(`Unexpected GitHub API response for ${endpoint}`);
+  }
+  return { status: response.status, record: parsed };
+}
+
+function ghApiFailureResponse(error: unknown): GhApiHttpResponse | undefined {
+  return isRecord(error) && typeof error.stdout === "string" ? parseGhApiHttpResponse(error.stdout) : undefined;
+}
+
+function describeGhApiFailure(error: unknown, response: GhApiHttpResponse | undefined): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return response === undefined ? message.slice(0, 300) : `HTTP ${response.status}: ${message.slice(0, 280)}`;
+}
+
 /**
  * Reads the remote branch head and separates the definitive ref-missing
  * answers (a real 404, and GitHub's HTTP 409 "Git Repository is empty" body
@@ -205,26 +250,33 @@ type RemoteRefState =
  */
 function remoteBranchState(repoFullName: string, branch: string, localHead: string): RemoteRefState {
   try {
-    const commit = ghApiJson(`repos/${repoFullName}/commits/${encodeURIComponent(branch)}`);
+    const { record: commit } = ghApiRecordWithStatus(`repos/${repoFullName}/commits/${encodeURIComponent(branch)}`);
     const sha = typeof commit.sha === "string" ? commit.sha : "";
     return sha === localHead ? { kind: "matches-head" } : { kind: "unexpected-head", sha };
   } catch (error) {
-    const text = error instanceof Error ? error.message : String(error);
-    // `gh api` reports a missing ref as `HTTP 404: Not Found`; the thrown
-    // failure carries that text in its message. A just-created repository
-    // with no refs answers the commit lookup with HTTP 409 and the body
-    // message "Git Repository is empty." — also a definitive answer that
-    // the ref is missing. Any other 409 (a non-empty-repository conflict)
-    // stays unknown and must not authorize a write.
-    if (/\b404\b/.test(text) || isGitHubEmptyRepositoryLookupFailure(text)) {
+    const response = ghApiFailureResponse(error);
+    if (response?.status === 404) {
       return { kind: "confirmed-missing" };
     }
-    return { kind: "unknown", reason: text.slice(0, 300) };
+    // A just-created repository with no refs answers the commit lookup with
+    // HTTP 409 and the body message "Git Repository is empty." — also a
+    // definitive answer that the ref is missing. Any other 409 (a
+    // non-empty-repository conflict) stays unknown and must not authorize a
+    // write.
+    if (response?.status === 409 && isGitHubEmptyRepositoryBody(response.body)) {
+      return { kind: "confirmed-missing" };
+    }
+    return { kind: "unknown", reason: describeGhApiFailure(error, response) };
   }
 }
 
-function isGitHubEmptyRepositoryLookupFailure(text: string): boolean {
-  return /\b409\b/.test(text) && text.includes("Git Repository is empty");
+function isGitHubEmptyRepositoryBody(body: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return isRecord(parsed) && typeof parsed.message === "string" && parsed.message.includes("Git Repository is empty");
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -298,12 +350,12 @@ function recoverTimedOutGitHubCreate(args: {
     let repo: Record<string, unknown> | null = null;
     let probeFailure: string | null = null;
     try {
-      repo = ghApiJson(`repos/${args.repoFullName}`);
+      repo = ghApiRecordWithStatus(`repos/${args.repoFullName}`).record;
     } catch (error) {
-      const text = error instanceof Error ? error.message : String(error);
       // A 404 is a definitive answer: no repository exists at this URL.
-      if (!/\b404\b/.test(text)) {
-        probeFailure = text.slice(0, 200);
+      const response = ghApiFailureResponse(error);
+      if (response?.status !== 404) {
+        probeFailure = describeGhApiFailure(error, response).slice(0, 200);
       }
     }
     if (probeFailure !== null) {

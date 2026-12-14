@@ -71,6 +71,21 @@ function response(body: unknown, init: ResponseInit = {}): Response {
   });
 }
 
+function ghInclude(body: unknown): string {
+  return `HTTP/2.0 200 OK\ncontent-type: application/json\r\n\r\n${
+    typeof body === "string" ? body : JSON.stringify(body)
+  }`;
+}
+
+function ghIncludeFailure(status: number, statusText: string, body: unknown, command: string): Error {
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  return Object.assign(new Error(`Command failed: ${command}\ngh: ${statusText} (HTTP ${status})`), {
+    status: 1,
+    stdout: `HTTP/2.0 ${status} ${statusText}\ncontent-type: application/json\r\n\r\n${text}`,
+    stderr: `gh: ${statusText} (HTTP ${status})`,
+  });
+}
+
 function bindingResponse(init?: FetchInit): Response {
   if (typeof init?.body !== "string") throw new Error("expected a JSON binding request body");
   const body: unknown = JSON.parse(init.body);
@@ -1849,8 +1864,15 @@ describe("tree init command action", () => {
         // with HTTP 409 and the body message "Git Repository is empty.";
         // this is the real first-push recovery response, and it must still
         // authorize exactly one recovery write.
-        if (!pushed) throw new Error("gh: Git Repository is empty. (HTTP 409)");
-        return JSON.stringify({ sha: localHead });
+        if (!pushed) {
+          throw ghIncludeFailure(
+            409,
+            "Conflict",
+            { message: "Git Repository is empty." },
+            `gh api repos/${repoFullName}/commits/main --include`,
+          );
+        }
+        return ghInclude({ sha: localHead });
       }
       if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return localHead;
       if (tool === "git" && args[0] === "remote" && args[1] === "get-url") throw new Error("No such remote: origin");
@@ -1940,8 +1962,15 @@ describe("tree init command action", () => {
         return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
       }
       if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
-        if (!pushed) throw new Error("HTTP 404: Not Found");
-        return JSON.stringify({ sha: localHead });
+        if (!pushed) {
+          throw ghIncludeFailure(
+            404,
+            "Not Found",
+            { message: "Not Found" },
+            `gh api repos/${repoFullName}/commits/main --include`,
+          );
+        }
+        return ghInclude({ sha: localHead });
       }
       if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return localHead;
       if (tool === "git" && args[0] === "remote" && args[1] === "get-url") {
@@ -2032,7 +2061,12 @@ describe("tree init command action", () => {
         return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
       }
       if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
-        throw new Error("HTTP 404: Not Found");
+        throw ghIncludeFailure(
+          404,
+          "Not Found",
+          { message: "Not Found" },
+          `gh api repos/${repoFullName}/commits/main --include`,
+        );
       }
       if (tool === "git" && args[0] === "remote" && args[1] === "get-url") return `https://github.com/${repoFullName}`;
       if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return "abc123def456";
@@ -2064,7 +2098,7 @@ describe("tree init command action", () => {
         throw Object.assign(new Error("Command timed out after 600000ms: gh repo create"), { code: "ETIMEDOUT" });
       }
       if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
-        return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
+        return ghInclude({ html_url: `https://github.com/${repoFullName}` });
       }
       return "";
     });
@@ -2099,7 +2133,12 @@ describe("tree init command action", () => {
         return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
       }
       if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
-        throw new Error("HTTP 502: Bad Gateway");
+        throw ghIncludeFailure(
+          502,
+          "Bad Gateway",
+          { message: "Bad Gateway" },
+          `gh api repos/${repoFullName}/commits/main --include`,
+        );
       }
       if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return "abc123def456";
       if (tool === "git" && args[0] === "remote" && args[1] === "get-url") return `https://github.com/${repoFullName}`;
@@ -2138,7 +2177,12 @@ describe("tree init command action", () => {
         return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
       }
       if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
-        throw new Error("gh: Conflict (HTTP 409)");
+        throw ghIncludeFailure(
+          409,
+          "Conflict",
+          { message: "Conflict" },
+          `gh api repos/${repoFullName}/commits/main --include`,
+        );
       }
       if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return "abc123def456";
       if (tool === "git" && args[0] === "remote" && args[1] === "get-url") return `https://github.com/${repoFullName}`;
@@ -2160,6 +2204,87 @@ describe("tree init command action", () => {
     ).toHaveLength(1);
   });
 
+  it.each([
+    [403, "Forbidden"],
+    [429, "Too Many Requests"],
+  ])("pushes nothing when the lookup command names a 404 repository but answers HTTP %i", async (status, statusText) => {
+    const { initCommand } = await import("../commands/tree/init.js");
+    const base = makeTempDir();
+    process.chdir(base);
+    // The repository name itself contains "404": a classifier that searches
+    // the failure text for a bare number would read this auth/rate-limit
+    // failure as a confirmed-missing ref and authorize a recovery push.
+    const repoFullName = "octocat/404-lookup-status-context-tree";
+    treeSharedMocks.runCommand.mockImplementation((tool: string, args: string[]) => {
+      if (args[0] === "--version" || (tool === "gh" && args[0] === "auth" && args[1] === "status")) return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === "user") return "octocat";
+      if (tool === "gh" && args[0] === "repo" && args[1] === "create") return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
+        return JSON.stringify({ html_url: `https://github.com/${repoFullName}` });
+      }
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}/commits/main`) {
+        throw ghIncludeFailure(
+          status,
+          statusText,
+          { message: `${statusText} for ${repoFullName}` },
+          `gh api repos/${repoFullName}/commits/main --include`,
+        );
+      }
+      if (tool === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return "abc123def456";
+      if (tool === "git" && args[0] === "remote" && args[1] === "get-url") return `https://github.com/${repoFullName}`;
+      if (tool === "git" && args[0] === "push") throw new Error("remote: hang up unexpectedly");
+      return "";
+    });
+
+    await initCommand.action(context(commandWithOptions({ bind: false, title: "404 Lookup Status" }), true));
+
+    expect(process.exitCode).toBe(1);
+    const error = String(vi.mocked(console.error).mock.calls.at(-1)?.[0]);
+    expect(error).toContain("branch lookup for main failed");
+    expect(error).toContain(`HTTP ${status}`);
+    expect(error).toContain("no recovery write was attempted");
+    // Exactly one push (the failed initial write); the recovery must not add one.
+    expect(
+      treeSharedMocks.runCommand.mock.calls.filter(([tool, args]) => tool === "git" && args[0] === "push"),
+    ).toHaveLength(1);
+  });
+
+  it("reports an unverifiable repository probe whose command names a 404 repository but answers 403", async () => {
+    const { initCommand } = await import("../commands/tree/init.js");
+    const base = makeTempDir();
+    process.chdir(base);
+    const repoFullName = "octocat/404-probe-status-context-tree";
+    // The probe path contains "404" but the response is a rate-limit/auth
+    // failure: whether the repository exists is unknown, not a 404 answer.
+    treeSharedMocks.runCommand.mockImplementation((tool: string, args: string[]) => {
+      if (args[0] === "--version" || (tool === "gh" && args[0] === "auth" && args[1] === "status")) return "";
+      if (tool === "gh" && args[0] === "api" && args[1] === "user") return "octocat";
+      if (tool === "gh" && args[0] === "repo" && args[1] === "create") {
+        throw Object.assign(new Error("Command timed out after 600000ms: gh repo create"), { code: "ETIMEDOUT" });
+      }
+      if (tool === "gh" && args[0] === "api" && args[1] === `repos/${repoFullName}`) {
+        throw ghIncludeFailure(
+          403,
+          "Forbidden",
+          { message: `Forbidden for ${repoFullName}` },
+          `gh api repos/${repoFullName} --include`,
+        );
+      }
+      return "";
+    });
+
+    await initCommand.action(context(commandWithOptions({ bind: false, title: "404 Probe Status" }), true));
+
+    expect(process.exitCode).toBe(1);
+    const error = String(vi.mocked(console.error).mock.calls.at(-1)?.[0]);
+    expect(error).toContain("repository probe failed");
+    expect(error).toContain("HTTP 403");
+    expect(error).not.toContain("was not confirmed created");
+    expect(treeSharedMocks.runCommand.mock.calls.some(([tool, args]) => tool === "git" && args[0] === "push")).toBe(
+      false,
+    );
+  });
+
   it("does not treat a timed-out create as an existing remote when the repository was never created", async () => {
     const { initCommand } = await import("../commands/tree/init.js");
     const base = makeTempDir();
@@ -2172,7 +2297,7 @@ describe("tree init command action", () => {
         throw Object.assign(new Error("Command timed out after 600000ms: gh repo create"), { code: "ETIMEDOUT" });
       }
       if (tool === "gh" && args[0] === "api" && typeof args[1] === "string" && args[1].startsWith("repos/")) {
-        throw new Error("HTTP 404: Not Found");
+        throw ghIncludeFailure(404, "Not Found", { message: "Not Found" }, `gh api ${args[1]} --include`);
       }
       return "";
     });
