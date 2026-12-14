@@ -44,9 +44,15 @@ type AgentEntry = {
 };
 
 type AgentStartState = "idle" | "starting" | "running" | "suspended-skipped" | "unsupported-runtime" | "failed";
+type AgentStartResult = "connected" | "skipped" | "failed";
 
 const CLIENT_RUNTIME_AGENT_UNBOUND_LISTENER_COUNT = 1;
 const STARTUP_AGENT_CONCURRENCY = 4;
+// PERF-046 follow-up: `agent:bind` has no reply deadline on the current base,
+// so one stalled bind would otherwise hold a startup slot forever and starve
+// every queued agent. Give each slot a bounded wait so the next agent still
+// gets its startup attempt; the bind itself stays untouched.
+const STARTUP_AGENT_SETTLE_TIMEOUT_MS = 15_000;
 
 export type ClientRuntimeOutput = {
   blank: () => void;
@@ -459,7 +465,7 @@ export class ClientRuntime {
     // process creation / provider handshakes; the count of "failed" slots also
     // gives partial progress instead of one opaque startup wall-clock.
     const startupResults = await mapWithConcurrency(this.agents, STARTUP_AGENT_CONCURRENCY, (agent) =>
-      this.startAgentEntry(agent),
+      this.startAgentSlot(agent),
     );
 
     const connected = startupResults.filter((r) => r === "connected").length;
@@ -867,7 +873,33 @@ export class ClientRuntime {
     void this.startAgentEntry(entry);
   }
 
-  private async startAgentEntry(entry: AgentEntry): Promise<"connected" | "skipped" | "failed"> {
+  /**
+   * Keep the startup result, but stop owning a concurrency slot once the
+   * settle deadline wins. The attempt keeps running detached: if the bind
+   * eventually replies, startAgentEntry still updates its state and prints
+   * its own result, but the queued agents have already had their turn.
+   */
+  private async startAgentSlot(entry: AgentEntry): Promise<AgentStartResult | "timed-out"> {
+    const startup = this.startAgentEntry(entry);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<"timed-out">((resolve) => {
+      timer = setTimeout(() => resolve("timed-out"), STARTUP_AGENT_SETTLE_TIMEOUT_MS);
+    });
+    try {
+      const outcome = await Promise.race([startup, deadline]);
+      if (outcome === "timed-out") {
+        // The startup promise is still pending; consume a late rejection so it
+        // cannot surface as an unhandled rejection after the slot was released.
+        void startup.catch(() => undefined);
+        this.output.status("⚠️", `${entry.name}: startup timed out; continuing`);
+      }
+      return outcome;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private async startAgentEntry(entry: AgentEntry): Promise<AgentStartResult> {
     if (entry.state === "unsupported-runtime") {
       return "skipped";
     }

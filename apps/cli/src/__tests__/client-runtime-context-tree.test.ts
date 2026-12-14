@@ -395,6 +395,83 @@ describe("ClientRuntime context-tree wiring", () => {
     RUNTIME_TEST_TIMEOUT_MS,
   );
 
+  it(
+    "starts queued agents when the first startup slots stall (PERF-046)",
+    async () => {
+      vi.useFakeTimers();
+      try {
+        const { ClientRuntime } = await import("../core/client-runtime.js");
+        const rt = new ClientRuntime("https://first-tree.test", "client-test");
+        for (let i = 0; i < 8; i++) {
+          rt.addAgent(`agent-${i}`, {
+            agentId: `agent-id-${i}`,
+            runtime: "claude-code",
+            session: { idle_timeout: 300, max_sessions: 4, working_grace_seconds: 3600 },
+            concurrency: 1,
+          } as unknown as Parameters<typeof rt.addAgent>[1]);
+        }
+        // The first concurrency window never settles, like a bind reply that
+        // has no deadline on the current base.
+        const stalled = slotInstances.slice(0, 4);
+        for (const slot of stalled) {
+          slot.start.mockImplementation(() => new Promise(() => {}));
+        }
+
+        const started = rt.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(stalled.every((slot) => slot.start.mock.calls.length === 1)).toBe(true);
+        expect(slotInstances[4]?.start).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(slotInstances[4]?.start).toHaveBeenCalledTimes(1);
+        expect(stalled.every((slot) => slot.start.mock.calls.length === 1)).toBe(true);
+        await started;
+        await rt.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+    RUNTIME_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "settles stalled startup slots as timed-out and does not count them as running (PERF-046)",
+    async () => {
+      vi.useFakeTimers();
+      try {
+        const { print } = await import("../core/output.js");
+        const { ClientRuntime } = await import("../core/client-runtime.js");
+        const rt = new ClientRuntime("https://first-tree.test", "client-test");
+        for (let i = 0; i < 8; i++) {
+          rt.addAgent(`agent-${i}`, {
+            agentId: `agent-id-${i}`,
+            runtime: "claude-code",
+            session: { idle_timeout: 300, max_sessions: 4, working_grace_seconds: 3600 },
+            concurrency: 1,
+          } as unknown as Parameters<typeof rt.addAgent>[1]);
+        }
+        for (const slot of slotInstances.slice(0, 4)) {
+          slot.start.mockImplementation(() => new Promise(() => {}));
+        }
+
+        const started = rt.start();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await started;
+
+        for (let i = 0; i < 4; i++) {
+          expect(print.status).toHaveBeenCalledWith("⚠️", `agent-${i}: startup timed out; continuing`);
+        }
+        expect(print.status).toHaveBeenCalledWith("", "4 agent(s) running. Press Ctrl+C to stop.");
+        expect(print.status).not.toHaveBeenCalledWith("", "8 agent(s) running. Press Ctrl+C to stop.");
+        await rt.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+    RUNTIME_TEST_TIMEOUT_MS,
+  );
+
   it("handles connection events, update hooks, and graceful stop", async () => {
     const client = await import("@first-tree/client");
     const { print } = await import("../core/output.js");
