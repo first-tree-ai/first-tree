@@ -274,11 +274,24 @@ export async function addChatParticipants(
  * delegate back here when their per-agent / per-member triggers fire.
  */
 export async function recomputeChatWatchers(db: DbLike, chatId: string): Promise<void> {
+  await recomputeWatchersForChats(db, [chatId]);
+}
+
+/**
+ * Batch variant of `recomputeChatWatchers`: deduplicates the affected chat
+ * ids and applies the same watcher-set derivation as one INSERT and one
+ * DELETE per call instead of two statements per chat. The per-chat fence
+ * and the surrounding-transaction discipline are identical.
+ */
+export async function recomputeWatchersForChats(db: DbLike, chatIds: ReadonlyArray<string>): Promise<void> {
   // Every watcher INSERT/DELETE participates in the same per-chat fence as
   // speaker mutations and SCM membership snapshots. Production callers keep
   // this helper inside the surrounding authority transaction so the lock is
   // held through both projection writes and commit.
-  await lockChatMembershipMutation(db, [chatId]);
+  const stableChatIds = [...new Set(chatIds)].sort();
+  if (stableChatIds.length === 0) return;
+  await lockChatMembershipMutation(db, stableChatIds);
+  const chatIdsParam = sql.param(stableChatIds);
 
   // Insert the desired set of watcher rows; speaker rows are preserved by
   // the ON CONFLICT clause + the NOT EXISTS guard in the SELECT.
@@ -289,7 +302,7 @@ export async function recomputeChatWatchers(db: DbLike, chatId: string): Promise
       FROM chat_membership cm
       JOIN agents  a ON a.uuid = cm.agent_id
       JOIN members m ON m.id   = a.manager_id
-     WHERE cm.chat_id = ${chatId}
+     WHERE cm.chat_id = ANY(${chatIdsParam})
        AND cm.access_mode = 'speaker'
        AND m.status = 'active'
        AND a.type   <> 'human'
@@ -305,7 +318,7 @@ export async function recomputeChatWatchers(db: DbLike, chatId: string): Promise
   // rows are protected by the access_mode = 'watcher' clause.
   await db.execute(sql`
     DELETE FROM chat_membership cm
-     WHERE cm.chat_id = ${chatId}
+     WHERE cm.chat_id = ANY(${chatIdsParam})
        AND cm.access_mode = 'watcher'
        AND NOT EXISTS (
          SELECT 1
