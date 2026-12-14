@@ -23,6 +23,7 @@ import {
   writeContextIntegrationInstallManifest,
 } from "./manifest.js";
 import {
+  contextPluginPayloadLayout,
   contextPluginTreeDigest,
   inspectContextPluginPayload,
   materializeContextPluginPayload,
@@ -64,6 +65,7 @@ export function planContextIntegrationInstall(
     previous.loaderProtocolVersion === 1 &&
     previous.channel === channelConfig.channel;
   const payloadIssues = inspectContextPluginPayload(
+    driver,
     probe,
     join(contextIntegrationMarketplaceSourcePath(driver.provider), "plugins", PLUGIN_NAME),
     release,
@@ -133,6 +135,7 @@ function installContextIntegrationLocked(
   mkdirSync(stagingParent, { recursive: true, mode: 0o700 });
   const stagingRoot = mkdtempSync(join(stagingParent, `${driver.provider}-`));
   const stagedMarketplaceRoot = join(stagingRoot, "marketplace");
+  const layout = contextPluginPayloadLayout(driver);
   const stableMarketplaceRoot = contextIntegrationMarketplaceSourcePath(driver.provider);
   const previousMarketplaceSource = join(stagingRoot, "previous-marketplace-source");
   let rollbackMarketplaceRoot: string | null = null;
@@ -153,6 +156,7 @@ function installContextIntegrationLocked(
     const materializedInvocation = materializeContextPluginPayload(
       join(stagedMarketplaceRoot, "plugins", PLUGIN_NAME),
       plan.release.manifest.providers[driver.provider].adapterDigest,
+      layout,
     );
     driver.validateMarketplace(stagedMarketplaceRoot);
     promoteMarketplaceSource(stagedMarketplaceRoot, stableMarketplaceRoot, previousMarketplaceSource);
@@ -169,8 +173,9 @@ function installContextIntegrationLocked(
       plan.release,
       driver.provider,
       materializedInvocation,
+      layout,
     );
-    verifyProviderInstalledContextPlugin(probe, installedPayloadDigest);
+    verifyProviderInstalledContextPlugin(probe, installedPayloadDigest, layout);
     writeInstallJournal({ ...journal, phase: "provider_installed" });
     const manifest: ContextIntegrationInstallManifest = {
       schemaVersion: 1,
@@ -214,6 +219,7 @@ function installContextIntegrationLocked(
         verifyProviderInstalledContextPlugin(
           rollbackProbe,
           contextPluginTreeDigest(join(stableMarketplaceRoot, "plugins", PLUGIN_NAME)),
+          layout,
         );
         removeInstallJournal();
       } catch (rollbackError) {
@@ -273,6 +279,9 @@ function prepareRollbackMarketplace(
         },
       ],
     });
+  } else if (provider === "pi") {
+    // Pi installs are directory registrations in settings.json `packages`;
+    // the rollback marketplace only needs the plugin directory back in place.
   } else {
     writeJson(join(root, ".agents", "plugins", "marketplace.json"), {
       name: plan.marketplaceName,

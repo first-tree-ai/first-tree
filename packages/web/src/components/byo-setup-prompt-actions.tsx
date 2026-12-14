@@ -121,8 +121,8 @@ export function ByoSetupPromptActions({ align = "start", preparePrompt, resetKey
           <DialogHeader>
             <DialogTitle>Setup prompt</DialogTitle>
             <DialogDescription style={{ color: "var(--fg-2)" }}>
-              Copy this into Claude Code or Codex. The coding agent will handle technical steps and ask only when
-              needed.
+              Copy this into Claude Code, Codex, OpenCode, or Pi. The coding agent will handle technical steps and ask
+              only when needed.
             </DialogDescription>
           </DialogHeader>
 

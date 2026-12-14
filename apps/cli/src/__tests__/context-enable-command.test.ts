@@ -411,6 +411,43 @@ describe("context enable v3 command", () => {
     expect(mocks.buildHandoff).not.toHaveBeenCalled();
   });
 
+  it("tells Pi users to activate the First Tree skill manually in future sessions", async () => {
+    mocks.createDriver.mockReturnValue({
+      provider: "pi",
+      inspectHook: mocks.inspectHook,
+      payloadLayout: { executablePaths: [], hookPaths: [] },
+    });
+    mocks.planInstall.mockReturnValue({ operation: "install" });
+    mocks.readConfig.mockReturnValue({
+      schemaVersion: 3,
+      grants: [{ provider: "pi", organizationId: "org-a", activationScope: { kind: "global" } }],
+    });
+    mocks.inspectHook.mockResolvedValue({
+      trust: "provider_managed",
+      enabled: null,
+      source: "provider_managed",
+      issues: [],
+    });
+    mocks.buildHandoff.mockReturnValue({ schemaVersion: 3, consumerKind: "byo", provider: "pi", project });
+    await runContextEnable(context({ provider: "pi", plan: true }));
+    const planId = (output.result.mock.calls[0]?.[0] as { plan: { planId: string } }).plan.planId;
+    output.result.mockClear();
+
+    await runContextEnable(context({ provider: "pi", scope: "global", planId, yes: true }));
+
+    const result = output.result.mock.calls[0]?.[0] as {
+      setup: { complete: boolean; missingLayers: string[] };
+      nextActions: string[];
+    };
+    expect(result.setup).toEqual({ complete: true, missingLayers: [] });
+    expect(result.nextActions).toEqual([
+      "Adopt the verified handoff in this session. It will not auto-activate in a future session; activate the First Tree skill manually.",
+    ]);
+    expect(result.nextActions.join("\n")).not.toContain(
+      "Future sessions will load the neutral Team router automatically",
+    );
+  });
+
   it("does not send a Plugin failure into the Codex Hook recovery loop", async () => {
     const planId = await createPlanId();
     output.result.mockClear();

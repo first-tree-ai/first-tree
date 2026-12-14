@@ -27,6 +27,17 @@ export type ProviderHookInspectRequest = {
   plugin: Pick<ProviderPluginProbe, "installed" | "enabled">;
 };
 
+/**
+ * Declares which Context Plugin payload files this provider's release actually
+ * ships and therefore need materialization and executability verification.
+ */
+export type ContextPluginPayloadLayout = {
+  /** Payload paths materialized in place and required to be executable regular files. */
+  readonly executablePaths: readonly string[];
+  /** Payload hook files materialized atomically with owner-only permissions. */
+  readonly hookPaths: readonly string[];
+};
+
 export type ProviderInstallRequest = {
   marketplaceRoot: string;
   marketplaceName: string;
@@ -44,6 +55,13 @@ export interface ContextIntegrationProviderDriver {
   readonly provider: ContextIntegrationProvider;
   readonly executable: string;
   readonly minimumVersion: string;
+  /**
+   * Omitted by the standard launcher-plus-hook payload (Claude Code, Codex).
+   * Providers whose bundle carries fewer files, such as Pi's skills-only
+   * payload, must declare their own layout so the installer never reads
+   * files their release does not contain.
+   */
+  readonly payloadLayout?: ContextPluginPayloadLayout;
   probe(marketplaceName: string, pluginName: string): ProviderPluginProbe;
   inspectHook(request: ProviderHookInspectRequest): Promise<ProviderHookProbe>;
   validateMarketplace(marketplaceRoot: string): void;

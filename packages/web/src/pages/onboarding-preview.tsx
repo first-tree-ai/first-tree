@@ -552,7 +552,9 @@ function handleNet(rawUrl: string): Promise<Response> | Response | null {
       ? "codex"
       : rawUrl.includes("provider=opencode")
         ? "opencode"
-        : "claude-code";
+        : rawUrl.includes("provider=pi")
+          ? "pi"
+          : "claude-code";
     const intent = rawUrl.includes("intent=onboarding") ? "onboarding" : "settings";
     return jsonResponse({
       protocolVersion: 1,

@@ -1008,7 +1008,7 @@ function throwSwitchFailure(code: string, message: string): never {
 
 function clearAccountBoundContextReceipts(home: string): void {
   rmSync(join(home, "state", "context", "route-receipts"), { recursive: true, force: true });
-  for (const provider of ["claude-code", "codex"]) {
+  for (const provider of ["claude-code", "codex", "opencode", "pi"]) {
     for (const entry of ["adapter-sync", "compatible-sessions", "reload-pending", "reload-consumed"]) {
       rmSync(join(home, "state", "context", "providers", provider, entry), { recursive: true, force: true });
     }

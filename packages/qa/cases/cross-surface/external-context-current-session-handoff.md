@@ -2,7 +2,7 @@
 id: external-context-current-session-handoff
 description: Validate thin-Plugin migration, exact-release Core loading, concise setup recovery, Claude next-session adoption, and safe current-session handoff.
 areas: [cross-surface]
-surfaces: [web, server, cli, claude-code, codex, context-tree]
+surfaces: [web, server, cli, claude-code, codex, pi, context-tree]
 ---
 
 # External Context Current-Session Handoff

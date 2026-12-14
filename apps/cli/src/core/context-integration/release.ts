@@ -63,7 +63,7 @@ export function verifyContextIntegrationRelease(release: ContextIntegrationRelea
     if (adapterDigest !== release.manifest.providers[provider].adapterDigest) {
       throw new Error(`Context integration ${provider} adapter digest mismatch.`);
     }
-    if (!existsSync(join(pluginRoot, "skills", "first-tree", "SKILL.md"))) {
+    if (provider !== "pi" && !existsSync(join(pluginRoot, "skills", "first-tree", "SKILL.md"))) {
       throw new Error(`External ${provider} Plugin must expose the first-tree manual activation Skill.`);
     }
     for (const skill of ["first-tree-read", "first-tree-write"]) {

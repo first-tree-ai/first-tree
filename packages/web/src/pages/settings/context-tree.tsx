@@ -163,7 +163,10 @@ export function SettingsContextTreePage({
         aria-label="Coding agent setup"
         style={{ scrollMarginTop: "var(--sp-4)" }}
       >
-        <Section title="Coding agent setup" description="Use this Team's Context Tree in Claude Code or Codex.">
+        <Section
+          title="Coding agent setup"
+          description="Use this Team's Context Tree in Claude Code, Codex, OpenCode, or Pi."
+        >
           <div style={{ padding: "var(--sp-3) 0" }}>
             {contextBound ? (
               <ContextPersonalAccess organizationId={organizationId} preparePrompt={preparePrompt} />

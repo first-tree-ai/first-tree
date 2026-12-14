@@ -25,6 +25,7 @@ const PROVIDER_LABELS: Record<ContextIntegrationProvider, string> = {
   "claude-code": "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
+  pi: "Pi",
 };
 
 /**

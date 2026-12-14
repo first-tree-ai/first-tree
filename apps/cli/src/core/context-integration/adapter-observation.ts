@@ -266,6 +266,7 @@ const PROVIDER_NAMES: Record<ContextIntegrationProvider, string> = {
   "claude-code": "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
+  pi: "Pi",
 };
 
 function providerName(provider: ContextIntegrationProvider): string {

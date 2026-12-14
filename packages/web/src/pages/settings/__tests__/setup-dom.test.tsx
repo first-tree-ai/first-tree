@@ -1002,7 +1002,7 @@ describe("Settings Setup overview", () => {
 
     expect(personalAccess.textContent).toContain("Setup prompt");
     expect(personalAccess.textContent).toContain(
-      "Open your project in Claude Code, Codex, or OpenCode, then paste this prompt into the conversation.",
+      "Open your project in Claude Code, Codex, OpenCode, or Pi, then paste this prompt into the conversation.",
     );
     expect(personalAccess.textContent).toContain("View setup prompt");
     expect(personalAccess.textContent).not.toContain("Copy setup prompt");

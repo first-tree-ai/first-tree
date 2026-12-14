@@ -15,7 +15,7 @@ import { createContextIntegrationDriver, parseContextProvider } from "./shared.j
 
 function configure(command: Command): void {
   command
-    .requiredOption("--provider <provider>", "claude-code, codex, or opencode")
+    .requiredOption("--provider <provider>", "claude-code, codex, opencode, or pi")
     .option("--project-root <directory>", "attached provider project root")
     .option("--pathless", "inspect applicable grants for a pathless provider project");
 }

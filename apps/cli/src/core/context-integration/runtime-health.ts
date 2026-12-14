@@ -73,6 +73,7 @@ export function inspectContextIntegrationRuntime(
   }
   if (release) {
     for (const issue of inspectContextPluginPayload(
+      driver,
       probe,
       join(
         contextIntegrationMarketplaceSourcePath(driver.provider),

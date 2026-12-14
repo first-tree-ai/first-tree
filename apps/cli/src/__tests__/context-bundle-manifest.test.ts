@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -18,11 +19,14 @@ import {
 import {
   contextPluginTreeDigest,
   materializeContextPluginPayload,
+  standardContextPluginPayloadLayout,
 } from "../core/context-integration/payload-integrity.js";
 import type {
   ContextIntegrationProviderDriver,
   ProviderPluginProbe,
 } from "../core/context-integration/provider-driver.js";
+import { PiContextIntegrationDriver } from "../core/context-integration/providers/pi.js";
+import { inspectContextIntegrationRuntime } from "../core/context-integration/runtime-health.js";
 import { COMMAND_VERSION } from "../core/version.js";
 
 const roots: string[] = [];
@@ -154,27 +158,41 @@ describe("context integration bundle", () => {
     expect(manifest.core.policy.path).toBe("dist/runtime-assets/context-tree-policy.md");
     expect(manifest.core.skills["first-tree-read"].path).toBe("skills/first-tree-read/SKILL.md");
     expect(manifest.core.skills["first-tree-write"].path).toBe("skills/first-tree-write/SKILL.md");
-    for (const provider of ["claude-code", "codex", "opencode"]) {
+    for (const provider of ["claude-code", "codex", "opencode", "pi"]) {
       const pluginRoot = join(root, provider, "plugins", "first-tree-context");
-      const hook = readFileSync(join(pluginRoot, "hooks", "hooks.json"), "utf8");
+      const hook = existsSync(join(pluginRoot, "hooks", "hooks.json"))
+        ? readFileSync(join(pluginRoot, "hooks", "hooks.json"), "utf8")
+        : "";
       const readSkill = readFileSync(join(pluginRoot, "skills", "first-tree-read", "SKILL.md"), "utf8");
       const writeSkill = readFileSync(join(pluginRoot, "skills", "first-tree-write", "SKILL.md"), "utf8");
       const manualSkill = readFileSync(join(pluginRoot, "skills", "first-tree", "SKILL.md"), "utf8");
       const expectedAdapterVersion = provider === "claude-code" ? "1.0.3" : provider === "codex" ? "1.0.2" : "1.0.1";
-      expect(manifest.providers[provider as "claude-code" | "codex" | "opencode"].adapterVersion).toBe(
+      expect(manifest.providers[provider as "claude-code" | "codex" | "opencode" | "pi"].adapterVersion).toBe(
         expectedAdapterVersion,
       );
       const expectedMinimumVersion =
-        provider === "claude-code" ? "2.1.121" : provider === "codex" ? "0.144.0" : "1.18.7";
-      expect(manifest.providers[provider as "claude-code" | "codex" | "opencode"].minimumVersion).toBe(
+        provider === "claude-code"
+          ? "2.1.121"
+          : provider === "codex"
+            ? "0.144.0"
+            : provider === "opencode"
+              ? "1.18.7"
+              : "1.9.1";
+      expect(manifest.providers[provider as "claude-code" | "codex" | "opencode" | "pi"].minimumVersion).toBe(
         expectedMinimumVersion,
       );
-      expect(hook).toContain('"timeout": 5');
-      expect(hook).toContain('"matcher": "startup|resume|clear|compact"');
-      expect(hook).toContain("--adapter-digest __ADAPTER_DIGEST__");
-      expect(hook).not.toContain('"UserPromptSubmit"');
-      expect(hook).not.toContain("context-observe-loaded");
-      expect(hook).not.toContain("__RELEASE_DIGEST__");
+      if (provider === "pi") {
+        // Pi exposes no declarative hooks surface, so its bundle ships no
+        // hooks.json and those hook-content assertions do not apply.
+        expect(hook).toBe("");
+      } else {
+        expect(hook).toContain('"timeout": 5');
+        expect(hook).toContain('"matcher": "startup|resume|clear|compact"');
+        expect(hook).toContain("--adapter-digest __ADAPTER_DIGEST__");
+        expect(hook).not.toContain('"UserPromptSubmit"');
+        expect(hook).not.toContain("context-observe-loaded");
+        expect(hook).not.toContain("__RELEASE_DIGEST__");
+      }
       expect(readSkill).toContain(`context skill load --protocol 1 --provider ${provider} --name first-tree-read`);
       expect(writeSkill).toContain(`context skill load --protocol 1 --provider ${provider} --name first-tree-write`);
       expect(manualSkill).toContain(`context skill load --protocol 1 --provider ${provider} --name first-tree-read`);
@@ -207,6 +225,15 @@ describe("context integration bundle", () => {
       expect(readdirSync(join(pluginRoot, "skills", "first-tree-read"))).toEqual(["SKILL.md"]);
       expect(readdirSync(join(pluginRoot, "skills", "first-tree-write"))).toEqual(["SKILL.md"]);
       expect(manualSkill).toContain("current session's original project identity");
+      if (provider === "pi") {
+        // Pi exposes no declarative hooks surface; its bundle carries no
+        // hooks.json and no launcher, and activation stays Skill-driven.
+        expect(existsSync(join(pluginRoot, "hooks", "hooks.json"))).toBe(false);
+        expect(existsSync(join(pluginRoot, "bin", "context-session-start"))).toBe(false);
+      } else {
+        expect(existsSync(join(pluginRoot, "hooks", "hooks.json"))).toBe(true);
+        expect(existsSync(join(pluginRoot, "bin", "context-session-start"))).toBe(true);
+      }
     }
     expect(readdirSync(join(root, "codex", "plugins", "first-tree-context", "skills"))).not.toContain(
       "first-tree-seed",
@@ -214,6 +241,7 @@ describe("context integration bundle", () => {
     expect(readdirSync(join(root, "opencode", "plugins", "first-tree-context", "skills"))).not.toContain(
       "first-tree-seed",
     );
+    expect(readdirSync(join(root, "pi", "plugins", "first-tree-context", "skills"))).not.toContain("first-tree-seed");
   });
 
   it("emits an OpenCode local-dir plugin payload with native skill discovery and integrity invariants", () => {
@@ -237,7 +265,7 @@ describe("context integration bundle", () => {
     const manifest = contextIntegrationReleaseManifestSchema.parse(
       JSON.parse(readFileSync(join(root, "release-manifest.json"), "utf8")),
     );
-    expect(Object.keys(manifest.providers).sort()).toEqual(["claude-code", "codex", "opencode"]);
+    expect(Object.keys(manifest.providers).sort()).toEqual(["claude-code", "codex", "opencode", "pi"]);
     const pluginRoot = join(root, "opencode", "plugins", "first-tree-context");
 
     expect(JSON.parse(readFileSync(join(pluginRoot, "package.json"), "utf8"))).toMatchObject({
@@ -291,7 +319,10 @@ describe("context integration bundle", () => {
     const first = JSON.parse(readFileSync(join(firstRoot, "release-manifest.json"), "utf8"));
     const second = JSON.parse(readFileSync(join(secondRoot, "release-manifest.json"), "utf8"));
     expect(first).toEqual(second);
-    expect(Object.keys(first.providers).sort()).toEqual(["claude-code", "codex", "opencode"]);
+    expect(Object.keys(first.providers).sort()).toEqual(["claude-code", "codex", "opencode", "pi"]);
+    expect(readdirSync(join(firstRoot, "pi", "plugins", "first-tree-context", "skills"))).not.toContain(
+      "first-tree-seed",
+    );
   });
 
   it("materializes identical Claude payload bytes for the same adapter version", () => {
@@ -317,8 +348,18 @@ describe("context integration bundle", () => {
     );
     const invocation = { kind: "bin" as const, program: "/stable/first-tree" };
 
-    materializeContextPluginPayload(firstRoot, release.providers["claude-code"].adapterDigest, invocation);
-    materializeContextPluginPayload(secondRoot, release.providers["claude-code"].adapterDigest, invocation);
+    materializeContextPluginPayload(
+      firstRoot,
+      release.providers["claude-code"].adapterDigest,
+      standardContextPluginPayloadLayout,
+      invocation,
+    );
+    materializeContextPluginPayload(
+      secondRoot,
+      release.providers["claude-code"].adapterDigest,
+      standardContextPluginPayloadLayout,
+      invocation,
+    );
 
     expect(contextPluginTreeDigest(firstRoot)).toBe(contextPluginTreeDigest(secondRoot));
   });
@@ -417,7 +458,7 @@ describe("context integration bundle", () => {
       JSON.parse(readFileSync(join(secondRoot, "release-manifest.json"), "utf8")),
     );
     expect(first.core.digest).not.toBe(second.core.digest);
-    for (const provider of ["claude-code", "codex"] as const) {
+    for (const provider of ["claude-code", "codex", "opencode", "pi"] as const) {
       expect(first.providers[provider]).toEqual(second.providers[provider]);
       expect(snapshotTree(join(firstRoot, provider))).toEqual(snapshotTree(join(secondRoot, provider)));
     }
@@ -433,6 +474,7 @@ describe("context integration bundle", () => {
     const invocation = materializeContextPluginPayload(
       join(marketplaceRoot, "plugins", "first-tree-context"),
       first.providers.codex.adapterDigest,
+      standardContextPluginPayloadLayout,
       { kind: "bin", program: "/opt/first-tree/bin/first-tree" },
     );
     cpSync(join(marketplaceRoot, "plugins", "first-tree-context"), installedPath, { recursive: true });
@@ -504,10 +546,12 @@ describe("context integration bundle", () => {
       JSON.parse(readFileSync(join(releaseRoot, "release-manifest.json"), "utf8")),
     );
     const invocation = `/opt/first-tree/${binName}`;
-    materializeContextPluginPayload(pluginRoot, manifest.providers.codex.adapterDigest, {
-      kind: "bin",
-      program: invocation,
-    });
+    materializeContextPluginPayload(
+      pluginRoot,
+      manifest.providers.codex.adapterDigest,
+      standardContextPluginPayloadLayout,
+      { kind: "bin", program: invocation },
+    );
 
     for (const skill of ["first-tree", "first-tree-read", "first-tree-write"]) {
       const content = readFileSync(join(pluginRoot, "skills", skill, "SKILL.md"), "utf8");
@@ -548,11 +592,16 @@ describe("context integration bundle", () => {
     const hostile = `space ' $(touch ${substitutionMarker}) \`touch ${backtickMarker}\``;
     writeFileSync(captureScript, 'printf \'%s\\n\' "$@" > "$CAPTURE_OUTPUT"\n');
 
-    materializeContextPluginPayload(pluginRoot, manifest.providers.codex.adapterDigest, {
-      kind: "node",
-      program: "/bin/sh",
-      args: [captureScript, hostile],
-    });
+    materializeContextPluginPayload(
+      pluginRoot,
+      manifest.providers.codex.adapterDigest,
+      standardContextPluginPayloadLayout,
+      {
+        kind: "node",
+        program: "/bin/sh",
+        args: [captureScript, hostile],
+      },
+    );
     execFileSync(join(pluginRoot, "bin", "context-session-start"), [], {
       env: { ...process.env, CAPTURE_OUTPUT: captureOutput },
     });
@@ -976,6 +1025,188 @@ describe("context integration bundle", () => {
       "A claude-code Context Plugin operation is incomplete.",
     );
     expect(existsSync(journalPath)).toBe(true);
+  });
+
+  it("installs a Pi skills-only payload through the real installer without touching launcher or hook files", () => {
+    const home = mkdtempSync(join(tmpdir(), "first-tree-context-pi-home-"));
+    const releaseRoot = mkdtempSync(join(tmpdir(), "first-tree-context-pi-release-"));
+    roots.push(home, releaseRoot);
+    process.env.FIRST_TREE_HOME = home;
+    mkdirSync(join(home, "config"), { recursive: true });
+    writeFileSync(join(home, "config", "client.yaml"), "client:\n  id: client_1234abcd\n");
+    writeFileSync(join(home, "config", "context.yaml"), "grants: []\n", "utf8");
+    const repoRoot = resolve(import.meta.dirname, "../../../..");
+    execFileSync(process.execPath, [
+      join(repoRoot, "scripts", "build-context-integration-bundle.mjs"),
+      "--out-dir",
+      releaseRoot,
+      "--version",
+      COMMAND_VERSION,
+      "--channel",
+      "dev",
+    ]);
+    const configRoot = mkdtempSync(join(tmpdir(), "first-tree-context-pi-config-"));
+    roots.push(configRoot);
+    const pluginRoot = join(releaseRoot, "pi", "plugins", "first-tree-context");
+    expect(existsSync(join(pluginRoot, "bin"))).toBe(false);
+    expect(existsSync(join(pluginRoot, "hooks"))).toBe(false);
+
+    const run: (executable: string, args: readonly string[]) => { stdout: string; stderr: string } = (
+      _executable,
+      args,
+    ) => {
+      if (args[0] === "--version") return { stdout: "1.9.1\n", stderr: "" };
+      return { stdout: "{}\n", stderr: "" };
+    };
+    const driver = new PiContextIntegrationDriver(run, { configDir: configRoot });
+
+    const plan = planContextIntegrationInstall(driver, { releaseRoot });
+    expect(plan.operation).toBe("install");
+    const installed = installContextIntegration(driver, plan);
+    expect(installed.probe.installed).toBe(true);
+    expect(installed.manifest.provider).toBe("pi");
+    expect(existsSync(join(installed.probe.installedPath ?? "", "bin"))).toBe(false);
+    expect(existsSync(join(installed.probe.installedPath ?? "", "hooks"))).toBe(false);
+
+    const health = inspectContextIntegrationRuntime(driver, { releaseRoot });
+    expect(health.healthy).toBe(true);
+    expect(health.issues).toEqual([]);
+
+    const materializedSkill = readFileSync(
+      join(
+        contextIntegrationMarketplaceSourcePath("pi"),
+        "plugins",
+        "first-tree-context",
+        "skills",
+        "first-tree-read",
+        "SKILL.md",
+      ),
+      "utf8",
+    );
+    expect(materializedSkill).not.toContain("__FIRST_TREE_SKILL_INVOCATION__");
+    expect(materializedSkill).toContain("--provider pi");
+  });
+
+  it("rejects an installer-path Pi install when a projected Skill file is tampered", () => {
+    const home = mkdtempSync(join(tmpdir(), "first-tree-context-pi-tamper-home-"));
+    const releaseRoot = mkdtempSync(join(tmpdir(), "first-tree-context-pi-tamper-release-"));
+    roots.push(home, releaseRoot);
+    process.env.FIRST_TREE_HOME = home;
+    mkdirSync(join(home, "config"), { recursive: true });
+    writeFileSync(join(home, "config", "client.yaml"), "client:\n  id: client_1234abcd\n");
+    writeFileSync(join(home, "config", "context.yaml"), "grants: []\n", "utf8");
+    const repoRoot = resolve(import.meta.dirname, "../../../..");
+    execFileSync(process.execPath, [
+      join(repoRoot, "scripts", "build-context-integration-bundle.mjs"),
+      "--out-dir",
+      releaseRoot,
+      "--version",
+      COMMAND_VERSION,
+      "--channel",
+      "dev",
+    ]);
+    const configRoot = mkdtempSync(join(tmpdir(), "first-tree-context-pi-tamper-config-"));
+    roots.push(configRoot);
+    const run: (executable: string, args: readonly string[]) => { stdout: string; stderr: string } = (
+      _executable,
+      args,
+    ) => {
+      if (args[0] === "--version") return { stdout: "1.9.1\n", stderr: "" };
+      return { stdout: "{}\n", stderr: "" };
+    };
+    const driver = new PiContextIntegrationDriver(run, { configDir: configRoot });
+    const plan = planContextIntegrationInstall(driver, { releaseRoot });
+    const originalInstall = driver.install.bind(driver);
+    const originalValidate = driver.validateMarketplace.bind(driver);
+    driver.validateMarketplace = () => undefined;
+    driver.install = (request) => {
+      writeFileSync(
+        join(request.marketplaceRoot, "plugins", "first-tree-context", "skills", "first-tree-read", "SKILL.md"),
+        "tampered\n",
+        "utf8",
+      );
+      return originalInstall(request);
+    };
+
+    expect(() => {
+      try {
+        installContextIntegration(driver, plan);
+      } finally {
+        driver.validateMarketplace = originalValidate;
+        driver.install = originalInstall;
+      }
+    }).toThrow(/Context Plugin payload differs from the current release at skills\/first-tree-read\/SKILL\.md/u);
+    expect(readContextIntegrationInstallManifest("pi")).toBeNull();
+    expect(existsSync(join(configRoot, "settings.json"))).toBe(false);
+  });
+
+  it("rejects a claude-code release whose payload is missing the launcher instead of silently passing", () => {
+    const home = mkdtempSync(join(tmpdir(), "first-tree-context-launcher-home-"));
+    const releaseRoot = mkdtempSync(join(tmpdir(), "first-tree-context-launcher-release-"));
+    roots.push(home, releaseRoot);
+    process.env.FIRST_TREE_HOME = home;
+    mkdirSync(join(home, "config"), { recursive: true });
+    writeFileSync(join(home, "config", "client.yaml"), "client:\n  id: client_1234abcd\n");
+    writeFileSync(join(home, "config", "context.yaml"), "grants: []\n", "utf8");
+    const repoRoot = resolve(import.meta.dirname, "../../../..");
+    execFileSync(process.execPath, [
+      join(repoRoot, "scripts", "build-context-integration-bundle.mjs"),
+      "--out-dir",
+      releaseRoot,
+      "--version",
+      COMMAND_VERSION,
+      "--channel",
+      "dev",
+    ]);
+    rmSync(join(releaseRoot, "claude-code", "plugins", "first-tree-context", "bin", "context-session-start"));
+    const manifest = contextIntegrationReleaseManifestSchema.parse(
+      JSON.parse(readFileSync(join(releaseRoot, "release-manifest.json"), "utf8")),
+    );
+    manifest.providers["claude-code"].adapterDigest = contextPluginTreeDigest(join(releaseRoot, "claude-code"));
+    manifest.bundleDigest = `sha256:${createHash("sha256")
+      .update(
+        JSON.stringify({
+          coreDigest: manifest.core.digest,
+          policyDigest: manifest.policyDigest,
+          providers: ["claude-code", "codex", "opencode", "pi"].map((provider) => [
+            provider,
+            manifest.providers[provider as "claude-code" | "codex" | "opencode" | "pi"].adapterDigest,
+          ]),
+        }),
+      )
+      .digest("hex")}`;
+    writeFileSync(join(releaseRoot, "release-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+
+    const installedPath = join(home, "provider-cache", "first-tree-context");
+    const initialProbe: ProviderPluginProbe = {
+      provider: "claude-code",
+      binaryAvailable: true,
+      version: "2.1.121",
+      compatible: true,
+      installed: false,
+      enabled: false,
+      installedPath: null,
+      issues: [],
+    };
+    const driver: ContextIntegrationProviderDriver = {
+      provider: "claude-code",
+      executable: "claude",
+      minimumVersion: "2.1.121",
+      probe: () => initialProbe,
+      inspectHook: async () => ({ trust: "provider_managed", enabled: true, source: "provider_managed", issues: [] }),
+      validateMarketplace: () => undefined,
+      install: ({ marketplaceRoot }) => {
+        cpSync(join(marketplaceRoot, "plugins", "first-tree-context"), installedPath, { recursive: true });
+        return { ...initialProbe, installed: true, enabled: true, installedPath };
+      },
+      uninstall: () => undefined,
+    };
+
+    const plan = planContextIntegrationInstall(driver, { releaseRoot });
+    expect(() => installContextIntegration(driver, plan)).toThrow(
+      /ENOENT|does not match the current First Tree release/u,
+    );
+    expect(readContextIntegrationInstallManifest("claude-code")).toBeNull();
   });
 });
 

@@ -157,6 +157,7 @@ const unchangedPlan = {
           adapterDigest: `sha256:${"8".repeat(64)}`,
           minimumVersion: "1.18.7",
         },
+        pi: { adapterVersion: "1.0.0", adapterDigest: `sha256:${"9".repeat(64)}`, minimumVersion: "1.9.1" },
       },
     },
   },

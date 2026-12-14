@@ -5,8 +5,8 @@ description: "How an existing Claude Code or Codex session uses the Context Tree
 
 # External Context Integration
 
-First Tree Context integration lets an existing Claude Code, Codex, or OpenCode
-session use the Context Trees that a person has explicitly authorized on that
+First Tree Context integration lets an existing Claude Code, Codex, OpenCode,
+or Pi session use the Context Trees that a person has explicitly authorized on that
 provider. It does not turn the provider session into a First Tree Agent and it
 does not connect the conversation to First Tree Chat.
 
@@ -19,13 +19,17 @@ does not connect the conversation to First Tree Chat.
 | Codex CLI | P0 | P0 | First Tree distribution gap | Not in P0 |
 | ChatGPT Desktop Codex local | P0 | Provider unavailable | First Tree distribution gap | Not in P0 |
 | OpenCode CLI | BYO preview, not release-qualified | BYO preview, not release-qualified | First Tree distribution gap | Not in P0 |
+| Pi (omp) CLI | BYO preview, not release-qualified | BYO preview, not release-qualified | First Tree distribution gap | Not in P0 |
 
 Windows and remote surfaces remain blocked by First Tree distribution and
 host-identity gaps, not by the provider products themselves. Minimum provider
 versions and payload digests are recorded in the embedded Context integration
-release manifest. OpenCode ships as a BYO Context provider without recorded
-real-provider surface evidence; its activation is Skill-driven because OpenCode
-exposes no declarative Hook surface.
+release manifest. OpenCode and Pi ship as BYO Context providers without recorded
+real-provider surface evidence; activation is Skill-driven because neither
+exposes a declarative Hook surface (Pi extension events are a programmatic API).
+dsh exposes no declarative Hook surface of its own (command hooks run only
+through the optional dsh-hooks-claude-code bridge plugin users wire into their
+own cordis.patch.yml).
 
 ## Activation choices
 
@@ -323,7 +327,7 @@ or a new session.
 ## Qualification status
 
 BYO Context ships on the public `latest` channel. Its real-provider
-qualification is incomplete: no recorded Claude Code, Codex, or OpenCode
+qualification is incomplete: no recorded Claude Code, Codex, OpenCode, or Pi
 surface evidence exists for any of the scenarios below. #2143 carried this as an
 explicit release risk and it has not since been discharged.
 
@@ -340,6 +344,7 @@ evidence:
   prompts for a human-requested QA run, not execution records.
 
 The release bar is recorded evidence from real Claude Code, Codex, and OpenCode
+The release bar is recorded evidence from real Claude Code, Codex, and Pi
 surfaces for:
 
 1. global, directory and session-only setup;

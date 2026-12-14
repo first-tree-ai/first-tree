@@ -62,7 +62,7 @@ type SetupPlanToken = {
 
 function configure(command: Command): void {
   command
-    .requiredOption("--provider <provider>", "claude-code, codex, or opencode")
+    .requiredOption("--provider <provider>", "claude-code, codex, opencode, or pi")
     .requiredOption("--team <team-id>", "Team from the server-authored Setup handoff")
     .option(
       "--plan",
@@ -348,6 +348,7 @@ async function applyPersistent(
       provider === "claude-code" && health.release !== null
         ? inspectContextAdapterNextSessionObligation() !== null
         : false;
+    const hooklessProvider = driver.payloadLayout?.hookPaths.length === 0;
     const authorityMissing = finalActivation.outcome !== "connected";
     const missingLayers = [
       ...(pluginMissing ? health.issues.map((issue) => `Plugin: ${issue}`) : []),
@@ -379,7 +380,9 @@ async function applyPersistent(
       ? [
           claudeNextSessionRequired
             ? "Start a new Claude session for persistent auto-activation. This setup does not activate Context in the current Claude session."
-            : "Adopt the verified handoff in this session. Future sessions will load the neutral Team router automatically.",
+            : hooklessProvider
+              ? "Adopt the verified handoff in this session. It will not auto-activate in a future session; activate the First Tree skill manually."
+              : "Adopt the verified handoff in this session. Future sessions will load the neutral Team router automatically.",
         ]
       : [
           ...(pluginMissing ? ["Repair the reported Plugin payload/state, then rerun the exact apply command."] : []),

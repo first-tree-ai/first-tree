@@ -35,7 +35,9 @@ export async function orgContextEnablementRoutes(app: FastifyInstance): Promise<
           ? "Run unchanged inside Claude Code. The CLI reads and displays the host-provided Claude project directory before asking for activation scope."
           : query.provider === "opencode"
             ? "Run unchanged inside OpenCode. The CLI displays the real canonical cwd of the OpenCode session before asking for activation scope; OpenCode exposes no host-provided project directory and no temporary-directory convention."
-            : "Run unchanged inside Codex. The CLI displays the real canonical cwd and warns when it is a Codex session temporary directory.",
+            : query.provider === "pi"
+              ? "Run unchanged inside Pi. The CLI displays the real canonical cwd of the Pi session before asking for activation scope; Pi exposes no host-provided project directory and no temporary-directory convention."
+              : "Run unchanged inside Codex. The CLI displays the real canonical cwd and warns when it is a Codex session temporary directory.",
     });
   });
 }
