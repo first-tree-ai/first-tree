@@ -11,10 +11,10 @@
 // PRs try to land migrations against the same base. See
 // scripts/check-migrations.mjs for the CI-side validation.
 
-import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hashArtifact } from "./migration-artifact-hash.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const drizzleDir = resolve(repoRoot, "packages/server/drizzle");
@@ -37,7 +37,6 @@ writeFileSync(latestPath, `${lastEntry.tag}\n`);
 console.log(`sync-migration-head: LATEST -> ${lastEntry.tag}`);
 
 const hashes = JSON.parse(readFileSync(hashesPath, "utf8"));
-const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const artifactPaths = [
   ...readdirSync(drizzleDir)
     .filter((name) => name.endsWith(".sql"))
@@ -50,7 +49,7 @@ const artifactPaths = [
 let added = 0;
 let changed = 0;
 for (const [name, path] of artifactPaths) {
-  const hash = sha256(path);
+  const hash = hashArtifact(path);
   if (!(name in hashes)) {
     hashes[name] = hash;
     added += 1;

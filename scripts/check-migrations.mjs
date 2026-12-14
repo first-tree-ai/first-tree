@@ -36,10 +36,10 @@
 //      check is skipped with a warning and the local checks still run.
 
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hashArtifact } from "./migration-artifact-hash.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const drizzleDir = resolve(repoRoot, "packages/server/drizzle");
@@ -274,14 +274,10 @@ function readHashes(source) {
 function artifactHashes() {
   const hashes = {};
   for (const name of readdirSync(drizzleDir).filter((name) => name.endsWith(".sql"))) {
-    hashes[name] = createHash("sha256")
-      .update(readFileSync(resolve(drizzleDir, name)))
-      .digest("hex");
+    hashes[name] = hashArtifact(resolve(drizzleDir, name));
   }
   for (const name of readdirSync(metaDir).filter((name) => /^\d{4}_snapshot\.json$/.test(name))) {
-    hashes[`meta/${name}`] = createHash("sha256")
-      .update(readFileSync(resolve(metaDir, name)))
-      .digest("hex");
+    hashes[`meta/${name}`] = hashArtifact(resolve(metaDir, name));
   }
   return hashes;
 }
