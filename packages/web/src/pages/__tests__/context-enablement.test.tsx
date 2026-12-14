@@ -98,12 +98,14 @@ describe("personal Context access", () => {
     expect(apiMocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "claude-code", "onboarding");
     expect(apiMocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "codex", "onboarding");
     expect(apiMocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "opencode", "onboarding");
+    expect(apiMocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "deepseek-harness", "onboarding");
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
     const preview = promptPreview();
     expect(preview?.value).toContain("'first-tree-staging' login 'short-lived-code'");
     expect(preview?.value).toContain("context enable --provider 'claude-code' --team 'org-1'");
     expect(preview?.value).toContain("context enable --provider 'codex' --team 'org-1'");
     expect(preview?.value).toContain("context enable --provider 'opencode' --team 'org-1'");
+    expect(preview?.value).toContain("context enable --provider 'deepseek-harness' --team 'org-1'");
     expect(preview?.closest('[data-clarity-mask="true"]')).not.toBeNull();
     expect(document.body.textContent).toContain(
       "The coding agent will handle technical steps and ask only when needed.",
@@ -145,7 +147,7 @@ describe("personal Context access", () => {
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
     await clickAndFlush(buttonByText(document.body, "Copy prompt"));
 
-    expect(apiMocks.getContextEnablementHandoff).toHaveBeenCalledTimes(3);
+    expect(apiMocks.getContextEnablementHandoff).toHaveBeenCalledTimes(4);
     const copiedPrompt = vi.mocked(navigator.clipboard.writeText).mock.calls[0]?.[0];
     expect(copiedPrompt).toContain("--provider 'codex'");
     expect(copiedPrompt).toContain("--provider 'claude-code'");
@@ -260,7 +262,7 @@ describe("personal Context access", () => {
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
   });
 
-  it("copies one provider-neutral prompt containing all three exact server-authored commands", async () => {
+  it("copies one provider-neutral prompt containing all four exact server-authored commands", async () => {
     apiMocks.getContextEnablementHandoff.mockImplementation(
       async (_organizationId: string, provider: ContextEnablementHandoff["provider"]) => ({
         organizationId: "org-1",
@@ -287,7 +289,7 @@ describe("personal Context access", () => {
 
     expect(host.textContent).toContain("Setup prompt");
     expect(host.textContent).toContain(
-      "Open your project in Claude Code, Codex, or OpenCode, then paste this prompt into the conversation.",
+      "Open your project in Claude Code, Codex, OpenCode, or DeepSeek Harness, then paste this prompt into the conversation.",
     );
     expect(host.textContent).not.toContain("context enable --provider");
     await clickAndFlush(buttonByText(host, "View setup prompt"));
@@ -295,6 +297,7 @@ describe("personal Context access", () => {
     expect(promptPreview()?.value).toContain("If you are Claude Code:");
     expect(promptPreview()?.value).toContain("If you are Codex:");
     expect(promptPreview()?.value).toContain("If you are OpenCode:");
+    expect(promptPreview()?.value).toContain("If you are DeepSeek Harness:");
 
     await clickAndFlush(buttonByText(document.body, "Copy prompt"));
 
@@ -306,6 +309,8 @@ describe("personal Context access", () => {
     expect(copiedPrompt).toContain("--provider 'codex' --team 'org-1'");
     expect(copiedPrompt).toContain("If you are OpenCode:");
     expect(copiedPrompt).toContain("--provider 'opencode' --team 'org-1'");
+    expect(copiedPrompt).toContain("If you are DeepSeek Harness:");
+    expect(copiedPrompt).toContain("--provider 'deepseek-harness' --team 'org-1'");
     expect(copiedPrompt).toContain("never run a different provider's command");
     expect(copiedPrompt).toContain("Run only your own host's command, unchanged");
     expect(copiedPrompt).toContain("each available choice in plain language");
@@ -322,7 +327,7 @@ describe("personal Context access", () => {
     expect(document.body.textContent).toContain("Copied");
     expect(host.textContent).not.toContain("Copied — paste it into");
     expect(activityMocks.generateConnectToken).toHaveBeenCalledTimes(1);
-    expect(apiMocks.getContextEnablementHandoff).toHaveBeenCalledTimes(3);
+    expect(apiMocks.getContextEnablementHandoff).toHaveBeenCalledTimes(4);
     expect(apiMocks.getContextEnablementHandoff).toHaveBeenCalledWith("org-1", "opencode");
   });
 

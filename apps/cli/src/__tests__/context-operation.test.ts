@@ -157,6 +157,11 @@ const unchangedPlan = {
           adapterDigest: `sha256:${"8".repeat(64)}`,
           minimumVersion: "1.18.7",
         },
+        "deepseek-harness": {
+          adapterVersion: "1.0.0",
+          adapterDigest: `sha256:${"9".repeat(64)}`,
+          minimumVersion: "0.2.2-rc.5",
+        },
       },
     },
   },

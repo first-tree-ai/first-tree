@@ -141,6 +141,7 @@ describe("context integration contracts", () => {
           codex: { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
           "claude-code": { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
           opencode: { adapterVersion: "1.0.1", adapterDigest: DIGEST, minimumVersion: "1.18.7" },
+          "deepseek-harness": { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
         },
       }).policyDigest,
     ).toBe(DIGEST);
@@ -192,6 +193,7 @@ describe("context integration contracts", () => {
         codex: { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
         "claude-code": { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
         opencode: { adapterVersion: "1.0.1", adapterDigest: DIGEST, minimumVersion: "1.18.7" },
+        "deepseek-harness": { adapterVersion: "1.0.1", adapterDigest: DIGEST, minimumVersion: "0.2.2-rc.5" },
       },
     });
     expect(release.providers.opencode).toEqual({
@@ -204,6 +206,60 @@ describe("context integration contracts", () => {
       contextIntegrationInstallJournalSchema.safeParse({
         schemaVersion: 1,
         provider: "opencode",
+        operation: "install",
+        previousBundleDigest: DIGEST,
+        targetBundleDigest: DIGEST,
+        startedAt: "2026-07-28T00:00:00.000Z",
+        phase: "provider_installing",
+      }).success,
+    ).toBe(true);
+  });
+
+  it("accepts deepseek-harness as a BYO Context provider across grants, manifests, and loader responses", () => {
+    expect(
+      contextIntegrationConfigSchema.safeParse({
+        schemaVersion: 3,
+        grants: [
+          {
+            provider: "deepseek-harness",
+            organizationId: "org_acme",
+            activationScope: { kind: "global" },
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    const release = contextIntegrationReleaseManifestSchema.parse({
+      schemaVersion: 1,
+      version: "1.0.0",
+      channel: "prod",
+      bundleDigest: DIGEST,
+      policyDigest: DIGEST,
+      core: {
+        digest: DIGEST,
+        policy: { path: "policy/context-tree-policy.md", digest: DIGEST },
+        skills: {
+          "first-tree-read": { path: "skills/first-tree-read/SKILL.md", digest: DIGEST },
+          "first-tree-write": { path: "skills/first-tree-write/SKILL.md", digest: DIGEST },
+        },
+      },
+      providers: {
+        codex: { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
+        "claude-code": { adapterVersion: "1.0.0", adapterDigest: DIGEST, minimumVersion: "1.0.0" },
+        opencode: { adapterVersion: "1.0.1", adapterDigest: DIGEST, minimumVersion: "1.18.7" },
+        "deepseek-harness": { adapterVersion: "1.0.1", adapterDigest: DIGEST, minimumVersion: "0.2.2-rc.5" },
+      },
+    });
+    expect(release.providers["deepseek-harness"]).toEqual({
+      adapterVersion: "1.0.1",
+      adapterDigest: DIGEST,
+      minimumVersion: "0.2.2-rc.5",
+    });
+
+    expect(
+      contextIntegrationInstallJournalSchema.safeParse({
+        schemaVersion: 1,
+        provider: "deepseek-harness",
         operation: "install",
         previousBundleDigest: DIGEST,
         targetBundleDigest: DIGEST,

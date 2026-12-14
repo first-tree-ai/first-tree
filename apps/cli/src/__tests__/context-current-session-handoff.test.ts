@@ -45,6 +45,38 @@ describe("current-session Context handoff", () => {
     expect(handoff.activationContext).not.toContain("SCOPE.md never grants write authority");
   });
 
+  it("accepts a deepseek-harness config root with user-owned skills under skills/", () => {
+    const configRoot = createPlugin();
+    mkdirSync(join(configRoot, "skills", "user-own-skill"));
+    writeFileSync(join(configRoot, "skills", "user-own-skill", "SKILL.md"), "not a First Tree loader\n");
+    const handoff = buildCurrentSessionHandoff(
+      {
+        provider: "deepseek-harness",
+        project: { kind: "path", root: "/work/project" },
+        activationScope: { kind: "global" },
+        organizationId: "org-acme",
+        pluginRoot: configRoot,
+      },
+      dependencies,
+    );
+    expect(handoff.skills.map((skill) => skill.name)).toEqual(["first-tree", "first-tree-read", "first-tree-write"]);
+    expect(handoff.skills.every((skill) => skill.loadCommand.includes("--provider deepseek-harness"))).toBe(true);
+
+    const skillsRoot = join(configRoot, "skills");
+    expect(() =>
+      buildCurrentSessionHandoff(
+        {
+          provider: "deepseek-harness",
+          project: { kind: "path", root: "/work/project" },
+          activationScope: { kind: "global" },
+          organizationId: "org-acme",
+          pluginRoot: skillsRoot,
+        },
+        dependencies,
+      ),
+    ).toThrow();
+  });
+
   it("session-only exposes only Read/Write and carries its one candidate", () => {
     const pluginRoot = createPlugin();
     const handoff = buildCurrentSessionHandoff(

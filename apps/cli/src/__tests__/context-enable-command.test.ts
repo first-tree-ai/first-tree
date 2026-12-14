@@ -411,6 +411,30 @@ describe("context enable v3 command", () => {
     expect(mocks.buildHandoff).not.toHaveBeenCalled();
   });
 
+  it("reports manual activation for dsh instead of promising automatic future sessions", async () => {
+    mocks.createDriver.mockReturnValue({ provider: "deepseek-harness", inspectHook: mocks.inspectHook });
+    mocks.readConfig.mockReturnValue({
+      schemaVersion: 3,
+      grants: [{ provider: "deepseek-harness", organizationId: "org-a", activationScope: { kind: "global" } }],
+    });
+    await runContextEnable(context({ provider: "deepseek-harness", plan: true }));
+    const planId = (output.result.mock.calls[0]?.[0] as { plan: { planId: string } }).plan.planId;
+    output.result.mockClear();
+
+    await runContextEnable(context({ provider: "deepseek-harness", scope: "global", planId, yes: true }));
+
+    const result = output.result.mock.calls[0]?.[0] as {
+      setup: { complete: boolean; missingLayers: string[] };
+      currentSessionHandoff: unknown;
+      nextActions: string[];
+    };
+    expect(result.setup).toEqual({ complete: true, missingLayers: [] });
+    expect(result.currentSessionHandoff).not.toBeNull();
+    expect(result.nextActions).toEqual([
+      "Adopt the verified handoff in this session. It will not auto-activate in a future session; activate the First Tree skill manually.",
+    ]);
+  });
+
   it("does not send a Plugin failure into the Codex Hook recovery loop", async () => {
     const planId = await createPlanId();
     output.result.mockClear();
@@ -497,6 +521,28 @@ describe("context enable v3 command", () => {
       setup: { complete: true },
       currentSessionHandoff: expect.objectContaining({ consumerKind: "byo" }),
     });
+  });
+
+  it("resolves the handoff root from provider payload context instead of the shared install path", async () => {
+    const planId = await createPlanId();
+    mocks.inspectRuntime.mockReturnValue({
+      healthy: true,
+      issues: [],
+      probe: {
+        installed: true,
+        enabled: true,
+        installedPath: "/shared/dsh/skills",
+        payloadContext: {
+          payloadRoot: "/shared/dsh/skills",
+          handoffRoot: "/shared/dsh",
+          ownedFiles: ["first-tree/SKILL.md"],
+        },
+      },
+      install: { marketplaceName: "first-tree", pluginName: "first-tree-context" },
+      release: { manifest: { release: "manifest" } },
+    });
+    await runContextEnable(context({ scope: "global", planId, yes: true }));
+    expect(mocks.buildHandoff).toHaveBeenCalledWith(expect.objectContaining({ pluginRoot: "/shared/dsh" }));
   });
 
   it("fails closed when final Team authority drifts after the displayed plan", async () => {

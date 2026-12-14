@@ -51,8 +51,13 @@ import {
   removeContextIntegrationInstallManifest,
   writeContextIntegrationInstallManifest,
 } from "./manifest.js";
-import { contextPluginTreeDigest, verifyProviderInstalledContextPlugin } from "./payload-integrity.js";
+import {
+  contextPluginPayloadLayout,
+  contextPluginTreeDigest,
+  verifyProviderInstalledContextPlugin,
+} from "./payload-integrity.js";
 import type { ContextIntegrationProviderDriver } from "./provider-driver.js";
+import { resolveInstalledPayloadContext } from "./provider-driver.js";
 
 type OperationSnapshot = {
   accountClientId: string;
@@ -302,10 +307,20 @@ function restoreProviderSnapshot(driver: ContextIntegrationProviderDriver, snaps
       marketplaceName: snapshot.installManifest.marketplaceName,
       pluginName: snapshot.installManifest.pluginName,
     });
-    verifyProviderInstalledContextPlugin(
-      restoredProbe,
-      contextPluginTreeDigest(join(stableMarketplaceRoot, "plugins", snapshot.installManifest.pluginName)),
-    );
+    const restoredSourceRoot = join(stableMarketplaceRoot, "plugins", snapshot.installManifest.pluginName);
+    const layout = contextPluginPayloadLayout(driver);
+    const payloadContext = resolveInstalledPayloadContext(restoredProbe, driver, snapshot.installManifest.pluginName);
+    if (payloadContext) {
+      verifyProviderInstalledContextPlugin(
+        restoredProbe,
+        restoredSourceRoot,
+        contextPluginTreeDigest(restoredSourceRoot),
+        payloadContext,
+        layout,
+      );
+    } else {
+      verifyProviderInstalledContextPlugin(restoredProbe, contextPluginTreeDigest(restoredSourceRoot), layout);
+    }
     writeContextIntegrationInstallManifest(snapshot.installManifest);
   } else {
     const current = readContextIntegrationInstallManifest(driver.provider);
@@ -405,7 +420,10 @@ function readOperationJournal(): ParsedOperationJournal | null {
       !operationIdValid ||
       typeof parsed.accountClientId !== "string" ||
       !/^client_[a-f0-9]{8}$/u.test(parsed.accountClientId) ||
-      (parsed.provider !== "claude-code" && parsed.provider !== "codex" && parsed.provider !== "opencode") ||
+      (parsed.provider !== "claude-code" &&
+        parsed.provider !== "codex" &&
+        parsed.provider !== "opencode" &&
+        parsed.provider !== "deepseek-harness") ||
       (parsed.operation !== "enable" && parsed.operation !== "disable" && parsed.operation !== "repair") ||
       typeof parsed.providerInstalled !== "boolean" ||
       typeof parsed.providerEnabled !== "boolean" ||

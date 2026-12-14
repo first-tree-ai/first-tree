@@ -23,6 +23,7 @@ import {
   writeContextIntegrationInstallManifest,
 } from "./manifest.js";
 import {
+  contextPluginPayloadLayout,
   contextPluginTreeDigest,
   inspectContextPluginPayload,
   materializeContextPluginPayload,
@@ -30,6 +31,7 @@ import {
   verifyProviderInstalledContextPlugin,
 } from "./payload-integrity.js";
 import type { ContextIntegrationProviderDriver, ProviderPluginProbe } from "./provider-driver.js";
+import { resolveInstalledPayloadContext } from "./provider-driver.js";
 import {
   type ContextIntegrationRelease,
   resolveContextIntegrationRelease,
@@ -64,11 +66,13 @@ export function planContextIntegrationInstall(
     previous.loaderProtocolVersion === 1 &&
     previous.channel === channelConfig.channel;
   const payloadIssues = inspectContextPluginPayload(
+    driver,
     probe,
     join(contextIntegrationMarketplaceSourcePath(driver.provider), "plugins", PLUGIN_NAME),
     release,
     driver.provider,
     previous?.materializedInvocation,
+    resolveInstalledPayloadContext(probe, driver, PLUGIN_NAME),
   );
   const incomplete = readContextIntegrationInstallJournal();
   const operation =
@@ -140,6 +144,7 @@ function installContextIntegrationLocked(
   let marketplaceSourcePromoted = false;
   let rollbackNextSessionObligation: (() => void) | null = null;
   const providerReleaseRoot = join(plan.release.root, driver.provider);
+  const layout = contextPluginPayloadLayout(driver);
   try {
     if (driver.provider === "claude-code" && options.nextSessionObligationKind) {
       rollbackNextSessionObligation = beginContextAdapterNextSessionObligation(
@@ -148,11 +153,12 @@ function installContextIntegrationLocked(
       );
     }
     rollbackMarketplaceRoot =
-      plan.previous && plan.probe.installed ? prepareRollbackMarketplace(stagingRoot, driver.provider, plan) : null;
+      plan.previous && plan.probe.installed ? prepareRollbackMarketplace(stagingRoot, driver, plan) : null;
     cpSync(providerReleaseRoot, stagedMarketplaceRoot, { recursive: true });
     const materializedInvocation = materializeContextPluginPayload(
       join(stagedMarketplaceRoot, "plugins", PLUGIN_NAME),
       plan.release.manifest.providers[driver.provider].adapterDigest,
+      layout,
     );
     driver.validateMarketplace(stagedMarketplaceRoot);
     promoteMarketplaceSource(stagedMarketplaceRoot, stableMarketplaceRoot, previousMarketplaceSource);
@@ -169,8 +175,20 @@ function installContextIntegrationLocked(
       plan.release,
       driver.provider,
       materializedInvocation,
+      layout,
     );
-    verifyProviderInstalledContextPlugin(probe, installedPayloadDigest);
+    const probePayloadContext = resolveInstalledPayloadContext(probe, driver, PLUGIN_NAME);
+    if (probePayloadContext) {
+      verifyProviderInstalledContextPlugin(
+        probe,
+        join(stableMarketplaceRoot, "plugins", PLUGIN_NAME),
+        installedPayloadDigest,
+        probePayloadContext,
+        layout,
+      );
+    } else {
+      verifyProviderInstalledContextPlugin(probe, installedPayloadDigest, layout);
+    }
     writeInstallJournal({ ...journal, phase: "provider_installed" });
     const manifest: ContextIntegrationInstallManifest = {
       schemaVersion: 1,
@@ -211,10 +229,19 @@ function installContextIntegrationLocked(
           marketplaceName: plan.previous.marketplaceName,
           pluginName: plan.previous.pluginName,
         });
-        verifyProviderInstalledContextPlugin(
-          rollbackProbe,
-          contextPluginTreeDigest(join(stableMarketplaceRoot, "plugins", PLUGIN_NAME)),
-        );
+        const rollbackPluginRoot = join(stableMarketplaceRoot, "plugins", PLUGIN_NAME);
+        const rollbackPayloadContext = resolveInstalledPayloadContext(rollbackProbe, driver, plan.previous.pluginName);
+        if (rollbackPayloadContext) {
+          verifyProviderInstalledContextPlugin(
+            rollbackProbe,
+            rollbackPluginRoot,
+            contextPluginTreeDigest(rollbackPluginRoot),
+            rollbackPayloadContext,
+            layout,
+          );
+        } else {
+          verifyProviderInstalledContextPlugin(rollbackProbe, contextPluginTreeDigest(rollbackPluginRoot), layout);
+        }
         removeInstallJournal();
       } catch (rollbackError) {
         writeInstallJournal({ ...journal, phase: "rollback_failed" });
@@ -249,9 +276,10 @@ function installContextIntegrationLocked(
 
 function prepareRollbackMarketplace(
   stagingRoot: string,
-  provider: ContextIntegrationProvider,
+  driver: ContextIntegrationProviderDriver,
   plan: ContextIntegrationInstallPlan,
 ): string {
+  const provider = driver.provider;
   const installedPath = plan.probe.installedPath;
   if (!installedPath) {
     throw new Error(
@@ -260,7 +288,20 @@ function prepareRollbackMarketplace(
   }
   const root = join(stagingRoot, "rollback-marketplace");
   const pluginRoot = join(root, "plugins", PLUGIN_NAME);
-  cpSync(installedPath, pluginRoot, { recursive: true });
+  const payloadContext = resolveInstalledPayloadContext(plan.probe, driver, plan.previous?.pluginName ?? PLUGIN_NAME);
+  if (payloadContext) {
+    // Shared-root projections must never be copied wholesale: the provider
+    // path also holds user-owned content. Rebuild the rollback marketplace
+    // from exactly the files the provider reported as First Tree-owned.
+    for (const name of payloadContext.ownedFiles) {
+      const source = join(payloadContext.payloadRoot, name);
+      const target = join(pluginRoot, "skills", name);
+      mkdirSync(dirname(target), { recursive: true });
+      cpSync(source, target);
+    }
+  } else {
+    cpSync(installedPath, pluginRoot, { recursive: true });
+  }
   if (provider === "claude-code") {
     writeJson(join(root, ".claude-plugin", "marketplace.json"), {
       name: plan.marketplaceName,
@@ -273,6 +314,9 @@ function prepareRollbackMarketplace(
         },
       ],
     });
+  } else if (provider === "deepseek-harness") {
+    // deepseek-harness installs project thin-loader Skills into the dsh home;
+    // the rollback marketplace only needs the plugin directory back in place.
   } else {
     writeJson(join(root, ".agents", "plugins", "marketplace.json"), {
       name: plan.marketplaceName,

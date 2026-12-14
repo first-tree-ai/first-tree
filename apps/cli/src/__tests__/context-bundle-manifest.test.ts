@@ -18,6 +18,7 @@ import {
 import {
   contextPluginTreeDigest,
   materializeContextPluginPayload,
+  standardContextPluginPayloadLayout,
 } from "../core/context-integration/payload-integrity.js";
 import type {
   ContextIntegrationProviderDriver,
@@ -154,27 +155,41 @@ describe("context integration bundle", () => {
     expect(manifest.core.policy.path).toBe("dist/runtime-assets/context-tree-policy.md");
     expect(manifest.core.skills["first-tree-read"].path).toBe("skills/first-tree-read/SKILL.md");
     expect(manifest.core.skills["first-tree-write"].path).toBe("skills/first-tree-write/SKILL.md");
-    for (const provider of ["claude-code", "codex", "opencode"]) {
+    for (const provider of ["claude-code", "codex", "opencode", "deepseek-harness"]) {
       const pluginRoot = join(root, provider, "plugins", "first-tree-context");
-      const hook = readFileSync(join(pluginRoot, "hooks", "hooks.json"), "utf8");
+      const hook = existsSync(join(pluginRoot, "hooks", "hooks.json"))
+        ? readFileSync(join(pluginRoot, "hooks", "hooks.json"), "utf8")
+        : "";
       const readSkill = readFileSync(join(pluginRoot, "skills", "first-tree-read", "SKILL.md"), "utf8");
       const writeSkill = readFileSync(join(pluginRoot, "skills", "first-tree-write", "SKILL.md"), "utf8");
       const manualSkill = readFileSync(join(pluginRoot, "skills", "first-tree", "SKILL.md"), "utf8");
       const expectedAdapterVersion = provider === "claude-code" ? "1.0.3" : provider === "codex" ? "1.0.2" : "1.0.1";
-      expect(manifest.providers[provider as "claude-code" | "codex" | "opencode"].adapterVersion).toBe(
-        expectedAdapterVersion,
-      );
+      expect(
+        manifest.providers[provider as "claude-code" | "codex" | "opencode" | "deepseek-harness"].adapterVersion,
+      ).toBe(expectedAdapterVersion);
       const expectedMinimumVersion =
-        provider === "claude-code" ? "2.1.121" : provider === "codex" ? "0.144.0" : "1.18.7";
-      expect(manifest.providers[provider as "claude-code" | "codex" | "opencode"].minimumVersion).toBe(
-        expectedMinimumVersion,
-      );
-      expect(hook).toContain('"timeout": 5');
-      expect(hook).toContain('"matcher": "startup|resume|clear|compact"');
-      expect(hook).toContain("--adapter-digest __ADAPTER_DIGEST__");
-      expect(hook).not.toContain('"UserPromptSubmit"');
-      expect(hook).not.toContain("context-observe-loaded");
-      expect(hook).not.toContain("__RELEASE_DIGEST__");
+        provider === "claude-code"
+          ? "2.1.121"
+          : provider === "codex"
+            ? "0.144.0"
+            : provider === "opencode"
+              ? "1.18.7"
+              : "0.2.2-rc.5";
+      expect(
+        manifest.providers[provider as "claude-code" | "codex" | "opencode" | "deepseek-harness"].minimumVersion,
+      ).toBe(expectedMinimumVersion);
+      if (provider === "deepseek-harness") {
+        // deepseek-harness exposes no declarative hooks surface, so its bundle ships no
+        // hooks.json and those hook-content assertions do not apply.
+        expect(hook).toBe("");
+      } else {
+        expect(hook).toContain('"timeout": 5');
+        expect(hook).toContain('"matcher": "startup|resume|clear|compact"');
+        expect(hook).toContain("--adapter-digest __ADAPTER_DIGEST__");
+        expect(hook).not.toContain('"UserPromptSubmit"');
+        expect(hook).not.toContain("context-observe-loaded");
+        expect(hook).not.toContain("__RELEASE_DIGEST__");
+      }
       expect(readSkill).toContain(`context skill load --protocol 1 --provider ${provider} --name first-tree-read`);
       expect(writeSkill).toContain(`context skill load --protocol 1 --provider ${provider} --name first-tree-write`);
       expect(manualSkill).toContain(`context skill load --protocol 1 --provider ${provider} --name first-tree-read`);
@@ -207,6 +222,15 @@ describe("context integration bundle", () => {
       expect(readdirSync(join(pluginRoot, "skills", "first-tree-read"))).toEqual(["SKILL.md"]);
       expect(readdirSync(join(pluginRoot, "skills", "first-tree-write"))).toEqual(["SKILL.md"]);
       expect(manualSkill).toContain("current session's original project identity");
+      if (provider === "deepseek-harness") {
+        // deepseek-harness exposes no declarative hooks surface; its bundle carries no
+        // hooks.json and no launcher, and activation stays Skill-driven.
+        expect(existsSync(join(pluginRoot, "hooks", "hooks.json"))).toBe(false);
+        expect(existsSync(join(pluginRoot, "bin", "context-session-start"))).toBe(false);
+      } else {
+        expect(existsSync(join(pluginRoot, "hooks", "hooks.json"))).toBe(true);
+        expect(existsSync(join(pluginRoot, "bin", "context-session-start"))).toBe(true);
+      }
     }
     expect(readdirSync(join(root, "codex", "plugins", "first-tree-context", "skills"))).not.toContain(
       "first-tree-seed",
@@ -237,7 +261,7 @@ describe("context integration bundle", () => {
     const manifest = contextIntegrationReleaseManifestSchema.parse(
       JSON.parse(readFileSync(join(root, "release-manifest.json"), "utf8")),
     );
-    expect(Object.keys(manifest.providers).sort()).toEqual(["claude-code", "codex", "opencode"]);
+    expect(Object.keys(manifest.providers).sort()).toEqual(["claude-code", "codex", "deepseek-harness", "opencode"]);
     const pluginRoot = join(root, "opencode", "plugins", "first-tree-context");
 
     expect(JSON.parse(readFileSync(join(pluginRoot, "package.json"), "utf8"))).toMatchObject({
@@ -291,7 +315,10 @@ describe("context integration bundle", () => {
     const first = JSON.parse(readFileSync(join(firstRoot, "release-manifest.json"), "utf8"));
     const second = JSON.parse(readFileSync(join(secondRoot, "release-manifest.json"), "utf8"));
     expect(first).toEqual(second);
-    expect(Object.keys(first.providers).sort()).toEqual(["claude-code", "codex", "opencode"]);
+    expect(Object.keys(first.providers).sort()).toEqual(["claude-code", "codex", "deepseek-harness", "opencode"]);
+    expect(readdirSync(join(firstRoot, "deepseek-harness", "plugins", "first-tree-context", "skills"))).not.toContain(
+      "first-tree-seed",
+    );
   });
 
   it("materializes identical Claude payload bytes for the same adapter version", () => {
@@ -317,8 +344,18 @@ describe("context integration bundle", () => {
     );
     const invocation = { kind: "bin" as const, program: "/stable/first-tree" };
 
-    materializeContextPluginPayload(firstRoot, release.providers["claude-code"].adapterDigest, invocation);
-    materializeContextPluginPayload(secondRoot, release.providers["claude-code"].adapterDigest, invocation);
+    materializeContextPluginPayload(
+      firstRoot,
+      release.providers["claude-code"].adapterDigest,
+      standardContextPluginPayloadLayout,
+      invocation,
+    );
+    materializeContextPluginPayload(
+      secondRoot,
+      release.providers["claude-code"].adapterDigest,
+      standardContextPluginPayloadLayout,
+      invocation,
+    );
 
     expect(contextPluginTreeDigest(firstRoot)).toBe(contextPluginTreeDigest(secondRoot));
   });
@@ -417,7 +454,7 @@ describe("context integration bundle", () => {
       JSON.parse(readFileSync(join(secondRoot, "release-manifest.json"), "utf8")),
     );
     expect(first.core.digest).not.toBe(second.core.digest);
-    for (const provider of ["claude-code", "codex"] as const) {
+    for (const provider of ["claude-code", "codex", "opencode", "deepseek-harness"] as const) {
       expect(first.providers[provider]).toEqual(second.providers[provider]);
       expect(snapshotTree(join(firstRoot, provider))).toEqual(snapshotTree(join(secondRoot, provider)));
     }
@@ -433,6 +470,7 @@ describe("context integration bundle", () => {
     const invocation = materializeContextPluginPayload(
       join(marketplaceRoot, "plugins", "first-tree-context"),
       first.providers.codex.adapterDigest,
+      standardContextPluginPayloadLayout,
       { kind: "bin", program: "/opt/first-tree/bin/first-tree" },
     );
     cpSync(join(marketplaceRoot, "plugins", "first-tree-context"), installedPath, { recursive: true });
@@ -504,10 +542,15 @@ describe("context integration bundle", () => {
       JSON.parse(readFileSync(join(releaseRoot, "release-manifest.json"), "utf8")),
     );
     const invocation = `/opt/first-tree/${binName}`;
-    materializeContextPluginPayload(pluginRoot, manifest.providers.codex.adapterDigest, {
-      kind: "bin",
-      program: invocation,
-    });
+    materializeContextPluginPayload(
+      pluginRoot,
+      manifest.providers.codex.adapterDigest,
+      standardContextPluginPayloadLayout,
+      {
+        kind: "bin",
+        program: invocation,
+      },
+    );
 
     for (const skill of ["first-tree", "first-tree-read", "first-tree-write"]) {
       const content = readFileSync(join(pluginRoot, "skills", skill, "SKILL.md"), "utf8");
@@ -548,11 +591,16 @@ describe("context integration bundle", () => {
     const hostile = `space ' $(touch ${substitutionMarker}) \`touch ${backtickMarker}\``;
     writeFileSync(captureScript, 'printf \'%s\\n\' "$@" > "$CAPTURE_OUTPUT"\n');
 
-    materializeContextPluginPayload(pluginRoot, manifest.providers.codex.adapterDigest, {
-      kind: "node",
-      program: "/bin/sh",
-      args: [captureScript, hostile],
-    });
+    materializeContextPluginPayload(
+      pluginRoot,
+      manifest.providers.codex.adapterDigest,
+      standardContextPluginPayloadLayout,
+      {
+        kind: "node",
+        program: "/bin/sh",
+        args: [captureScript, hostile],
+      },
+    );
     execFileSync(join(pluginRoot, "bin", "context-session-start"), [], {
       env: { ...process.env, CAPTURE_OUTPUT: captureOutput },
     });

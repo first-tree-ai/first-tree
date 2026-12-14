@@ -15,7 +15,7 @@ import type { CommandContext, SubcommandModule } from "../types.js";
 import { createContextIntegrationDriver, parseContextProvider } from "./shared.js";
 
 function configure(command: Command): void {
-  command.requiredOption("--provider <provider>", "claude-code, codex, or opencode");
+  command.requiredOption("--provider <provider>", "claude-code, codex, opencode, or deepseek-harness");
 }
 
 export function runContextRepair(context: CommandContext): void {

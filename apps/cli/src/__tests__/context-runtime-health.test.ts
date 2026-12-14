@@ -11,7 +11,10 @@ import {
   contextIntegrationInstallManifestPath,
   writeContextIntegrationInstallManifest,
 } from "../core/context-integration/manifest.js";
-import { materializeContextPluginPayload } from "../core/context-integration/payload-integrity.js";
+import {
+  materializeContextPluginPayload,
+  standardContextPluginPayloadLayout,
+} from "../core/context-integration/payload-integrity.js";
 import type {
   ContextIntegrationProviderDriver,
   ProviderPluginProbe,
@@ -105,10 +108,15 @@ function prepareHealthyPayload(releaseRoot: string): string {
   const installedPlugin = join(process.env.FIRST_TREE_HOME ?? "", "provider-cache", "first-tree-context");
   mkdirSync(dirname(stableRoot), { recursive: true });
   cpSync(join(releaseRoot, "codex"), stableRoot, { recursive: true });
-  materializeContextPluginPayload(stablePlugin, release.manifest.providers.codex.adapterDigest, {
-    kind: "bin",
-    program: materializedProgram,
-  });
+  materializeContextPluginPayload(
+    stablePlugin,
+    release.manifest.providers.codex.adapterDigest,
+    standardContextPluginPayloadLayout,
+    {
+      kind: "bin",
+      program: materializedProgram,
+    },
+  );
   cpSync(stablePlugin, installedPlugin, { recursive: true });
   return installedPlugin;
 }

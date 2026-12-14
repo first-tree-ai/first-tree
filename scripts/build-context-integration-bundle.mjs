@@ -14,9 +14,19 @@ if (!Number.isSafeInteger(CONTEXT_INTEGRATION_LIMITS.byoAdditionalContextLimit))
 }
 const EXTERNAL_SKILLS = ["first-tree-read", "first-tree-write"];
 const PLUGIN_NAME = "first-tree-context";
-const PROVIDERS = ["claude-code", "codex", "opencode"];
-const ADAPTER_VERSIONS = { "claude-code": "1.0.3", codex: "1.0.2", opencode: "1.0.1" };
-const MINIMUM_VERSIONS = { "claude-code": "2.1.121", codex: "0.144.0", opencode: "1.18.7" };
+const PROVIDERS = ["claude-code", "codex", "opencode", "deepseek-harness"];
+const ADAPTER_VERSIONS = {
+  "claude-code": "1.0.3",
+  codex: "1.0.2",
+  opencode: "1.0.1",
+  "deepseek-harness": "1.0.1",
+};
+const MINIMUM_VERSIONS = {
+  "claude-code": "2.1.121",
+  codex: "0.144.0",
+  opencode: "1.18.7",
+  "deepseek-harness": "0.2.2-rc.5",
+};
 
 function parseArgs(argv) {
   const args = new Map();
@@ -131,7 +141,9 @@ ${
     ? '   - Use `--project-root "<host-confirmed-Claude-project-root>"` for an attached Claude Code project, or `--pathless` only when the Claude host confirms the session is pathless. Never derive the root from shell `pwd`/cwd or assume `CLAUDE_PROJECT_DIR` exists in an ordinary shell command.'
     : provider === "opencode"
       ? '   - Use `--project-root "<original-attached-project-root>"` for an attached OpenCode project, or `--pathless` only when the OpenCode session is genuinely projectless. OpenCode exposes no host-provided project directory, so the CLI resolves the canonical project root from the shell cwd at setup time; do not reclassify it later and do not invent a scratch-path heuristic.'
-      : '   - Use `--pathless` when the current Codex App session is projectless; otherwise use `--project-root "<original-attached-project-root>"`. Do not reclassify from the current shell cwd and do not copy or reproduce the Codex scratch-path heuristic; the CLI remains the only classifier used by setup and Hook activation.'
+      : provider === "deepseek-harness"
+        ? '   - Use `--project-root "<original-attached-project-root>"` for an attached deepseek-harness (dsh) project, or `--pathless` only when the dsh session is genuinely projectless. dsh exposes no host-provided project directory, so the CLI resolves the canonical project root from the shell cwd at setup time; do not reclassify it later and do not invent a scratch-path heuristic.'
+        : '   - Use `--pathless` when the current Codex App session is projectless; otherwise use `--project-root "<original-attached-project-root>"`. Do not reclassify from the current shell cwd and do not copy or reproduce the Codex scratch-path heuristic; the CLI remains the only classifier used by setup and Hook activation.'
 }
 `,
   );
@@ -284,6 +296,19 @@ function writeOpenCodeBundle(providerRoot, marketplaceName) {
       },
     ],
   });
+}
+
+function writeDshBundle(providerRoot) {
+  const pluginRoot = join(providerRoot, "plugins", PLUGIN_NAME);
+  writeThinSkills(pluginRoot, "deepseek-harness");
+  // dsh exposes no declarative hooks surface of its own (command hooks run
+  // only through the optional dsh-hooks-claude-code bridge plugin users wire
+  // into their own cordis.patch.yml), so this bundle carries no hook — the
+  // provider takes the manual-activation path. dsh discovers Skills only from
+  // filesystem roots (project `.dsh/skills` / `.agents/skills`, `$DSH_HOME/skills`,
+  // `$DSH_AGENTS_HOME/skills`), so the install projects the thin-loader Skills
+  // into the harness home's `skills/`; no package manifest or entry module is
+  // required.
   return pluginRoot;
 }
 
@@ -312,6 +337,7 @@ export function buildContextIntegrationBundle(rawOptions) {
     "claude-code": writeClaudeBundle(join(options.outDir, "claude-code"), marketplaceName),
     codex: writeCodexBundle(join(options.outDir, "codex"), marketplaceName),
     opencode: writeOpenCodeBundle(join(options.outDir, "opencode"), marketplaceName),
+    "deepseek-harness": writeDshBundle(join(options.outDir, "deepseek-harness")),
   };
   const policyPath = join(options.coreRoot, "packages", "client", "src", "runtime", "assets", "context-tree-policy.md");
   const policy = readFileSync(policyPath);

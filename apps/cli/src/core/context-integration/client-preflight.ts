@@ -19,7 +19,12 @@ export type ContextProjectResolution =
   | {
       kind: "path";
       project: Extract<ContextIntegrationProject, { kind: "path" }>;
-      source: "claude_project_dir" | "codex_cwd_best_effort" | "opencode_cwd_best_effort" | "explicit_path";
+      source:
+        | "claude_project_dir"
+        | "codex_cwd_best_effort"
+        | "opencode_cwd_best_effort"
+        | "dsh_cwd_best_effort"
+        | "explicit_path";
     }
   | {
       kind: "pathless";
@@ -78,7 +83,9 @@ export function inspectContextSetupLocation(
         ? "claude_project_dir"
         : provider === "opencode"
           ? "opencode_cwd_best_effort"
-          : "codex_cwd_best_effort",
+          : provider === "deepseek-harness"
+            ? "dsh_cwd_best_effort"
+            : "codex_cwd_best_effort",
   );
   if (projectResolution.kind === "unknown" && provider === "claude-code" && !input.projectRoot) {
     return pathlessSetupLocation();
@@ -210,13 +217,20 @@ export function resolveProviderProject(
     return {
       kind: "unknown",
       source: "cwd_missing",
-      message: `${provider === "opencode" ? "OpenCode" : "Codex"} did not provide a working directory for project classification.`,
+      message: `${
+        provider === "opencode" ? "OpenCode" : provider === "deepseek-harness" ? "DeepSeek Harness" : "Codex"
+      } did not provide a working directory for project classification.`,
     };
   }
   if (provider === "opencode") {
     // OpenCode exposes no host-provided project directory and no scratch-path
     // convention, so the session working directory is the only honest source.
     return resolvePathProject(input.cwd, "opencode_cwd_best_effort", classifierOptions);
+  }
+  if (provider === "deepseek-harness") {
+    // deepseek-harness exposes no host-provided project directory and no scratch-path
+    // convention, so the session working directory is the only honest source.
+    return resolvePathProject(input.cwd, "dsh_cwd_best_effort", classifierOptions);
   }
   const canonical = resolvePathProject(input.cwd, "codex_cwd_best_effort", classifierOptions);
   if (canonical.kind !== "path") return canonical;
@@ -478,9 +492,13 @@ function validCachedResolution(value: unknown): value is CachedSessionProject["r
     project !== null &&
     Reflect.get(project, "kind") === "path" &&
     typeof Reflect.get(project, "root") === "string" &&
-    ["claude_project_dir", "codex_cwd_best_effort", "opencode_cwd_best_effort", "explicit_path"].includes(
-      String(source),
-    )
+    [
+      "claude_project_dir",
+      "codex_cwd_best_effort",
+      "opencode_cwd_best_effort",
+      "dsh_cwd_best_effort",
+      "explicit_path",
+    ].includes(String(source))
   );
 }
 

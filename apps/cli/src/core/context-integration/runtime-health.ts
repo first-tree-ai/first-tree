@@ -6,6 +6,7 @@ import { contextIntegrationMarketplaceName, contextIntegrationMarketplaceSourceP
 import { readContextIntegrationInstallManifest } from "./manifest.js";
 import { inspectContextPluginPayload } from "./payload-integrity.js";
 import type { ContextIntegrationProviderDriver, ProviderPluginProbe } from "./provider-driver.js";
+import { resolveInstalledPayloadContext } from "./provider-driver.js";
 import { type ContextIntegrationRelease, resolveContextIntegrationRelease } from "./release.js";
 
 export type ContextIntegrationRuntimeHealth = {
@@ -72,16 +73,15 @@ export function inspectContextIntegrationRuntime(
     }
   }
   if (release) {
+    const pluginName = install?.pluginName ?? "first-tree-context";
     for (const issue of inspectContextPluginPayload(
+      driver,
       probe,
-      join(
-        contextIntegrationMarketplaceSourcePath(driver.provider),
-        "plugins",
-        install?.pluginName ?? "first-tree-context",
-      ),
+      join(contextIntegrationMarketplaceSourcePath(driver.provider), "plugins", pluginName),
       release,
       driver.provider,
       install?.materializedInvocation,
+      resolveInstalledPayloadContext(probe, driver, pluginName),
     )) {
       if (!issues.includes(issue)) issues.push(issue);
     }

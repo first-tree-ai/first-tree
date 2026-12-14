@@ -20,6 +20,7 @@ import {
 } from "../../core/context-integration/current-session-handoff.js";
 import { planContextIntegrationInstall } from "../../core/context-integration/installer.js";
 import { enableContextIntegrationOperation } from "../../core/context-integration/operation.js";
+import { resolveInstalledPayloadContext } from "../../core/context-integration/provider-driver.js";
 import { providerPluginRoot, resolveContextIntegrationRelease } from "../../core/context-integration/release.js";
 import { inspectContextIntegrationRuntime } from "../../core/context-integration/runtime-health.js";
 import { buildContextSetupChoices, type ContextSetupChoice } from "../../core/context-integration/setup-plan.js";
@@ -62,7 +63,7 @@ type SetupPlanToken = {
 
 function configure(command: Command): void {
   command
-    .requiredOption("--provider <provider>", "claude-code, codex, or opencode")
+    .requiredOption("--provider <provider>", "claude-code, codex, opencode, or deepseek-harness")
     .requiredOption("--team <team-id>", "Team from the server-authored Setup handoff")
     .option(
       "--plan",
@@ -348,6 +349,7 @@ async function applyPersistent(
       provider === "claude-code" && health.release !== null
         ? inspectContextAdapterNextSessionObligation() !== null
         : false;
+    const manualFutureActivation = provider === "deepseek-harness";
     const authorityMissing = finalActivation.outcome !== "connected";
     const missingLayers = [
       ...(pluginMissing ? health.issues.map((issue) => `Plugin: ${issue}`) : []),
@@ -364,13 +366,14 @@ async function applyPersistent(
       ...(authorityMissing ? [`Team authority: ${finalActivation.message}`] : []),
     ];
     let currentSessionHandoff: CurrentSessionHandoff | null = null;
-    if (missingLayers.length === 0 && health.probe.installedPath && !claudeNextSessionRequired) {
+    const handoffRoot = resolveHandoffRoot(driver, health);
+    if (missingLayers.length === 0 && handoffRoot && !claudeNextSessionRequired) {
       currentSessionHandoff = buildCurrentSessionHandoff({
         provider,
         project: plan.location.project,
         activationScope,
         organizationId: plan.team.organizationId,
-        pluginRoot: health.probe.installedPath,
+        pluginRoot: handoffRoot,
       });
     }
     assertPlannedAccount(plan);
@@ -379,7 +382,9 @@ async function applyPersistent(
       ? [
           claudeNextSessionRequired
             ? "Start a new Claude session for persistent auto-activation. This setup does not activate Context in the current Claude session."
-            : "Adopt the verified handoff in this session. Future sessions will load the neutral Team router automatically.",
+            : manualFutureActivation
+              ? "Adopt the verified handoff in this session. It will not auto-activate in a future session; activate the First Tree skill manually."
+              : "Adopt the verified handoff in this session. Future sessions will load the neutral Team router automatically.",
         ]
       : [
           ...(pluginMissing ? ["Repair the reported Plugin payload/state, then rerun the exact apply command."] : []),
@@ -420,6 +425,20 @@ function assertPlannedAccount(plan: SetupPlan): void {
     "The active First Tree Computer/account changed while applying this setup. Create a fresh plan and ask the user again.",
     2,
   );
+}
+
+function resolveHandoffRoot(
+  driver: ReturnType<typeof createContextIntegrationDriver>,
+  health: ReturnType<typeof inspectContextIntegrationRuntime>,
+): string | null {
+  const probe = health.probe;
+  if (!probe.installedPath) return null;
+  const payloadContext = resolveInstalledPayloadContext(
+    probe,
+    driver,
+    health.install?.pluginName ?? "first-tree-context",
+  );
+  return payloadContext ? payloadContext.handoffRoot : probe.installedPath;
 }
 
 async function validateExactTeam(plan: SetupPlan): Promise<{ outcome: "connected"; team: SetupPlan["team"] }> {

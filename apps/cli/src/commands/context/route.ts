@@ -82,7 +82,9 @@ export async function runContextRoute(context: CommandContext): Promise<void> {
             ? ["Start a new Claude session, then retry the same route command."]
             : provider === "opencode"
               ? ["Repair the OpenCode Context Plugin, then retry the same route command."]
-              : ["Repair the Codex Context Plugin, then retry the same route command."],
+              : provider === "deepseek-harness"
+                ? ["Reload the deepseek-harness (dsh) session, then retry the same route command."]
+                : ["Repair the Codex Context Plugin, then retry the same route command."],
       });
     }
     throw error;

@@ -281,7 +281,7 @@ const COMPUTER: Record<
     setSelectedClientId: NOOP,
     connectedClient: HOST,
     capabilitiesLoaded: true,
-    okRuntimes: ["claude-code", "codex", "opencode", "pi"],
+    okRuntimes: ["claude-code", "codex", "opencode", "deepseek-harness"],
     selectedRuntime: "codex",
     setSelectedRuntime: NOOP,
     cliCommand: SAMPLE_CLI,
@@ -296,7 +296,7 @@ const COMPUTER: Record<
     setSelectedClientId: NOOP,
     connectedClient: null,
     capabilitiesLoaded: true,
-    okRuntimes: ["codex", "claude-code", "opencode", "pi"],
+    okRuntimes: ["codex", "claude-code", "opencode", "deepseek-harness"],
     selectedRuntime: "codex",
     setSelectedRuntime: NOOP,
     cliCommand: SAMPLE_CLI,
@@ -552,7 +552,9 @@ function handleNet(rawUrl: string): Promise<Response> | Response | null {
       ? "codex"
       : rawUrl.includes("provider=opencode")
         ? "opencode"
-        : "claude-code";
+        : rawUrl.includes("provider=deepseek-harness")
+          ? "deepseek-harness"
+          : "claude-code";
     const intent = rawUrl.includes("intent=onboarding") ? "onboarding" : "settings";
     return jsonResponse({
       protocolVersion: 1,

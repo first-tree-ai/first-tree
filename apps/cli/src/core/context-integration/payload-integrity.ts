@@ -5,32 +5,52 @@ import type { ContextIntegrationProvider } from "@first-tree/shared";
 import { renderCliInvocation } from "../posix-shell.js";
 import { resolveCliInvocation } from "../supervisor/shared.js";
 import type { ResolvedBinary } from "../supervisor/types.js";
-import type { ProviderPluginProbe } from "./provider-driver.js";
+import type {
+  ContextIntegrationProviderDriver,
+  ContextPluginPayloadLayout,
+  ProviderPayloadContext,
+  ProviderPluginProbe,
+} from "./provider-driver.js";
 import { type ContextIntegrationRelease, providerPluginRoot } from "./release.js";
 
 const LAUNCHER_PATHS = ["bin/context-session-start"] as const;
 const HOOK_PATH = "hooks/hooks.json";
 
+/** Layout shared by the providers whose payload ships the launcher and hook files. */
+export const standardContextPluginPayloadLayout: ContextPluginPayloadLayout = {
+  executablePaths: LAUNCHER_PATHS,
+  hookPaths: [HOOK_PATH],
+};
+
+export function contextPluginPayloadLayout(driver: ContextIntegrationProviderDriver): ContextPluginPayloadLayout {
+  return driver.payloadLayout ?? standardContextPluginPayloadLayout;
+}
+
 export function materializeContextPluginPayload(
   pluginRoot: string,
   adapterDigest: string,
+  layout: ContextPluginPayloadLayout,
   invocation: ResolvedBinary = resolveCliInvocation(),
 ): string {
   const renderedInvocation = renderCliInvocation(invocation);
-  for (const name of LAUNCHER_PATHS) {
+  for (const name of layout.executablePaths) {
     const launcherPath = join(pluginRoot, name);
-    writeFileSync(launcherPath, materializedFile(name, readFileSync(launcherPath), adapterDigest, renderedInvocation), {
+    const launcher = readFileSync(launcherPath);
+    writeFileSync(launcherPath, materializedFile(name, launcher, adapterDigest, renderedInvocation, layout), {
       mode: 0o700,
     });
     chmodSync(launcherPath, 0o700);
   }
 
-  const hookPath = join(pluginRoot, HOOK_PATH);
-  const temporary = `${hookPath}.tmp`;
-  writeFileSync(temporary, materializedFile(HOOK_PATH, readFileSync(hookPath), adapterDigest, renderedInvocation), {
-    mode: 0o600,
-  });
-  renameSync(temporary, hookPath);
+  for (const name of layout.hookPaths) {
+    const hookPath = join(pluginRoot, name);
+    const temporary = `${hookPath}.tmp`;
+    const hook = readFileSync(hookPath);
+    writeFileSync(temporary, materializedFile(name, hook, adapterDigest, renderedInvocation, layout), {
+      mode: 0o600,
+    });
+    renameSync(temporary, hookPath);
+  }
 
   for (const skillPath of normalizedFiles(join(pluginRoot, "skills"))) {
     if (!skillPath.endsWith(".md")) continue;
@@ -41,6 +61,7 @@ export function materializeContextPluginPayload(
         readFileSync(skillPath),
         adapterDigest,
         renderedInvocation,
+        layout,
       ),
     );
   }
@@ -56,8 +77,9 @@ export function verifyMaterializedContextPlugin(
   release: ContextIntegrationRelease,
   provider: ContextIntegrationProvider,
   renderedInvocation: string,
+  layout: ContextPluginPayloadLayout,
 ): string {
-  assertLauncherExecutable(pluginRoot);
+  assertPathsExecutable(pluginRoot, layout.executablePaths);
   const releaseRoot = providerPluginRoot(release.root, provider);
   const releaseFiles = normalizedFiles(releaseRoot);
   const materializedFiles = normalizedFiles(pluginRoot);
@@ -70,7 +92,13 @@ export function verifyMaterializedContextPlugin(
   const adapterDigest = release.manifest.providers[provider].adapterDigest;
   for (let index = 0; index < releaseFiles.length; index += 1) {
     const name = releaseNames[index] ?? "";
-    const expected = materializedFile(name, readFileSync(releaseFiles[index] ?? ""), adapterDigest, renderedInvocation);
+    const expected = materializedFile(
+      name,
+      readFileSync(releaseFiles[index] ?? ""),
+      adapterDigest,
+      renderedInvocation,
+      layout,
+    );
     const actual = readFileSync(materializedFiles[index] ?? "");
     if (!actual.equals(expected)) {
       throw new Error(`The materialized Context Plugin payload differs from the current release at ${name}.`);
@@ -83,23 +111,83 @@ export function verifyMaterializedContextPlugin(
  * Proves that the provider-owned cache contains the same complete payload that
  * First Tree just materialized and verified.
  */
-export function verifyProviderInstalledContextPlugin(probe: ProviderPluginProbe, expectedDigest: string): void {
+export function verifyProviderInstalledContextPlugin(
+  probe: ProviderPluginProbe,
+  expectedDigest: string,
+  layout?: ContextPluginPayloadLayout,
+): void;
+export function verifyProviderInstalledContextPlugin(
+  probe: ProviderPluginProbe,
+  verifiedSourceRoot: string,
+  expectedDigest: string,
+  payloadContext: ProviderPayloadContext,
+  layout?: ContextPluginPayloadLayout,
+): void;
+export function verifyProviderInstalledContextPlugin(
+  probe: ProviderPluginProbe,
+  expectedDigestOrSourceRoot: string,
+  maybeExpectedDigestOrLayout?: string | ContextPluginPayloadLayout,
+  maybePayloadContext?: ProviderPayloadContext,
+  maybeLayout?: ContextPluginPayloadLayout,
+): void {
+  const verifiedSourceRoot = typeof maybeExpectedDigestOrLayout === "string" ? expectedDigestOrSourceRoot : null;
+  const expectedDigest =
+    typeof maybeExpectedDigestOrLayout === "string" ? maybeExpectedDigestOrLayout : expectedDigestOrSourceRoot;
+  const payloadContext = maybePayloadContext;
+  const layout =
+    (typeof maybeExpectedDigestOrLayout === "object" ? maybeExpectedDigestOrLayout : maybeLayout) ??
+    standardContextPluginPayloadLayout;
   if (!probe.installedPath) {
     throw new Error("The provider did not expose a verifiable installed Context Plugin path.");
   }
-  assertLauncherExecutable(probe.installedPath);
+  if (verifiedSourceRoot !== null && payloadContext) {
+    verifyOwnedInstalledFiles(probe, verifiedSourceRoot, payloadContext);
+    return;
+  }
+  if (verifiedSourceRoot !== null) {
+    throw new Error("The provider did not expose a verifiable First Tree-owned payload inside its install path.");
+  }
+  assertPathsExecutable(probe.installedPath, layout.executablePaths);
   const actualDigest = contextPluginTreeDigest(probe.installedPath);
   if (actualDigest !== expectedDigest) {
     throw new Error("The provider-installed Context Plugin payload does not match the current First Tree release.");
   }
 }
 
+/**
+ * Proves byte-for-byte that exactly the files the provider reported as
+ * First Tree-owned still match the verified stable payload. The provider-owned
+ * root may legitimately contain user files, so the whole tree is never hashed
+ * and unowned entries are never read or modified.
+ */
+function verifyOwnedInstalledFiles(
+  probe: ProviderPluginProbe,
+  verifiedSourceRoot: string,
+  payloadContext: ProviderPayloadContext,
+): void {
+  if (!payloadContext || payloadContext.payloadRoot !== probe.installedPath || payloadContext.ownedFiles.length === 0) {
+    throw new Error("The provider did not expose a verifiable First Tree-owned payload inside its install path.");
+  }
+  for (const name of payloadContext.ownedFiles) {
+    const installedPath = join(payloadContext.payloadRoot, name);
+    const stat = lstatSync(installedPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`The provider-installed Context Plugin payload is missing at ${name}.`);
+    }
+    if (!readFileSync(installedPath).equals(readFileSync(join(verifiedSourceRoot, "skills", name)))) {
+      throw new Error("The provider-installed Context Plugin payload does not match the current First Tree release.");
+    }
+  }
+}
+
 export function inspectContextPluginPayload(
+  driver: ContextIntegrationProviderDriver,
   probe: ProviderPluginProbe,
   stablePluginRoot: string,
   release: ContextIntegrationRelease,
   provider: ContextIntegrationProvider,
   renderedInvocation: string | undefined,
+  payloadContext?: ProviderPayloadContext | null,
 ): string[] {
   if (!probe.installed || !probe.enabled) return [];
   if (!renderedInvocation) {
@@ -107,8 +195,19 @@ export function inspectContextPluginPayload(
   }
   try {
     verifyStableAdapterMarketplace(stablePluginRoot, release, provider);
-    const expectedDigest = verifyMaterializedContextPlugin(stablePluginRoot, release, provider, renderedInvocation);
-    verifyProviderInstalledContextPlugin(probe, expectedDigest);
+    const layout = contextPluginPayloadLayout(driver);
+    const expectedDigest = verifyMaterializedContextPlugin(
+      stablePluginRoot,
+      release,
+      provider,
+      renderedInvocation,
+      layout,
+    );
+    if (payloadContext) {
+      verifyProviderInstalledContextPlugin(probe, stablePluginRoot, expectedDigest, payloadContext, layout);
+    } else {
+      verifyProviderInstalledContextPlugin(probe, expectedDigest, layout);
+    }
     return [];
   } catch (error) {
     return [error instanceof Error ? error.message : String(error)];
@@ -156,8 +255,8 @@ export function contextPluginTreeDigest(root: string): string {
   return `sha256:${hash.digest("hex")}`;
 }
 
-function assertLauncherExecutable(pluginRoot: string): void {
-  for (const name of LAUNCHER_PATHS) {
+function assertPathsExecutable(pluginRoot: string, paths: readonly string[]): void {
+  for (const name of paths) {
     const launcherPath = join(pluginRoot, name);
     const launcher = lstatSync(launcherPath);
     if (!launcher.isFile() || launcher.isSymbolicLink() || (launcher.mode & 0o100) === 0) {
@@ -166,15 +265,21 @@ function assertLauncherExecutable(pluginRoot: string): void {
   }
 }
 
-function materializedFile(name: string, content: Buffer, adapterDigest: string, renderedInvocation: string): Buffer {
-  if ((LAUNCHER_PATHS as readonly string[]).includes(name)) {
+function materializedFile(
+  name: string,
+  content: Buffer,
+  adapterDigest: string,
+  renderedInvocation: string,
+  layout: ContextPluginPayloadLayout,
+): Buffer {
+  if ((layout.executablePaths as readonly string[]).includes(name)) {
     const rendered = content.toString("utf8").replace("__FIRST_TREE_INVOCATION__", renderedInvocation);
     if (rendered.includes("__FIRST_TREE_INVOCATION__")) {
       throw new Error("Context integration launcher contains an unresolved CLI placeholder.");
     }
     return Buffer.from(rendered);
   }
-  if (name === HOOK_PATH) {
+  if ((layout.hookPaths as readonly string[]).includes(name)) {
     const rendered = content.toString("utf8").replaceAll("__ADAPTER_DIGEST__", adapterDigest);
     if (rendered.includes("__ADAPTER_DIGEST__")) {
       throw new Error("Context integration hook contains an unresolved adapter identity placeholder.");

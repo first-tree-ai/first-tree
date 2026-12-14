@@ -1396,19 +1396,20 @@ Context Tree binding or the workspace `context-tree/` clone.
 
 ## context
 
-Manage external First Tree activation for Claude Code or Codex. The Plugin is
-machine/user scoped and shared by every persistently authorized Team. Team
-eligibility is a set of explicit grants, not one project-to-Team binding.
+Manage external First Tree activation for Claude Code, Codex, OpenCode, or
+deepseek-harness. The Plugin is machine/user scoped and shared by every
+persistently authorized Team. Team eligibility is a set of explicit grants, not
+one project-to-Team binding.
 
 ```text
 first-tree context
-├── enable --provider claude-code|codex --team ID --plan [--project-root DIR|--pathless]
-├── enable --provider claude-code|codex --team ID \
+├── enable --provider claude-code|codex|opencode|deepseek-harness --team ID --plan [--project-root DIR|--pathless]
+├── enable --provider claude-code|codex|opencode|deepseek-harness --team ID \
 │         --scope global|directory|session --plan-id HASH \
 │         [--project-root DIR|--pathless] --yes
-├── status --provider claude-code|codex [--project-root DIR|--pathless]
-├── repair --provider claude-code|codex
-└── disable --provider claude-code|codex --team ID \
+├── status --provider claude-code|codex|opencode|deepseek-harness [--project-root DIR|--pathless]
+├── repair --provider claude-code|codex|opencode|deepseek-harness
+└── disable --provider claude-code|codex|opencode|deepseek-harness --team ID \
            --scope global|directory [--directory-root DIR] [--yes]
 ```
 
