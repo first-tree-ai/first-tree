@@ -31,6 +31,7 @@ import { accessTokenForOrigin } from "./access-token.js";
 import { loadCredentials } from "./bootstrap.js";
 import { channelConfig } from "./channel.js";
 import { cliFetch } from "./cli-fetch.js";
+import { mapWithConcurrency } from "./concurrency.js";
 import { print } from "./output.js";
 import { readUpdateState } from "./update-state.js";
 import { CLI_USER_AGENT } from "./version.js";
@@ -45,6 +46,7 @@ type AgentEntry = {
 type AgentStartState = "idle" | "starting" | "running" | "suspended-skipped" | "unsupported-runtime" | "failed";
 
 const CLIENT_RUNTIME_AGENT_UNBOUND_LISTENER_COUNT = 1;
+const STARTUP_AGENT_CONCURRENCY = 4;
 
 export type ClientRuntimeOutput = {
   blank: () => void;
@@ -453,7 +455,12 @@ export class ClientRuntime {
       return;
     }
 
-    const startupResults = await Promise.all(this.agents.map((agent) => this.startAgentEntry(agent)));
+    // PERF-046: bound the startup fan-out so a large local fleet cannot burst
+    // process creation / provider handshakes; the count of "failed" slots also
+    // gives partial progress instead of one opaque startup wall-clock.
+    const startupResults = await mapWithConcurrency(this.agents, STARTUP_AGENT_CONCURRENCY, (agent) =>
+      this.startAgentEntry(agent),
+    );
 
     const connected = startupResults.filter((r) => r === "connected").length;
     const skipped = startupResults.filter((r) => r === "skipped").length;

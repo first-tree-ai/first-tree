@@ -362,6 +362,39 @@ describe("ClientRuntime context-tree wiring", () => {
     RUNTIME_TEST_TIMEOUT_MS,
   );
 
+  it(
+    "bounds startup fan-out to at most four concurrent slot starts (PERF-046)",
+    async () => {
+      const { ClientRuntime } = await import("../core/client-runtime.js");
+      const rt = new ClientRuntime("https://first-tree.test", "client-test");
+      for (let i = 0; i < 8; i++) {
+        rt.addAgent(`agent-${i}`, {
+          agentId: `agent-id-${i}`,
+          runtime: "claude-code",
+          session: { idle_timeout: 300, max_sessions: 4, working_grace_seconds: 3600 },
+          concurrency: 1,
+        } as unknown as Parameters<typeof rt.addAgent>[1]);
+      }
+      let inFlight = 0;
+      let peak = 0;
+      for (const slot of slotInstances) {
+        slot.start.mockImplementation(async () => {
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          inFlight -= 1;
+          return { displayName: slot.name, agentId: slot.agentId };
+        });
+      }
+
+      await rt.start();
+      await rt.stop();
+
+      expect(peak).toBeLessThanOrEqual(4);
+    },
+    RUNTIME_TEST_TIMEOUT_MS,
+  );
+
   it("handles connection events, update hooks, and graceful stop", async () => {
     const client = await import("@first-tree/client");
     const { print } = await import("../core/output.js");
