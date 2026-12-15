@@ -17,7 +17,7 @@ connect trees with the `context-tree-*` Skills of
 credentials. App installation remains capability-specific: it powers
 installation-backed GitHub repository discovery, private-tree snapshot
 mirroring, webhook and GitHub Task Agent workflows, and the supported
-compatibility Cloud initializer.
+Cloud initializer behind the Context page **Create Context Tree** button.
 
 ## Rationale
 
@@ -49,7 +49,7 @@ issued installation tokens have been revoked.
 | **D1** | OAuth sign-in owns account authentication and the solo personal-Team bootstrap, but never binds an installation. The signed `installation.created` webhook **records** installations unbound (with their GitHub-authenticated requester/installer ids); binding happens only as an explicit admin action on the team-Settings connect panel; the browser-supplied URL `installation_id` is never a binding authority | `api/auth/github.ts`, `api/webhooks/github-app.ts`, `api/orgs/github-app.ts`, `services/github-app-installations.ts` |
 | **D2** | Each Hub org binds 1:1 to a single GitHub installation (UNIQUE INDEX on `hub_organization_id` enforces it) | migration `0037_github_app_installations.sql` |
 | **D3** | No compatibility window between legacy OAuth App + per-org webhook and the GitHub App — the App is the only surface | enforced in the sign-in flow and the webhook route |
-| **D4** | The supported compatibility Cloud Context Tree initializer — which has no current onboarding, `/context`, or Settings setup entry — requires live installation-token checks for `administration: write`, `contents: write`, and `workflows: write` before Cloud persists a tree binding. Selected-repository installations may attempt that initializer and fail only on live create/access/write denial. These permissions do not gate agent-driven Context Tree setup. | declared on the App's GitHub Settings page; enforced only by the Cloud initializer path |
+| **D4** | The Cloud Context Tree initializer — reached from the Context page **Create Context Tree** button, with no onboarding or Settings entry — requires live installation-token checks for `administration: write`, `contents: write`, and `workflows: write` before Cloud persists a tree binding. Selected-repository installations may attempt that initializer and fail only on live create/access/write denial. These permissions do not gate agent-driven Context Tree setup. | declared on the App's GitHub Settings page; enforced only by the Cloud initializer path |
 | **D5** | Except for verified terminal task-reply self-output, each normalized supported Issue or pull-request event may mint a Server-authored ordinary task whose exact recipient receives one terminal App reply to the originating GitHub entity. Cloud resolves the repository and entity from the run, mints a repository-scoped installation token only at publication time, reconciles uncertain writes by run marker, and never exposes the token or a caller-selected destination. | generic GitHub task publisher |
 
 ## Token model
@@ -181,7 +181,7 @@ The six env vars only cover Hub's side. The App itself is configured at `https:/
 
 **Permissions** (Repository / Organization tabs):
 
-- `administration: write` — create and administer the Context Tree repository when the compatibility Cloud initializer is called
+- `administration: write` — create and administer the Context Tree repository when the Cloud initializer is called
 - `contents: write` — create the initial `NODE.md` bootstrap file for that initializer and support other Hub-as-the-installation repository writes
 - `workflows: write` — create `.github/workflows/validate-tree.yml` for that initializer
 - `pull_requests: write` — publish recipient-bound App task replies on
@@ -191,7 +191,7 @@ The six env vars only cover Hub's side. The App itself is configured at `https:/
 - `metadata: read` — required by GitHub for any App
 - `members: read` (Organization permission) — consumed only by the Context Tree repo provisioner (`verifyUserCanAdministerInstallation`, the caller's user-to-server token reading `/user/memberships/orgs/{org}`). No binding or recovery path uses it — the connect panel authorizes on webhook-recorded ids — so it can be dropped from the App as soon as the provisioner stops needing it
 
-The compatibility Cloud initializer must check the live permissions returned for the
+The Cloud initializer must check the live permissions returned for the
 minted installation token, not just rely on the configured App manifest. If
 `administration: write`, `contents: write`, or `workflows: write` is missing,
 Cloud fails that initialization before writing `context_tree` so the
@@ -213,7 +213,7 @@ approval, request changes, or merge.
 Repository selection is evaluated by GitHub at the operation boundary. A
 selected-repository installation may still create and initialize the team's new
 Context Tree repository when GitHub grants the App access to that repository.
-The compatibility initializer therefore does not treat `selected` selection as
+The Cloud initializer therefore does not treat `selected` selection as
 unsupported by itself; it attempts bootstrap and maps create, access, or write
 denial for the tree repo to a recoverable unavailable-repository state before
 any binding is written.

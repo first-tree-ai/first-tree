@@ -26,6 +26,12 @@ import {
   GITLAB_WEB_CONTEXT_UNAVAILABLE_TITLE,
   isTeamNonActionableGitlabWebContext,
 } from "./context-tree-availability.js";
+import {
+  ContextTreeCreatedNotice,
+  type CreateContextTreeController,
+  CreateContextTreeSection,
+  useCreateContextTree,
+} from "./context-tree-create.js";
 import { ContextSectionTabs } from "./docs/context-section-tabs.js";
 
 const CONTEXT_WINDOW = "7d";
@@ -66,6 +72,11 @@ export function ContextPage({ previewSnapshot }: { previewSnapshot?: ContextTree
   }, [selectedUpdateId, snapshot]);
 
   const liveStatusReady = snapshot && (preview || !query.isLoading) && snapshot.snapshotStatus !== "unavailable";
+  // Admin-only create entry for a Team with no tree. Gated on a loaded
+  // snapshot so a resume after a GitHub redirect never races a binding that
+  // already exists.
+  const canCreateTree = !preview && isAdmin && !!query.data && !query.data.repo;
+  const createTree = useCreateContextTree(organizationId ?? null, canCreateTree);
 
   return (
     <>
@@ -76,13 +87,21 @@ export function ContextPage({ previewSnapshot }: { previewSnapshot?: ContextTree
       />
       {!preview && <ContextSectionTabs active="tree" />}
       <div className="context-live-page">
+        {!preview ? <ContextTreeCreatedNotice controller={createTree} /> : null}
         {!preview && query.isLoading ? <LoadingState /> : null}
         {!preview && query.error ? (
           <ErrorState message={query.error instanceof Error ? query.error.message : "Failed to load"} />
         ) : null}
         {snapshot && (preview || !query.isLoading) ? (
           snapshot.snapshotStatus === "unavailable" ? (
-            <UnavailableState snapshot={snapshot} isAdmin={isAdmin} canManageSettings={!preview && isAdmin} />
+            createTree.created && !snapshot.repo ? null : (
+              <UnavailableState
+                snapshot={snapshot}
+                isAdmin={isAdmin}
+                canManageSettings={!preview && isAdmin}
+                createTree={canCreateTree ? createTree : null}
+              />
+            )
           ) : (
             <>
               <ContextStatusNote snapshot={snapshot} />
@@ -874,10 +893,13 @@ function UnavailableState({
   snapshot,
   isAdmin,
   canManageSettings,
+  createTree,
 }: {
   snapshot: ContextTreeSnapshot;
   isAdmin: boolean;
   canManageSettings: boolean;
+  /** Set for a Team admin on a Team with no tree: the inline create flow. */
+  createTree: CreateContextTreeController | null;
 }) {
   const gitlabContentAvailability =
     snapshot.provider === "gitlab" && snapshot.contentAvailability?.status === "unavailable"
@@ -908,9 +930,11 @@ function UnavailableState({
       : isAdmin
         ? "Review the binding and recovery options in Settings."
         : "Ask an admin to inspect this Context Tree sync issue."
-    : isAdmin
-      ? "Set it up in Settings when your team is ready."
-      : "Ask an admin to set up your team's Context Tree.";
+    : createTree
+      ? "Create one to give your team's Agents shared context: decisions, conventions, and how things fit together."
+      : isAdmin
+        ? "Set it up in Settings when your team is ready."
+        : "Ask an admin to set up your team's Context Tree.";
   const syncDetail = teamNonActionableGitlabWebContext ? null : snapshot.contextStatus.detail;
   const repoLabel = snapshot.repo ? redactRepoForDisplay(snapshot.repo) : null;
   const AvailabilityIcon = teamNonActionableGitlabWebContext ? Info : AlertTriangle;
@@ -937,10 +961,17 @@ function UnavailableState({
                 {syncDetail}
               </div>
             ) : null}
-            {/* Context is permanently read-only. Team-actionable binding and
-                recovery work belongs to Settings; GitLab auth and
-                operator-owned egress failures are not Team setup debt. */}
-            {canManageSettings && !teamNonActionableGitlabWebContext ? (
+            {/* Context stays read-only for a bound tree: binding changes and
+                recovery work belong to Settings; GitLab auth and
+                operator-owned egress failures are not Team setup debt. The one
+                exception is the admin's first tree, which can be created here
+                (repo + binding in one step); binding an existing repo still
+                goes through Settings. */}
+            {createTree ? (
+              <div style={{ marginTop: "var(--sp-3)" }}>
+                <CreateContextTreeSection controller={createTree} />
+              </div>
+            ) : canManageSettings && !teamNonActionableGitlabWebContext ? (
               <div style={{ marginTop: "var(--sp-3)" }}>
                 <Button asChild type="button" variant="outline" size="sm">
                   <Link to="/settings/context#binding">

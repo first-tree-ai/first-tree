@@ -7,7 +7,7 @@ import type {
   SwitchAgentRuntime,
   UpdateAgent,
 } from "@first-tree/shared";
-import { ApiError, api, getStoredTokens, withOrg } from "./client.js";
+import { ApiError, api, getStoredTokens, withOrg, withOrgAt } from "./client.js";
 
 type PaginatedAgents = {
   items: Agent[];
@@ -48,10 +48,19 @@ export function listAllAgents(params?: { limit?: number; cursor?: string }): Pro
   return api.get<PaginatedAgents>(withOrg(`/agents/all${query ? `?${query}` : ""}`));
 }
 
+/**
+ * Pass `organizationId` to pin the request to one Team; without it the call
+ * targets the currently selected Team, which can change during an async flow.
+ */
 export function getNewChatDefaultCandidates(
   data: NewChatDefaultCandidatesRequest,
+  organizationId?: string,
 ): Promise<NewChatDefaultCandidatesResponse> {
-  return api.post<NewChatDefaultCandidatesResponse>(withOrg("/agents/new-chat-default-candidates"), data);
+  const path = "/agents/new-chat-default-candidates";
+  return api.post<NewChatDefaultCandidatesResponse>(
+    organizationId ? withOrgAt(organizationId, path) : withOrg(path),
+    data,
+  );
 }
 
 /**

@@ -406,10 +406,9 @@ Repositories owns Team repository resources, Settings → Context Tree owns
 binding, Settings → GitHub & GitLab
 owns provider connections, and Settings → Resources owns prompt, skill, and MCP
 resources. Agents create a tree with the `context-tree-init` Skill, and an
-admin may bind an existing tree in Settings → Context Tree. The
-Cloud initializer is a supported compatibility API for explicit callers, with
-no current onboarding, `/context`, or Settings entry; when called directly it
-remains App-gated and fail-stop, but its requirements do not apply to Context
+admin may bind an existing tree in Settings → Context Tree. Team admins can also create it from the Context page, which calls the
+Cloud initializer; onboarding has no entry for it. The initializer is
+App-gated and fail-stop, but its requirements do not apply to Context
 Tree setup generally. Onboarding must not become the long-term Context Tree
 authoring system.
 

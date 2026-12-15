@@ -78,22 +78,28 @@ Cloud reads and writes the binding through organization-scoped APIs only:
   existing tree or edits team Context Tree settings; the admin-scoped
   `first-tree org bind-tree` and `org context-tree set` CLI callbacks write it
   after an agent publishes a tree.
-- The current create path is agent-driven: a connected Agent runs the
+- Team admins can create the tree from the Context page (**Create Context
+  Tree**, shown only while the Team has no binding). The page checks the GitHub
+  App installation (connect, suspended, or missing Administration / Contents /
+  Workflows write) and resumes on its own once it is ready, calls the Cloud
+  initializer below, then opens a task chat asking the Team Agent (else the
+  admin's default Agent) to write the first nodes with `context-tree-write` as
+  a pull request. Without an Agent, the tree is still created.
+- The other create path is agent-driven: a connected Agent runs the
   `context-tree-init` Skill of `@first-tree-ai/context-tree` with its operator's
   local `git` and provider identity. GitHub App installation, repository
   catalog access, and source resource registration are not prerequisites for
   this path.
-- The Cloud initializer endpoint is a supported compatibility API for explicit
-  callers, with no current `/context`, onboarding, or Settings setup entry. It
-  may write `context_tree` only after Cloud completes its minimal GitHub
+- The Cloud initializer endpoint (`POST /orgs/:orgId/context-tree/initialize`)
+  backs the Context page button; onboarding and Settings have no entry for
+  it. It may write `context_tree` only after Cloud completes its minimal GitHub
   bootstrap for the new repository: first create a `context-tree` format root
   `NODE.md` (`schemaVersion: 1`), then create
   `.github/workflows/validate-tree.yml`, which runs
   `npx -y @first-tree-ai/context-tree verify --tree-path .`. Before those writes, Cloud must mint a
   GitHub App installation token and verify the live token permissions include
-  `administration: write`, `contents: write`, and `workflows: write`. New setup
-  surfaces must use the agent-driven path rather than make this initializer or
-  its App permissions a general setup gate.
+  `administration: write`, `contents: write`, and `workflows: write`. These App
+  permissions gate only this button, never setup in general.
 - Cloud initializer provisioning is owner-agnostic and decided by live
   capability, not by account type. The repository name it provisions is derived
   per organization, not from the Team display name alone: display names are
@@ -138,9 +144,9 @@ Cloud reads and writes the binding through organization-scoped APIs only:
 The CLI callback is a bridge from agent-driven Git work back into Cloud's team
 read model; it is not a broad org-management surface.
 
-Cloud-owned initialization remains a narrow compatibility API: it
+Cloud-owned initialization stays narrow: behind the Context page button, it
 creates the minimum files needed for a new repository and records the resulting
-binding, but it is not the current product setup entry. Agent-driven setup and
+binding, and the Team's Agent writes the first content. Agent-driven setup and
 ongoing Context Tree authoring remain Git-native rather than browser editing
 systems.
 
@@ -161,7 +167,7 @@ Git repository URL in chat. Settings → GitHub & GitLab owns provider
 connections, and Settings → Resources continues to own prompt, skill, and MCP
 resources. Setup only summarizes readiness and links to these owning surfaces.
 Tree binding is written by the agent-facing CLI callbacks, explicit manual
-Settings binding, or an explicit caller of the compatibility initializer. Legacy
+Settings binding, or the Cloud initializer behind the Context page button. Legacy
 source-repo settings are migration/backfill input, not the current team
 resource catalog.
 
@@ -185,7 +191,7 @@ HTTP(S) URL from the published tree and the server setting rejects plaintext
 `http://`, so the practical callback contract is an HTTPS tree repo URL. The
 callback writes `repo` only; branch selection remains a settings UI/API concern.
 
-Outside the compatibility initializer, Cloud records the pointer and exposes
+Outside the Cloud initializer, Cloud records the pointer and exposes
 snapshots. Context Tree authoring continues through Git-native repo changes,
 pull requests or merge requests, the current forge's provider-specific
 controls, and `@first-tree-ai/context-tree` tooling. Cloud creates no automatic

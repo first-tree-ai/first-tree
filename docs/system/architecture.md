@@ -33,9 +33,9 @@ after Context Tree binding:
 authorship), `first-tree-file-bug` (First Tree bug reporting through the
 user's `gh` CLI), and `first-tree-qa` (risk-tiered professional QA). Context
 Tree creation, connection, reads, and writes use the `context-tree-*` Skills
-described below. The server-side Cloud initializer remains a supported
-compatibility API for explicit callers, with capability-specific GitHub App
-requirements and no current onboarding, `/context`, or Settings entry (see
+described below. Team admins can also create the tree from the Context page,
+which calls the server-side Cloud initializer with its capability-specific
+GitHub App requirements (see
 [system/cloud/context-tree/binding.md](cloud/context-tree/binding.md)).
 
 A coding agent outside First Tree uses a Context Tree through the

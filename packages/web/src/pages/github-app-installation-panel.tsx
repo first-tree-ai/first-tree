@@ -46,10 +46,17 @@ export function GithubAppInstallationPanel({
   readOnly = false,
   initiallyOpen = false,
   accountLinkError = null,
+  fullRedirectNext,
 }: {
   readOnly?: boolean;
   initiallyOpen?: boolean;
   accountLinkError?: string | null;
+  /**
+   * Where a full-page install redirect (popup blocked) returns this tab. Must
+   * be on the Server's post-install allowlist; undefined keeps the Settings →
+   * GitHub default.
+   */
+  fullRedirectNext?: string;
 }) {
   const { organizationId } = useAuth();
   const [panelOpen, setPanelOpen] = useState(initiallyOpen);
@@ -90,6 +97,7 @@ export function GithubAppInstallationPanel({
         organizationId={organizationId}
         bound={installationQuery.data ?? null}
         accountLinkError={accountLinkError}
+        fullRedirectNext={fullRedirectNext}
         onBack={() => setPanelOpen(false)}
       />
     );
@@ -219,12 +227,14 @@ function ConnectPanel({
   organizationId,
   bound,
   accountLinkError,
+  fullRedirectNext,
   onBack,
 }: {
   organizationId: string | null;
   /** The installation currently connected to this team (summary query), or null. */
   bound: GithubAppInstallationOutput | null;
   accountLinkError: string | null;
+  fullRedirectNext?: string;
   onBack: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -314,9 +324,10 @@ function ConnectPanel({
     // to GitHub's callback in the new tab.
     const installTab = window.open("", "_blank");
     // Popup opened → the new tab returns to the self-closing connected page;
-    // popup blocked → the full-page redirect must return THIS tab to Settings →
-    // GitHub (undefined lets the server apply its canonical Settings default).
-    const next = installTab ? "/onboarding/connected" : undefined;
+    // popup blocked → the full-page redirect must return THIS tab to where the
+    // install started (undefined lets the server apply its canonical Settings →
+    // GitHub default).
+    const next = installTab ? "/onboarding/connected" : fullRedirectNext;
     installUrlMutation.mutate(next, {
       onSuccess: (installUrl) => {
         if (installTab) installTab.location.href = installUrl;
