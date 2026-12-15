@@ -5,6 +5,7 @@ import postgres from "postgres";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   parseConcurrentIndexMigration,
+  parseCreateIndexTarget,
   rollbackConcurrentIndexMigration,
   runConcurrentIndexMigrations,
 } from "../db/concurrent-indexes.js";
@@ -13,6 +14,7 @@ import { sslOptions } from "../db/connection.js";
 const TABLE = "concurrent_indexes_test";
 const OTHER_TABLE = "concurrent_indexes_other_test";
 const OTHER_SCHEMA = "concurrent_indexes_other_schema";
+const VIEW_ONLY_TABLE = "columns";
 
 function requireDatabaseUrl(): string {
   const url = process.env.DATABASE_URL;
@@ -25,6 +27,30 @@ function requireDatabaseUrl(): string {
 function writeMigration(directory: string, name: string, lines: string[]): void {
   writeFileSync(join(directory, name), lines.join("\n"), "utf-8");
 }
+
+describe("parseCreateIndexTarget", () => {
+  it("parses targets separated by newlines and tabs", () => {
+    expect(
+      parseCreateIndexTarget(
+        'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_parse"\n\tON public.concurrent_indexes_test ("a");',
+      ),
+    ).toEqual({
+      name: "idx_concurrent_parse",
+      table: { schema: "public", name: "concurrent_indexes_test" },
+    });
+  });
+
+  it("keeps quoted table names containing ON intact", () => {
+    expect(
+      parseCreateIndexTarget(
+        'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_parse" ON public."t on x" ("a");',
+      ),
+    ).toEqual({
+      name: "idx_concurrent_parse",
+      table: { schema: "public", name: "t on x" },
+    });
+  });
+});
 
 describe("parseConcurrentIndexMigration", () => {
   it("splits forward and rollback statements on breakpoints and ignores comments", () => {
@@ -89,6 +115,7 @@ describe("concurrent index migration lane", () => {
     directory = mkdtempSync(join(tmpdir(), "ft-concurrent-indexes-"));
     await admin.unsafe(`DROP TABLE IF EXISTS ${TABLE} CASCADE`);
     await admin.unsafe(`DROP TABLE IF EXISTS ${OTHER_TABLE} CASCADE`);
+    await admin.unsafe(`DROP TABLE IF EXISTS ${VIEW_ONLY_TABLE} CASCADE`);
     await admin.unsafe(`DROP SCHEMA IF EXISTS ${OTHER_SCHEMA} CASCADE`);
     await admin.unsafe(`CREATE TABLE ${TABLE} (id serial PRIMARY KEY, a int, b int)`);
     await admin.unsafe(`CREATE TABLE ${OTHER_TABLE} (id serial PRIMARY KEY, a int, b int)`);
@@ -99,6 +126,7 @@ describe("concurrent index migration lane", () => {
   afterEach(async () => {
     await admin?.unsafe(`DROP TABLE IF EXISTS ${TABLE} CASCADE`);
     await admin?.unsafe(`DROP TABLE IF EXISTS ${OTHER_TABLE} CASCADE`);
+    await admin?.unsafe(`DROP TABLE IF EXISTS ${VIEW_ONLY_TABLE} CASCADE`);
     await admin?.unsafe(`DROP SCHEMA IF EXISTS ${OTHER_SCHEMA} CASCADE`);
     await admin?.unsafe("DROP TABLE IF EXISTS drizzle.__concurrent_index_migrations");
     await admin?.end();
@@ -269,6 +297,30 @@ describe("concurrent index migration lane", () => {
       /table "concurrent_indexes_test" exists in multiple schemas.*qualify the table name/,
     );
     expect(await queryIndex("idx_concurrent_ambiguous")).toBeUndefined();
+  });
+
+  it("ignores same-named views when resolving an unqualified table", async () => {
+    await admin.unsafe(`CREATE TABLE ${VIEW_ONLY_TABLE} (id serial PRIMARY KEY, a int)`);
+    writeMigration(directory, "0001_view_ambiguous.sql", [
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_view_ambiguous" ON "columns" ("a");',
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).resolves.toEqual({
+      applied: ["0001_view_ambiguous.sql"],
+      skipped: 0,
+    });
+    expect(await queryIndex("idx_concurrent_view_ambiguous")).toMatchObject({ indisvalid: true, indisready: true });
+  });
+
+  it("does not treat a same-named view as a qualified table", async () => {
+    writeMigration(directory, "0001_view_qualified.sql", [
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_view_qualified" ON information_schema.columns ("table_name");',
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
+      /table "information_schema\.columns" does not exist/,
+    );
+    expect(await queryIndex("idx_concurrent_view_qualified")).toBeUndefined();
   });
 
   it("throws and leaves the file unrecorded when a created index stays invalid", async () => {

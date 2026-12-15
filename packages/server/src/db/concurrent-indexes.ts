@@ -25,12 +25,12 @@ const MAX_INDEX_ATTEMPTS = 2;
 
 const IDENTIFIER_PATTERN = `(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`;
 const CREATE_INDEX_PATTERN = new RegExp(
-  String.raw`^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(${IDENTIFIER_PATTERN})\s+ON\s+(?:ONLY\s+)?(?:(${IDENTIFIER_PATTERN})\s*\.\s*)?(?:${IDENTIFIER_PATTERN})`,
+  String.raw`^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(${IDENTIFIER_PATTERN})\s+ON\s+(?:ONLY\s+)?(?:(${IDENTIFIER_PATTERN})\s*\.\s*)?(${IDENTIFIER_PATTERN})`,
   "i",
 );
 
 type PostgresClient = ReturnType<typeof postgres>;
-type IndexTarget = { schema?: string; name: string; table: { schema?: string; name: string } };
+type IndexTarget = { name: string; table: { schema?: string; name: string } };
 type IndexRow = { name: string; tableSchema: string; indisvalid: boolean; indisready: boolean };
 
 export type ConcurrentIndexMigrationOptions = {
@@ -132,25 +132,18 @@ function isCommentOrEmpty(statement: string): boolean {
   return stripped.length === 0 || /^;+$/.test(stripped);
 }
 
-function parseCreateIndexTarget(statement: string): IndexTarget | undefined {
+export function parseCreateIndexTarget(statement: string): IndexTarget | undefined {
   const match = CREATE_INDEX_PATTERN.exec(stripSqlComments(statement));
   if (!match) return undefined;
   const nameToken = match[1];
   const tableSchemaToken = match[2];
-  if (!nameToken || !match[0]) return undefined;
-  const onIndex = match[0].toLowerCase().lastIndexOf(" on ");
-  const tableText = match[0].slice(Math.max(0, onIndex + 4));
-  const tableMatch = new RegExp(
-    String.raw`^\s*(?:ONLY\s+)?(?:(${IDENTIFIER_PATTERN})\s*\.\s*)?(${IDENTIFIER_PATTERN})`,
-    "i",
-  ).exec(tableText);
-  if (!tableMatch) return undefined;
+  const tableNameToken = match[3];
+  if (!nameToken || !tableNameToken) return undefined;
   return {
     name: decodeIdentifier(nameToken),
-    ...(tableSchemaToken ? { schema: decodeIdentifier(tableSchemaToken) } : {}),
     table: {
-      name: decodeIdentifier(tableMatch[2] ?? ""),
-      ...(tableMatch[1] ? { schema: decodeIdentifier(tableMatch[1]) } : {}),
+      name: decodeIdentifier(tableNameToken),
+      ...(tableSchemaToken ? { schema: decodeIdentifier(tableSchemaToken) } : {}),
     },
   };
 }
@@ -247,7 +240,7 @@ async function resolveTableSchema(client: PostgresClient, target: IndexTarget["t
       `SELECT n.nspname AS schema
        FROM pg_class c
        JOIN pg_namespace n ON n.oid = c.relnamespace
-       WHERE c.relname = $1 AND n.nspname = $2`,
+       WHERE c.relname = $1 AND n.nspname = $2 AND c.relkind IN ('r', 'p')`,
       [target.name, target.schema],
     );
     if (rows.length === 0) {
@@ -260,7 +253,7 @@ async function resolveTableSchema(client: PostgresClient, target: IndexTarget["t
     `SELECT n.nspname AS schema
      FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE c.relname = $1 AND n.nspname <> 'pg_catalog' AND n.nspname NOT LIKE 'pg_toast%'
+     WHERE c.relname = $1 AND c.relkind IN ('r', 'p') AND n.nspname <> 'pg_catalog' AND n.nspname NOT LIKE 'pg_toast%'
      ORDER BY n.nspname`,
     [target.name],
   );
@@ -317,7 +310,7 @@ async function validateIndexes(client: PostgresClient, targets: IndexTarget[]): 
   const problems: string[] = [];
   const seen = new Set<string>();
   for (const target of targets) {
-    const key = `${target.schema ?? ""}\u0000${target.name}\u0000${target.table.schema ?? ""}\u0000${target.table.name}`;
+    const key = `${target.name}\u0000${target.table.schema ?? ""}\u0000${target.table.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
 
