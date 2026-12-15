@@ -162,7 +162,7 @@ describe("Rate limit", () => {
       for (let i = 1; i <= 7; i++) {
         const res = await app.inject({
           method: "GET",
-          url: "/api/v1/context-tree/snapshot?window=1d",
+          url: `/api/v1/orgs/${admin.organizationId}/context-tree/snapshot?window=1d`,
           headers: { authorization: `Bearer ${admin.accessToken}` },
         });
         expect(res.statusCode).toBe(200);

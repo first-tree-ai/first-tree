@@ -14,8 +14,5 @@ surface. Provider event routing is owned by the Automation domain.
   token permissions contract, and webhook surface.
 - **[github-webhook-routing.md](../automation/github-webhook-routing.md)** -
   PR/Issue entity follow, audience, echo, card, and wake decisions.
-- **[context-tree-pr-reviewer.md](context-tree-pr-reviewer.md)** - Dedicated
-  Context Tree repository pull request reviewer routing through GitHub App
-  webhooks; separate from generic GitHub webhook routing.
 - **[breeze.md](breeze.md)** - Breeze as the GitHub delivery surface and its
   relationship to Gardener review logic.

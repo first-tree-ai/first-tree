@@ -24,17 +24,6 @@ server-validated inbound relation and expires with that turn; agent runtime
 hooks are installed in-process; and one Client reconciler settles Core plus
 effective Team Skills in the active provider's native root before provider use.
 
-External Claude Code or Codex Context integration is a separate scoped
-activation lifecycle. Global and directory grants share a user-scope provider
-Plugin containing stable discovery descriptions, activation and SessionStart
-adapters, and versioned loader calls. Complete Read/Write workflows and the
-canonical Context Tree Policy remain in the current CLI's immutable
-exact-release Core payload. Session-only activation supplies verified loader
-commands without installing a Plugin or Hook. Both carry the same
-source-artifact Write routing facts as the Managed briefing, but task-level
-SCOPE routing chooses only among the applicable authorized Teams. Neither path
-creates or steers a First Tree Agent, Chat, or runtime session.
-
 Tree repos and source repos store **content** (tree nodes, code), not runtime artifacts — their clones must never carry runtime fixtures a human or a second agent could load as if they were live context. This is the same claim that [system/architecture.md § Agent Runtime Artefacts Live at the Agent's Startup Cwd](../../architecture.md) names at the architecture level; this node holds the channel layering and the cross-cutting constraints.
 
 ## The Steering Channels
@@ -57,30 +46,16 @@ Resources retain derived inline fields for rolling compatibility, but an
 attachment-backed Team Skill projects its authoritative complete bundle,
 including supporting files. Present or persisted attachment authority never
 downgrades to an inline fallback; legacy bundle-less Team Skills remain inline
-while they are converted. The default Core family is always desired across
-remote, Local, and none Context-source states:
-`first-tree-welcome`, `first-tree-seed`, `first-tree-file-bug`,
-`first-tree-qa`, `first-tree-read`, `first-tree-write`,
-`context-tree-review`, and `context-tree-audit`. Team Skill authority comes
-from the effective Cloud Resource snapshot; the same settled reconcile result
-feeds the briefing's path-free Team Skill rows. Shared Context Tree policy
-lives in the generated briefing; workspace Skills apply that baseline in their
-concrete workflows. The public Core inventory remains eight names; Managed
-release payloads also carry private Local variants of `first-tree-read` and
-`first-tree-write`. Source publication selects exactly one matching variant
-under each public name together with the briefing, manifest, and provider
-admission. Local variants treat content as Agent-private live filesystem truth
-and the Local briefing forbids Seed, Reviewer, or Audit against it. Persistent
-External providers receive a user-scoped thin Plugin that discovers versioned
-loader calls; session-only activation receives
-only verified loader commands for the current conversation. Both resolve the
-same canonical Read/Write and Policy sources from the current immutable exact
-CLI release. Payload presence never authorizes a Team or turns unavailable
-remote authority into Local fallback.
+while they are converted. The default Core family is always desired: `first-tree-welcome`,
+`first-tree-file-bug`, and `first-tree-qa`. Claude Code and Codex workspaces
+also receive the packaged `context-tree-*` Skills of
+`@first-tree-ai/context-tree`. Team Skill authority comes from the effective
+Cloud Resource snapshot; the same settled reconcile result feeds the briefing's
+path-free Team Skill rows.
 
 ## Cross-Cutting Constraints
 
-1. **Managed steering is workspace-root; External Context is provider-scoped and Team-authorized.** Tree repos and source repos with non-`workspace-root` bindings are content, not runtime steering surfaces, and their clones must not carry runtime fixtures. Managed agent runtime hooks, briefing, and the full Skill family stay at workspace root; chat-context prompts and trusted per-message contracts are runtime-authored at delivery boundaries rather than stored in a source or Tree checkout. Persistent External discovery adapters live only in the provider's user-scope Plugin lifecycle, canonical External Core payloads remain in the immutable CLI release, and First Tree records account-scoped global/directory Team grants; session-only loader handoffs and candidate receipts remain non-persistent. Neither path writes runtime artifacts into source or Tree repos. Provenance ambiguity — which copy is canonical, the repo copy, the briefing copy, or the runtime-installed one — is the failure mode this rules out.
+1. **Managed steering is workspace-root.** Tree repos and source repos with non-`workspace-root` bindings are content, not runtime steering surfaces, and their clones must not carry runtime fixtures. Managed agent runtime hooks, briefing, and the full Skill family stay at workspace root; chat-context prompts and trusted per-message contracts are runtime-authored at delivery boundaries rather than stored in a source or Tree checkout. The runtime writes no runtime artifacts into source or Tree repos. Provenance ambiguity — which copy is canonical, the repo copy, the briefing copy, or the runtime-installed one — is the failure mode this rules out.
 
 2. **The briefing is the shared stable channel, not the per-chat channel.** Managed providers read the same on-disk briefing for stable agent identity, prompt resources, selected Context source, source-repo declarations, and First Tree operating rules. Updates anywhere in the stable prompt stack — team prompt resources or the per-agent inline fragment, both surfaced through the server-projected `prompt.sections` — take effect on the next session start / resume via briefing rewrite; the Claude Code SDK additionally rewrites the briefing before its in-session config hot-switch. A rewrite alone, however, does not re-steer a session that has already accumulated a transcript: a resumed Claude session is anchored to the behavior its transcript established, and a resumed Codex thread read AGENTS.md once at thread init and never re-reads it — so a changed-but-freshly-written briefing is not salient enough to shift either. The failure mode this guards against is a session silently continuing under a retired operating contract (for example, still relying on a removed reply path). The runtime therefore tracks, per session, a fingerprint of the briefing the last delivered turn ran under, and prepends a one-time re-read notice to the next turn whenever the briefing about to take effect differs from that baseline — covering a cold resume, a mid-session config hot-switch that rewrote the briefing (Claude restarts its query; Codex rebuilds the briefing before the next injected turn), and a session with no recorded baseline (one predating this mechanism, treated as changed and nudged once). The notice rides the provider's own next-turn channel — for example, the Claude SDK message, the Codex Current Chat Context payload, or OpenCode's next messageful standard-input payload — and the baseline only advances once the turn is actually delivered, so a failed delivery keeps the notice pending. Per-chat Current Chat Context stays outside this shared file so sibling chats of the same agent cannot overwrite each other's chat metadata.
 
@@ -88,42 +63,17 @@ remote authority into Local fallback.
 
 4. **Two distinct hook classes, two distinct placement rules.** Agent runtime hooks (Claude / Codex SessionStart) live at workspace-root only — they enforce per-session behavior for the agent that starts there. Git hooks (`pre-push`, etc.) physically live inside the tree repo because git only inspects the operated repo's hooks; that channel is managed separately and does not violate constraint 1.
 
-5. **Managed Skills have one provider-native projection; External Context
-   installs only a thin discovery adapter.** A Managed workspace reconciles
-   the full Core family plus effective Team Skills before provider use, but
-   only into that provider's native root. Its selected Context source also
-   chooses the public remote or private Local Read/Write payloads under stable
-   names; the source, Skills, manifest, identity, briefing, and provider
-   admission publish as one coherent state. A runtime switch settles and
-   verifies the new root before retiring recorded targets from the old root.
-   Config unavailability
-   preserves last-known-good Team targets until an authoritative snapshot can
-   converge them; it is not interpreted as an empty authoritative set.
-   Installing the full small Core set keeps `AGENTS.md` / `CLAUDE.md` and the
-   on-disk payloads aligned even if a Context Tree is created while the agent is
-   already running. Persistent External Claude Code or Codex receives stable
-   discovery descriptions, lifecycle adapters, and versioned loader calls;
-   session-only receives only verified loader commands for that conversation.
-   Seed remains on the dedicated Managed setup-chat path. The loader resolves
-   the same canonical Skill and Policy sources from the current immutable CLI
-   release, so Core-only changes do not require adapter reinstall, reload, or
-   repeated trust. Trusted External activation sets `consumerKind: byo`, while
-   the Managed runtime sets `consumerKind: managed`; the canonical Write Skill
-   uses that trusted mode to require a fresh exact-plan user confirmation
-   before every BYO mutation without changing the Managed write gate. One
-   canonical routing source supplies the
-   concrete-artifact Write trigger to both the Managed briefing and connected
-   external activation contract. Its non-exhaustive examples align with the Write
-   Skill discovery surface: PR/MR, forge Issue, design doc, meeting or decision
-   note, commit discussion or review thread, and pasted source. The Skill's
-   accepted sources stay broader: a completed source change requires explicit
-   Tree-write intent or a later routed artifact, while Audit findings use the
-   dedicated Maintenance handoff. An unbound or unauthorized External session
-   has no Tree authority merely because payloads or routing facts are present.
+5. **Managed Skills have one provider-native projection.** A Managed
+   workspace reconciles the full Core family plus effective Team Skills before
+   provider use, but only into that provider's native root. A runtime switch
+   settles and verifies the new root before retiring recorded targets from the
+   old root. Config unavailability preserves last-known-good Team targets until
+   an authoritative snapshot can converge them; it is not interpreted as an
+   empty authoritative set.
 
 6. **Briefing internal layout is stable and cache-friendly.** Volatile per-chat context is outside the shared briefing, so prompt-cacheable agent/org content does not churn when the same agent works in sibling chats. Do not reintroduce Current Chat Context or per-message contracts into `AGENTS.md` / `CLAUDE.md`; providers that need them receive the corresponding runtime-authored delivery payload instead.
 
-7. **The briefing is the unconditional Managed First Tree surface.** Always-present Managed rules are generated inline instead of routed through a repo-local `first-tree` skill payload. The briefing carries communication principles, daemon lifecycle guardrails, asking-human mechanics, GitHub and GitLab provider / entity-attention contracts, workspace/source-repo mechanics, the shared Context Tree Policy baseline, tree read/write triggers, and the CLI namespace overview. Its `## First Tree Family` map lists the repo-local payloads installed in every Managed workspace: `first-tree-welcome`, `first-tree-seed`, `first-tree-file-bug`, `first-tree-qa`, `first-tree-read`, `first-tree-write`, `context-tree-review`, and `context-tree-audit`. Those skills stay on the description-triggered path: onboarding kickoff loads `first-tree-welcome`, empty-tree bootstrap loads `first-tree-seed`, First Tree bug reports load `first-tree-file-bug`, task-scoped reads load `first-tree-read`, testing, validation, reproduction, release qualification, performance assessment, or QA case maintenance loads `first-tree-qa`, and explicit broad stored-normal-content audits load `context-tree-audit`. A concrete source artifact loads `first-tree-write` only when it changes a durable decision, constraint, ownership, or cross-domain relationship; implementation-only artifacts skip the write and no artifact means no write task. Context Tree review and audit triggers each take exclusive precedence over `first-tree-read`: review stays on the detached pull-request or merge-request head, while audit fixes discovery to a stable detached snapshot of the actual binding branch, never the forge default branch, and validates it before semantic reads. Connected external provider activations receive the same source-artifact routing facts in a neutral scoped-activation envelope and lazy-load the same canonical Policy through guarded Read/Write; those routing facts select a workflow but provide no Tree mutation authority, and external sessions do not receive Managed Chat, workspace, or Agent runtime rules.
+7. **The briefing is the unconditional Managed First Tree surface.** Always-present Managed rules are generated inline instead of routed through a repo-local `first-tree` skill payload. The briefing carries communication principles, daemon lifecycle guardrails, asking-human mechanics, GitHub and GitLab provider / entity-attention contracts, workspace/source-repo mechanics, the shared Context Tree Policy baseline, tree read/write triggers, and the CLI namespace overview. Its `## First Tree Family` map lists the repo-local payloads installed in every Managed workspace: `first-tree-welcome`, `first-tree-file-bug`, and `first-tree-qa`. Those skills stay on the description-triggered path: onboarding kickoff loads `first-tree-welcome`, First Tree bug reports load `first-tree-file-bug`, and testing, validation, reproduction, release qualification, performance assessment, or QA case maintenance loads `first-tree-qa`. Context Tree reads and writes use the `context-tree-*` Skills of `@first-tree-ai/context-tree`.
 
    The GitLab rules on this unconditional surface separate provider actions
    from First Tree Chat attention. Agents use the current user's `glab`

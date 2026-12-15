@@ -82,7 +82,7 @@ resources are admin-controlled.
 
 Team repository resources live in **Code repositories** on Settings →
 Repositories. The separate Settings → Context Tree entry owns the Team's single
-Context Tree binding, automatic review, and coding-agent access. Both concepts
+Context Tree binding. Both concepts
 are repository-backed workspace inputs, but they do not share state: Code
 repositories is the plural Team resource catalog, while Context Tree is one
 organization binding with its own review and access lifecycle. Keeping each in

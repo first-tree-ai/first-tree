@@ -123,7 +123,6 @@ describe("api wrapper paths", () => {
   it("formats activity, org setting, organization, and overview requests", async () => {
     const activity = await import("../activity.js");
     const contextTree = await import("../context-tree.js");
-    const contextEnablement = await import("../context-enablement.js");
     const orgSettings = await import("../org-settings.js");
     const organizations = await import("../organizations.js");
     const overview = await import("../overview.js");
@@ -142,25 +141,10 @@ describe("api wrapper paths", () => {
 
     await contextTree.getContextTreeSnapshot("org/id", "7d");
     await contextTree.initializeContextTree("org/id");
-    apiMock.get.mockResolvedValueOnce({
-      protocolVersion: 1,
-      organizationId: "org/id",
-      teamDisplayName: "Acme",
-      role: "member",
-      provider: "codex",
-      intent: "settings",
-      command: "'first-tree' context enable --provider 'codex' --team 'org/id'",
-      workingDirectoryInstruction: "Run this from the target checkout.",
-    });
-    await contextEnablement.getContextEnablementHandoff("org/id", "codex");
     await orgSettings.getContextTreeSetting("org/id");
     await orgSettings.getRawContextTreeSetting("org/id");
     await orgSettings.putContextTreeSetting("org/id", { repo: "https://github.com/acme/tree", branch: "main" });
     await orgSettings.deleteContextTreeSetting("org/id");
-    await orgSettings.getContextTreeFeaturesSetting("org/id");
-    await orgSettings.putContextTreeFeaturesSetting("org/id", {
-      contextReviewer: { enabled: true, agentUuid: "agent/id" },
-    });
     await orgSettings.getSourceReposSetting("org/id");
     await orgSettings.putSourceReposSetting("org/id", { repos: [{ url: "https://github.com/acme/web.git" }] });
     await orgSettings.deleteSourceReposSetting("org/id");
@@ -205,9 +189,6 @@ describe("api wrapper paths", () => {
     expect(apiMock.post).toHaveBeenCalledWith("/me/connect-tokens");
     expect(apiMock.get).toHaveBeenCalledWith("/orgs/org%2Fid/context-tree/snapshot?window=7d");
     expect(apiMock.post).toHaveBeenCalledWith("/orgs/org%2Fid/context-tree/initialize", {});
-    expect(apiMock.get).toHaveBeenCalledWith(
-      "/orgs/org%2Fid/context-enablement/handoff?provider=codex&intent=settings",
-    );
     expect(apiMock.post).toHaveBeenCalledWith("/orgs/org%2Fid/resources/repositories/confirm", {
       expectedActiveRepositoryKeys: [],
       repositories: [{ name: "API", url: "https://github.com/acme/api.git" }],
@@ -217,10 +198,6 @@ describe("api wrapper paths", () => {
     expect(apiMock.put).toHaveBeenCalledWith("/orgs/org%2Fid/settings/context_tree", {
       repo: "https://github.com/acme/tree",
       branch: "main",
-    });
-    expect(apiMock.get).toHaveBeenCalledWith("/orgs/org%2Fid/settings/context_tree_features");
-    expect(apiMock.put).toHaveBeenCalledWith("/orgs/org%2Fid/settings/context_tree_features", {
-      contextReviewer: { enabled: true, agentUuid: "agent/id" },
     });
     expect(apiMock.put).toHaveBeenCalledWith("/orgs/org%2Fid/settings/source_repos", {
       repos: [{ url: "https://github.com/acme/web.git" }],

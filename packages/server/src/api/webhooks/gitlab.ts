@@ -2,9 +2,6 @@ import type { FastifyInstance } from "fastify";
 import { BadRequestError, NotFoundError } from "../../errors.js";
 import { createLogger } from "../../observability/index.js";
 import { invalidateChatAudience } from "../../services/chat/membership/audience-cache.js";
-import { runDeferredSendMessagePostCommitEffects } from "../../services/chat/message.js";
-import { handleContextReviewerMrEvent } from "../../services/context-tree/reviewer/gitlab/mr.js";
-import { notifyRecipients } from "../../services/notifier.js";
 import {
   findActiveGitlabEndpoint,
   markGitlabInboundSeen,
@@ -211,15 +208,7 @@ export async function gitlabWebhookRoutes(app: FastifyInstance): Promise<void> {
                   if (applied.schemaAnomalyCode) {
                     await markGitlabReviewerSchemaAnomaly(tx, fencedConnection.id, applied.schemaAnomalyCode);
                   }
-                  const contextReviewer = crossHookDuplicate
-                    ? ({ handled: false, reason: "unsupported_event" } as const)
-                    : await handleContextReviewerMrEvent({
-                        database: tx,
-                        normalized,
-                        connection: fencedConnection,
-                        staleSeconds: app.config.runtime.presenceCleanupSeconds,
-                      });
-                  return { endpointSeen: true, contextReviewer };
+                  return { endpointSeen: true };
                 },
                 resolveAudience: async (event) => {
                   if (!normalized.entityIdentity || !applied.event) {
@@ -309,11 +298,6 @@ export async function gitlabWebhookRoutes(app: FastifyInstance): Promise<void> {
             for (const effects of processed.deliveryStats.postCommitEffects) {
               await runDeferredScmCardPostCommitEffects(app, effects);
             }
-          }
-          const contextReviewer = processed.outcome === "duplicate" ? null : processed.providerResult.contextReviewer;
-          if (contextReviewer?.handled) {
-            await runDeferredSendMessagePostCommitEffects(app.db, contextReviewer.deferredPostCommitEffects);
-            notifyRecipients(app.notifier, contextReviewer.recipients, contextReviewer.messageId);
           }
           if (shouldRememberSuccessfulEvent && normalized.crossHookFingerprint) {
             rememberSuccessfulGitlabHookEvent({

@@ -11,7 +11,6 @@ import {
   extractChannel,
   extractConnectBootstrapCommandTemplate,
   extractGrowthLandingPagesEnabled,
-  useContextTreeSetupPreviewBootstrapState,
   useGrowthLandingPagesEnabled,
   useGrowthLandingPagesState,
   useServerChannelState,
@@ -28,7 +27,6 @@ Object.assign(window, { IS_REACT_ACT_ENVIRONMENT: true });
 
 type ObservedBootstrap = {
   channel: ReturnType<typeof useServerChannelState>;
-  contextTreeSetup: ReturnType<typeof useContextTreeSetupPreviewBootstrapState>;
   growth: ReturnType<typeof useGrowthLandingPagesState>;
   growthEnabled: boolean;
 };
@@ -152,14 +150,6 @@ describe("server bootstrap hooks", () => {
 
     expect(api.get).toHaveBeenCalledWith("/bootstrap/config");
     expect(observed.channel).toEqual({ channel: "staging", settled: true });
-    expect(observed.contextTreeSetup).toEqual({
-      channel: "staging",
-      commandTemplate: {
-        command: `first-tree-staging login ${CONNECT_BOOTSTRAP_CODE_PLACEHOLDER}`,
-        codePlaceholder: CONNECT_BOOTSTRAP_CODE_PLACEHOLDER,
-      },
-      settled: true,
-    });
     expect(observed.growth).toEqual({ enabled: true, settled: true });
     expect(observed.growthEnabled).toBe(true);
   });
@@ -170,7 +160,6 @@ describe("server bootstrap hooks", () => {
     const observed = await renderBootstrapProbe();
 
     expect(observed.channel).toEqual({ channel: null, settled: true });
-    expect(observed.contextTreeSetup).toEqual({ channel: null, commandTemplate: null, settled: true });
     expect(observed.growth).toEqual({ enabled: false, settled: true });
     expect(observed.growthEnabled).toBe(false);
   });
@@ -182,7 +171,6 @@ async function renderBootstrapProbe(): Promise<ObservedBootstrap> {
   function Probe(): null {
     observedRef.current = {
       channel: useServerChannelState(),
-      contextTreeSetup: useContextTreeSetupPreviewBootstrapState(),
       growth: useGrowthLandingPagesState(),
       growthEnabled: useGrowthLandingPagesEnabled(),
     };

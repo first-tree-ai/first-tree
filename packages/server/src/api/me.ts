@@ -1,10 +1,5 @@
 import {
   completeOnboardingSchema,
-  contextRouteCandidatesRequestSchema,
-  contextRouteCandidatesResponseSchema,
-  contextSessionCandidateIssueRequestSchema,
-  contextSessionCandidateIssueResponseSchema,
-  contextSessionCandidateValidateRequestSchema,
   createOrgFromMeSchema,
   joinByInvitationSchema,
   kickoffOnboardingSchema,
@@ -14,9 +9,8 @@ import {
   updateMyProfileSchema,
 } from "@first-tree/shared";
 import { getChannelConfig } from "@first-tree/shared/channel";
-import { and, asc, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { z } from "zod";
 import { agents } from "../db/schema/agents.js";
 import { clients } from "../db/schema/clients.js";
 import { members } from "../db/schema/members.js";
@@ -30,22 +24,11 @@ import {
 } from "../services/agents/access-control.js";
 import { resolveAvatarImageUrl } from "../services/agents/identity.js";
 import * as authService from "../services/auth/tokens.js";
-import { validateExternalContextActivation } from "../services/context-tree/activation.js";
-import {
-  issueContextSessionCandidate,
-  verifyContextSessionCandidate,
-} from "../services/context-tree/session-candidate.js";
-import {
-  getOrgContextReviewRuntime,
-  getOrgContextTreeWithMeta,
-  projectOrgContextTreeSettingState,
-} from "../services/context-tree/settings.js";
 import { isLandingCampaignServiceMembership } from "../services/landing-campaigns/guards.js";
 import { notifyRecipients } from "../services/notifier.js";
 import { stampOnboardingCompleted } from "../services/onboarding-completion.js";
 import {
   campaignActionKickoffKey,
-  hasTreeSetupKickoffMessage,
   kickoffOnboarding,
   recordCampaignActionConversion,
 } from "../services/onboarding-kickoff.js";
@@ -75,16 +58,6 @@ import { resolvePublicUrl } from "../utils/public-url.js";
 import { serializeDate } from "../utils.js";
 import { clientCommandVersionHint } from "./client-command-version.js";
 
-const onboardingTreeSetupStatusQuerySchema = z.object({
-  organizationId: z.string().optional(),
-});
-
-const contextActivationRouteOptions = {
-  // `undefined` intentionally preserves @fastify/rate-limit's global shared
-  // actor bucket while exposing that inherited policy to CodeQL's Fastify model.
-  config: { otelRecordBody: false, rateLimit: undefined },
-};
-
 /**
  * `/me` and self-service organization routes (Class A — User-scoped).
  * Mounted under `requireUser` so the JWT only needs `sub = userId`.
@@ -95,103 +68,6 @@ const contextActivationRouteOptions = {
  * fallback when localStorage is wiped).
  */
 export async function meRoutes(app: FastifyInstance): Promise<void> {
-  app.post("/me/context-activation/session-candidate/issue", contextActivationRouteOptions, async (request) => {
-    const { userId } = requireUser(request);
-    const input = contextSessionCandidateIssueRequestSchema.parse(request.body);
-    const [membership] = await app.db
-      .select({ role: members.role })
-      .from(members)
-      .where(
-        and(eq(members.userId, userId), eq(members.organizationId, input.organizationId), eq(members.status, "active")),
-      )
-      .limit(1);
-    if (!membership) throw new ForbiddenError("The signed-in user is not an active member of this Team.");
-    const activation = await validateExternalContextActivation(
-      app.db,
-      { organizationId: input.organizationId, role: membership.role === "admin" ? "admin" : "member" },
-      { schemaVersion: 2 },
-    );
-    if (activation.outcome !== "connected") throw new ForbiddenError(activation.nextAction.message);
-    const receipt = await issueContextSessionCandidate(app.config.secrets.jwtSecret, userId, input);
-    return contextSessionCandidateIssueResponseSchema.parse({ schemaVersion: 1, receipt });
-  });
-
-  app.post("/me/context-activation/session-candidate/validate", contextActivationRouteOptions, async (request) => {
-    const { userId } = requireUser(request);
-    const input = contextSessionCandidateValidateRequestSchema.parse(request.body);
-    const candidate = await verifyContextSessionCandidate(app.config.secrets.jwtSecret, userId, input.receipt);
-    if (candidate.provider !== input.provider || JSON.stringify(candidate.project) !== JSON.stringify(input.project)) {
-      throw new ForbiddenError("The Context session candidate does not match this provider/project handoff.");
-    }
-    return validateRouteCandidates(app, userId, [candidate.organizationId]);
-  });
-
-  app.post("/me/context-activation/candidates/validate", contextActivationRouteOptions, async (request) => {
-    const { userId } = requireUser(request);
-    const input = contextRouteCandidatesRequestSchema.parse(request.body);
-    return validateRouteCandidates(app, userId, input.organizationIds);
-  });
-
-  async function validateRouteCandidates(scopedApp: FastifyInstance, userId: string, organizationIds: string[]) {
-    const memberships = await scopedApp.db
-      .select({ organizationId: members.organizationId, role: members.role })
-      .from(members)
-      .where(
-        and(eq(members.userId, userId), eq(members.status, "active"), inArray(members.organizationId, organizationIds)),
-      );
-    const byOrganization = new Map(memberships.map((membership) => [membership.organizationId, membership]));
-    const candidates = [];
-    for (const organizationId of organizationIds) {
-      const membership = byOrganization.get(organizationId);
-      if (!membership) {
-        candidates.push({
-          organizationId,
-          outcome: "unavailable" as const,
-          reasonCode: "not_member" as const,
-          message: "The signed-in user is not an active member of this Team.",
-        });
-        continue;
-      }
-      const activation = await validateExternalContextActivation(
-        scopedApp.db,
-        { organizationId, role: membership.role === "admin" ? "admin" : "member" },
-        { schemaVersion: 2 },
-      );
-      if (activation.outcome !== "connected") {
-        candidates.push({
-          organizationId,
-          outcome: "unavailable" as const,
-          reasonCode: activation.reasonCode,
-          message: activation.nextAction.message,
-        });
-        continue;
-      }
-      const runtime = await getOrgContextReviewRuntime(scopedApp.db, organizationId);
-      const tree = projectOrgContextTreeSettingState(runtime);
-      if (tree.kind !== "bound") {
-        candidates.push({
-          organizationId,
-          outcome: "unavailable" as const,
-          reasonCode:
-            tree.kind === "unbound" ? ("context_tree_unbound" as const) : ("context_tree_binding_invalid" as const),
-          message: "The Team's Context Tree binding is unavailable.",
-        });
-        continue;
-      }
-      if (!tree.binding.provider) {
-        candidates.push({
-          organizationId,
-          outcome: "unavailable" as const,
-          reasonCode: "context_tree_provider_unresolved" as const,
-          message: "First Tree cannot resolve the provider for this Team's Context Tree binding.",
-        });
-        continue;
-      }
-      candidates.push({ organizationId, outcome: "connected" as const, team: activation.team, binding: tree.binding });
-    }
-    return contextRouteCandidatesResponseSchema.parse({ schemaVersion: 1, candidates });
-  }
-
   app.get("/me", async (request) => {
     const { userId } = requireUser(request);
 
@@ -472,61 +348,6 @@ export async function meRoutes(app: FastifyInstance): Promise<void> {
       app.log.info({ event: "onboarding.kickoff", userId, chatId: result.chatId }, "onboarding funnel: kickoff");
     }
     return reply.status(200).send({ chatId: result.chatId });
-  });
-
-  /**
-   * GET /me/onboarding/tree-setup-status — recovery probe for the Context
-   * setup surface and Settings nav. A missing tree binding still needs
-   * setup. A binding created after the org's value-first first chat completed
-   * also needs setup until a tree setup bootstrap message exists; this covers
-   * the recoverable edge where Cloud wrote `context_tree` but the background
-   * tree setup kickoff failed before notifying the agent. The recovery decision is
-   * org-level: different admins in the same org must not see different setup
-   * debt just because their own onboarding completion timestamps differ.
-   */
-  app.get("/me/onboarding/tree-setup-status", async (request) => {
-    const { userId } = requireUser(request);
-    const query = onboardingTreeSetupStatusQuerySchema.parse(request.query);
-    const memberId = await resolveOnboardingMembershipId(app, userId, query.organizationId);
-    const [member] = await app.db
-      .select({
-        organizationId: members.organizationId,
-        role: members.role,
-      })
-      .from(members)
-      .where(eq(members.id, memberId))
-      .limit(1);
-    if (!member) throw new NotFoundError("Membership not found");
-
-    if (member.role !== "admin") {
-      return {
-        needsTreeSetup: false,
-        hasTreeBinding: false,
-        hasTreeSetupKickoff: false,
-      };
-    }
-
-    const tree = await getOrgContextTreeWithMeta(app.db, member.organizationId);
-    const hasTreeBinding = tree.binding !== null;
-    const hasTreeSetupKickoff = await hasTreeSetupKickoffMessage(app.db, member.organizationId);
-    const [firstCompletedMembership] = await app.db
-      .select({ onboardingCompletedAt: members.onboardingCompletedAt })
-      .from(members)
-      .where(and(eq(members.organizationId, member.organizationId), isNotNull(members.onboardingCompletedAt)))
-      .orderBy(asc(members.onboardingCompletedAt))
-      .limit(1);
-    const orgOnboardingCompletedAt = firstCompletedMembership?.onboardingCompletedAt ?? null;
-    const bindingCreatedAfterOrgCompletion =
-      hasTreeBinding &&
-      tree.updatedAt !== null &&
-      orgOnboardingCompletedAt !== null &&
-      tree.updatedAt >= orgOnboardingCompletedAt;
-
-    return {
-      needsTreeSetup: !hasTreeBinding || (bindingCreatedAfterOrgCompletion && !hasTreeSetupKickoff),
-      hasTreeBinding,
-      hasTreeSetupKickoff,
-    };
   });
 
   /**

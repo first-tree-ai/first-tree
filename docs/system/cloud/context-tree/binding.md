@@ -30,17 +30,13 @@ Team's current GitLab connection; that state preserves the pointer but disables
 provider automation rather than guessing. Members may read the binding;
 organization admins may write it. Changes apply to new managed-agent sessions.
 Existing managed sessions keep the tree value they started with, so admins
-should ask members to restart agents after changing the binding. The underlying
-explicit-Team `tree read` administrative primitive instead resolves the current
-binding once at snapshot activation: that snapshot stays exact, and the next
-call observes the new binding. External BYO loader-resolved Skills reach this
-authority only through scoped candidate routing and the hidden snapshot bridge.
+should ask members to restart agents after changing the binding.
 
 A Context Tree repository backs one Team. Two Teams sharing a repository merge
 their decisions, constraints, and ownership into a single tree, so every path
 that records a binding refuses a repository another Team already holds —
 whether Cloud chose that repository on the Team's behalf or an admin named it
-through Settings or the agent-driven `tree init` callback.
+through Settings or an agent-facing CLI callback.
 
 Ownership is decided on repository identity rather than URL text, because the
 binding contract accepts several transports and spellings for one repository
@@ -78,36 +74,22 @@ Context Tree storage owner, not a blocked or degraded case.
 
 Cloud reads and writes the binding through organization-scoped APIs only:
 
-- The underlying explicit-Team `tree read` primitive validates the named Team's
-  current active membership and binding once before publishing an exact
-  snapshot. It is available to managed or administrative callers, not as an
-  External Skill shortcut around grants and SCOPE routing. Web
-  selection, account-wide current state, cached role, and another Team's result
-  are not authority.
-- External Claude Code or Codex integration receives each authorized Team from
-  that Team's Setup or invitation handoff and records a provider-scoped global
-  or directory grant, or an ephemeral session-only candidate. Each task
-  considers only the complete highest-priority local grant set, validates those
-  Teams' current membership and bindings, and uses their exact root SCOPE
-  definitions to select one Tree. Team repository resources and SCOPE links are
-  routing signals, never activation authority. Each external Read/Write repeats
-  the selected receipt and live authority boundary before Tree access.
 - Settings → Context Tree may write `context_tree` when an admin binds an
-  existing tree or edits team Context Tree settings; agent-driven `tree init`
-  writes it through the admin-scoped CLI callback after publishing a missing
-  tree.
-- The current user-facing create path is agent-driven. A dedicated setup chat
-  resolves the source and tree state, and `first-tree tree init` creates or
-  adopts, publishes, and binds a missing tree through the initiating admin's
-  local `git` plus native `gh` or `glab` identity. GitHub App installation,
-  repository catalog access, and source resource registration are not
-  prerequisites for this path. GitHub setup attempts the current review
-  ruleset; GitLab setup neither simulates approval nor creates a ruleset.
+  existing tree or edits team Context Tree settings; the admin-scoped
+  `first-tree org bind-tree` and `org context-tree set` CLI callbacks write it
+  after an agent publishes a tree.
+- The current create path is agent-driven: a connected Agent runs the
+  `context-tree-init` Skill of `@first-tree-ai/context-tree` with its operator's
+  local `git` and provider identity. GitHub App installation, repository
+  catalog access, and source resource registration are not prerequisites for
+  this path.
 - The Cloud initializer endpoint is a supported compatibility API for explicit
   callers, with no current `/context`, onboarding, or Settings setup entry. It
   may write `context_tree` only after Cloud completes its minimal GitHub
-  bootstrap for the new repository: first create `NODE.md`, then create
-  `.github/workflows/validate-tree.yml`. Before those writes, Cloud must mint a
+  bootstrap for the new repository: first create a `context-tree` format root
+  `NODE.md` (`schemaVersion: 1`), then create
+  `.github/workflows/validate-tree.yml`, which runs
+  `npx -y @first-tree-ai/context-tree verify --tree-path .`. Before those writes, Cloud must mint a
   GitHub App installation token and verify the live token permissions include
   `administration: write`, `contents: write`, and `workflows: write`. New setup
   surfaces must use the agent-driven path rather than make this initializer or
@@ -144,38 +126,15 @@ Cloud reads and writes the binding through organization-scoped APIs only:
   setting. Web must not infer the binding from local files, repository names,
   or chat history.
 - Settings treats `context_tree.repo` as the initialization boundary.
-  Settings → Context Tree is the canonical configuration surface: when no repo
-  is bound, its admin view offers the agent-driven setup entry and an explicit
-  manual-binding escape hatch, while members see that an admin owns setup. Once
-  a repo is bound, the page shows the repository, branch, and provider directly
-  and links to the read-only Context view. Members may read the same Team facts;
-  only organization admins receive binding or automatic-review mutation
-  controls.
+  Settings → Context Tree is the canonical configuration surface: its admin
+  view offers manual binding of a repository and branch, while members see that
+  an admin owns setup. Once a repo is bound, the page shows the repository,
+  branch, and provider directly and links to the read-only Context view.
+  Members may read the same Team facts; only organization admins receive
+  binding mutation controls.
 - After an agent creates and publishes a new tree, `first-tree org bind-tree
   <tree-repo-url>` records the final repo URL for the current organization.
   `--org <orgId>` disambiguates multi-org users.
-- Context Tree feature settings are separate from the `context_tree` binding.
-  Context Reviewer is meaningful only when a Context Tree repository is
-  already bound, the provider is executable, the feature is enabled, and the
-  configured reviewer is valid for the organization. GitHub additionally
-  requires App coverage with accepted `pull_requests: write`; GitLab requires
-  the current connection to match the exact repository origin. Saving Automatic
-  Review intent does not require prior inbound traffic. Reviewer candidates,
-  assignment, and enablement require the selected Agent's manager to be a
-  same-Team active Admin. Every MR dispatch
-  must still pass live exact-repository, branch, connection, and Reviewer
-  authority checks. Web should not present feature configuration as actionable
-  before a usable binding exists, and must surface provider-specific recovery
-  instead of silently falling back to another provider or user identity.
-
-Settings places Context Reviewer in **Automatic review** after **Binding** on
-the dedicated Context Tree page. It is subordinate configuration for the bound
-tree, not a third repository model or a repository setting. The row may
-summarize the saved reviewer and provider readiness, while Binding remains the
-authority for repository and branch. **Coding-agent access** follows as the
-personal handoff for using a ready Team tree from Claude Code or Codex; it does
-not change Team binding or review ownership.
-
 The CLI callback is a bridge from agent-driven Git work back into Cloud's team
 read model; it is not a broad org-management surface.
 
@@ -183,8 +142,7 @@ Cloud-owned initialization remains a narrow compatibility API: it
 creates the minimum files needed for a new repository and records the resulting
 binding, but it is not the current product setup entry. Agent-driven setup and
 ongoing Context Tree authoring remain Git-native rather than browser editing
-systems. Context Reviewer does not change that boundary; it only creates an
-automatic review task for tree pull requests or merge requests.
+systems.
 
 ## Boundary With Resources
 
@@ -196,14 +154,14 @@ The Context Tree binding is distinct from code resources:
 Current onboarding writes neither model: it does not register source resources,
 create a tree, or bind one. Settings → Repositories owns **Code repositories**;
 the adjacent top-level Settings → Context Tree entry owns the separate Team
-tree binding, automatic review, and coding-agent handoff. This separation keeps
+tree binding. This separation keeps
 source access and decision context independently findable even though both are
 repository-backed. A source may also be consumed directly from a local path or
 Git repository URL in chat. Settings → GitHub & GitLab owns provider
 connections, and Settings → Resources continues to own prompt, skill, and MCP
 resources. Setup only summarizes readiness and links to these owning surfaces.
-Tree binding is written by agent-driven `tree init`, explicit manual Settings
-binding, or an explicit caller of the compatibility initializer. Legacy
+Tree binding is written by the agent-facing CLI callbacks, explicit manual
+Settings binding, or an explicit caller of the compatibility initializer. Legacy
 source-repo settings are migration/backfill input, not the current team
 resource catalog.
 
@@ -229,18 +187,11 @@ callback writes `repo` only; branch selection remains a settings UI/API concern.
 
 Outside the compatibility initializer, Cloud records the pointer and exposes
 snapshots. Context Tree authoring continues through Git-native repo changes,
-pull requests or merge requests, Tree ownership and review routing, the current
-forge's provider-specific controls, and First Tree tooling. A bound GitHub
-Context Tree with an enabled, valid, routable Context Reviewer and usable App
-coverage uses the App-backed approval contract. A bound GitLab Context Tree
-with an enabled, valid Reviewer and a matching current connection uses inbound
-MR events to start the review task; the Reviewer records outcomes and performs
-repair, push, and exact-head merge through its local `git` and `glab` identity,
-without a simulated approval or ruleset. Invalid, missing, or mismatched
-provider authority fails closed rather than falling back to another provider or
-user identity.
+pull requests or merge requests, the current forge's provider-specific
+controls, and `@first-tree-ai/context-tree` tooling. Cloud creates no automatic
+task for the bound tree repository.
 
-Cloud snapshot access is a separate capability from review automation. GitHub
+Cloud snapshot access is a separate capability from the binding. GitHub
 may use a scoped App installation token. GitLab content is readable by Cloud
 only through an anonymous HTTPS request to the exact current instance origin.
 The current destination policy includes the exact public

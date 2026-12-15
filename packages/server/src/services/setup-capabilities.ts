@@ -1,8 +1,6 @@
 import {
-  canonicalGitRepoIdentity,
   GITLAB_CONNECTION_READINESS,
   resolveContextTreeProvider,
-  type SetupAutomaticReview,
   type SetupBlocker,
   type SetupContextTreeBinding,
   type SetupRepositoryAutomationProvider,
@@ -12,21 +10,11 @@ import {
 import { eq } from "drizzle-orm";
 import type { Database } from "../db/connection.js";
 import { gitlabConnections } from "../db/schema/gitlab-connections.js";
-import { readContextReviewerAgentReadiness } from "./context-tree/reviewer/readiness.js";
-import { getOrgContextReviewRuntime } from "./context-tree/settings.js";
-import {
-  createAppJwt,
-  GithubAppApiError,
-  type GithubAppCredentials,
-  getRepository,
-  mintInstallationToken,
-} from "./scm/github/app.js";
+import { getOrgContextTreeRuntime } from "./context-tree/settings.js";
+import type { GithubAppCredentials } from "./scm/github/app.js";
 import { findInstallationByOrg, type InstallationRow } from "./scm/github/app-installations.js";
 import { projectGitlabConnectionReadiness } from "./scm/gitlab/connections.js";
 
-export type GithubReviewProbeResult = "ready" | "permission_required" | "repo_not_covered" | "failed";
-export type GithubReviewCredentials = GithubAppCredentials & { slug?: string; webhookSecret?: string };
-const GITHUB_REVIEW_PROBE_TIMEOUT_MS = 5_000;
 const GITHUB_REPOSITORY_AUTOMATION_EVENTS: ReadonlySet<string> = new Set([
   "commit_comment",
   "discussion",
@@ -37,14 +25,10 @@ const GITHUB_REPOSITORY_AUTOMATION_EVENTS: ReadonlySet<string> = new Set([
   "pull_request_review",
   "pull_request_review_comment",
 ]);
-const GITHUB_AUTOMATIC_REVIEW_EVENTS = ["pull_request", "issue_comment", "pull_request_review_comment"] as const;
 
 export type SetupCapabilitiesOptions = {
   now?: () => Date;
-  githubAppCredentials?: GithubReviewCredentials;
-  githubFetch?: typeof fetch;
-  probeGithubReview?: (installation: InstallationRow, repo: string) => Promise<GithubReviewProbeResult>;
-  staleSeconds?: number;
+  githubAppCredentials?: GithubAppCredentials & { slug?: string; webhookSecret?: string };
 };
 
 function blocker(
@@ -57,69 +41,6 @@ function blocker(
 
 function githubRepositoryAutomationEventsReady(events: string[]): boolean {
   return events.some((event) => GITHUB_REPOSITORY_AUTOMATION_EVENTS.has(event));
-}
-
-export function githubAutomaticReviewEventsReady(events: string[]): boolean {
-  return GITHUB_AUTOMATIC_REVIEW_EVENTS.every((event) => events.includes(event));
-}
-
-async function defaultGithubReviewProbe(
-  installation: InstallationRow,
-  repo: string,
-  credentials: GithubReviewCredentials | undefined,
-  baseFetch: typeof fetch = fetch,
-): Promise<GithubReviewProbeResult> {
-  const signal = AbortSignal.timeout(GITHUB_REVIEW_PROBE_TIMEOUT_MS);
-  const fetcher: typeof fetch = (input, init) =>
-    baseFetch(input, {
-      ...init,
-      signal,
-    });
-  if (!credentials) return "failed";
-  const identity = canonicalGitRepoIdentity(repo);
-  const parts = identity?.host === "github.com" ? identity.path.split("/") : [];
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return "failed";
-  if (parts[0].toLowerCase() !== installation.accountLogin.toLowerCase()) return "repo_not_covered";
-
-  let appJwt: string;
-  try {
-    appJwt = await createAppJwt(credentials);
-  } catch {
-    return "failed";
-  }
-
-  try {
-    const minted = await mintInstallationToken(appJwt, installation.installationId, {
-      fetcher,
-      repositories: [parts[1]],
-      permissions: { metadata: "read", pull_requests: "write" },
-    });
-    return minted.permissions.pull_requests === "write" ? "ready" : "permission_required";
-  } catch (error) {
-    if (
-      !(error instanceof GithubAppApiError) ||
-      (error.status !== 403 && error.status !== 404 && error.status !== 422)
-    ) {
-      return "failed";
-    }
-  }
-
-  // Scoped-mint 403/404/422 responses are ambiguous. Only a selected-repo
-  // token followed by an exact-repo 404 proves the actionable coverage gap.
-  // Every request shares one abort signal, bounding the whole diagnostic.
-  try {
-    const diagnostic = await mintInstallationToken(appJwt, installation.installationId, { fetcher });
-    if (diagnostic.permissions.pull_requests !== "write") return "permission_required";
-    if (diagnostic.repositorySelection !== "selected") return "failed";
-    try {
-      await getRepository(diagnostic.token, parts[0], parts[1], { fetcher });
-    } catch (error) {
-      if (error instanceof GithubAppApiError && error.status === 404) return "repo_not_covered";
-    }
-    return "failed";
-  } catch {
-    return "failed";
-  }
 }
 
 function projectRepositoryAutomation(
@@ -261,7 +182,7 @@ export async function getTeamSetupCapabilities(
   const now = options.now?.() ?? new Date();
   const observedAt = now.toISOString();
   const [runtime, installation, gitlabRows] = await Promise.all([
-    getOrgContextReviewRuntime(db, organizationId),
+    getOrgContextTreeRuntime(db, organizationId),
     findInstallationByOrg(db, organizationId),
     db.select().from(gitlabConnections).where(eq(gitlabConnections.organizationId, organizationId)).limit(1),
   ]);
@@ -293,90 +214,6 @@ export async function getTeamSetupCapabilities(
     }
   }
 
-  let reviewerAgent: SetupAutomaticReview["reviewerAgent"] = null;
-  let reviewerStructurallyEligible = false;
-  const reviewBlockers: SetupBlocker[] = [];
-  let reviewHealth: SetupAutomaticReview["health"] = "not_observed";
-  const reviewAdoption: SetupAutomaticReview["adoption"] =
-    binding.state !== "bound" ? "unavailable" : runtime.contextReviewer.enabled ? "enabled" : "disabled";
-
-  if (runtime.contextReviewer.agentUuid) {
-    const agentReadiness = await readContextReviewerAgentReadiness(db, {
-      organizationId,
-      reviewerAgentUuid: runtime.contextReviewer.agentUuid,
-      now,
-      staleSeconds: options.staleSeconds ?? 60,
-    });
-    reviewerAgent = agentReadiness.reviewerAgent;
-    reviewerStructurallyEligible = agentReadiness.structuralBlockers.length === 0;
-    reviewBlockers.push(...agentReadiness.structuralBlockers, ...agentReadiness.healthBlockers);
-    reviewHealth =
-      agentReadiness.structuralBlockers.length > 0
-        ? "unavailable"
-        : agentReadiness.healthBlockers.length > 0
-          ? "degraded"
-          : "ready";
-  }
-
-  if (binding.state !== "bound") {
-    if (reviewHealth === "ready") reviewHealth = "not_observed";
-  } else if (runtime.contextReviewer.agentUuid) {
-    if (binding.provider === "github") {
-      if (!options.githubAppCredentials?.webhookSecret) {
-        reviewBlockers.push(blocker("github_app_not_configured", "operator", null));
-        reviewHealth = "unavailable";
-      } else if (!installation) {
-        reviewBlockers.push(blocker("context_review_provider_prerequisite_missing", "admin", "connect_github"));
-        reviewHealth = "unavailable";
-      } else if (installation.suspendedAt) {
-        reviewBlockers.push(blocker("github_app_suspended", "admin", "manage_github_installation"));
-        reviewHealth = "unavailable";
-      } else if (installation.permissions.pull_requests !== "write") {
-        reviewBlockers.push(blocker("github_pull_requests_permission_required", "admin", "manage_github_installation"));
-        reviewHealth = "unavailable";
-      } else if (!githubAutomaticReviewEventsReady(installation.events)) {
-        reviewBlockers.push(blocker("github_webhook_events_missing", "operator", null));
-        reviewHealth = "unavailable";
-      } else if (reviewerStructurallyEligible) {
-        const probe =
-          options.probeGithubReview ??
-          ((candidate: InstallationRow, repo: string) =>
-            defaultGithubReviewProbe(candidate, repo, options.githubAppCredentials, options.githubFetch));
-        let result: GithubReviewProbeResult;
-        try {
-          result = await probe(installation, binding.repo);
-        } catch {
-          result = "failed";
-        }
-        if (result === "permission_required") {
-          reviewBlockers.push(
-            blocker("github_pull_requests_permission_required", "admin", "manage_github_installation"),
-          );
-          reviewHealth = "unavailable";
-        } else if (result === "repo_not_covered") {
-          reviewBlockers.push(blocker("github_tree_repo_not_covered", "admin", "manage_github_installation"));
-          reviewHealth = "unavailable";
-        } else if (result === "failed") {
-          reviewBlockers.push(blocker("provider_probe_failed", "operator", null));
-          if (reviewHealth === "ready") reviewHealth = "pending_verification";
-        }
-      }
-    } else if (
-      !gitlabConnection ||
-      !runtime.providerMatchesRepository ||
-      runtime.gitlabConnection?.id !== gitlabConnection.id
-    ) {
-      reviewBlockers.push(
-        blocker(
-          gitlabConnection ? "context_tree_connection_mismatch" : "context_review_provider_prerequisite_missing",
-          "admin",
-          gitlabConnection ? "repair_tree_binding" : "connect_gitlab",
-        ),
-      );
-      reviewHealth = "unavailable";
-    }
-  }
-
   return teamSetupCapabilitiesSchema.parse({
     organizationId,
     repositoryAutomation: {
@@ -390,13 +227,6 @@ export async function getTeamSetupCapabilities(
     contextTree: {
       binding,
       blockers: contextTreeBlockers,
-      automaticReview: {
-        adoption: reviewAdoption,
-        health: reviewHealth,
-        reviewerAgent,
-        blockers: reviewBlockers,
-        observedAt,
-      },
     },
   });
 }

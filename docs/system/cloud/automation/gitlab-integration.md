@@ -1,6 +1,6 @@
 ---
 title: "GitLab Self-Managed Integration"
-description: "Inbound GitLab connection, identity and entity routing, Context Reviewer dispatch, and anonymous Context Tree read boundary."
+description: "Inbound GitLab connection, identity and entity routing, and anonymous Context Tree read boundary."
 soft_links:
   - /system/cloud/automation/NODE.md
   - /system/cloud/automation/scm-webhook-routing.md
@@ -47,7 +47,7 @@ automation. Authentication and deployment-owned origin, DNS, resolved-address,
 or egress failures are operator diagnostics rather than Team setup debt, so the
 Context tab collapses them into one neutral Web-preview-unavailable result
 without a recovery action. Settings instead reports the structurally valid
-binding as connected and retains its management and Automatic Review controls;
+binding as connected and retains its management controls;
 that binding status is not a claim that Cloud snapshot content is readable.
 Repository, branch, redirect, binding, and ordinary sync failures retain their
 separate recovery path.
@@ -67,18 +67,13 @@ source can deliver enabled traffic, not that every supported event type is
 configured.
 
 Only a processable System Hook Merge Request observation makes full-instance
-routing ready. Automatic Review enablement instead records the Team's intent
-once the current binding, GitLab connection, Reviewer Agent, and manager-owned
-runtime authority are structurally valid; it does not wait for prior System or
-Project Hook traffic. The first eligible Merge Request may therefore dispatch
-the Reviewer immediately. Historical Project Hook observations are not
-retained as a second enablement gate and never claim instance-wide coverage.
+routing ready. Project Hook observations never claim instance-wide coverage.
 
 A System Hook processing failure keeps the System source in an attention state
 until a later processable System Hook Merge Request recovers it; when failure
 and readiness evidence have the same timestamp, failure takes precedence. A
 Project Hook processing failure does not change independent System Hook
-readiness or revoke the Team's saved Automatic Review intent. All provider
+readiness. All provider
 health evidence comes from inbound traffic, not an outbound reachability
 check. A bearer is shown only once when created or regenerated; only its hash
 is retained. Regenerate invalidates the old URL immediately. Replace and delete
@@ -249,64 +244,13 @@ member departure, delegate change, or connection transition blocks future
 webhook routing but does not retract a wake already accepted into the Inbox;
 that queued wake may still be delivered once.
 
-## Context Tree Review Boundary
-
-A GitLab Merge Request for the bound Context Tree may create or reuse a
-reserved Context Reviewer chat when the live binding resolves to GitLab, the
-repository and branch match, the current connection has the same exact
-instance origin, and the configured Reviewer remains valid. The server-authored
-run carries the provider and connection authority that the Reviewer must
-compare with live configuration before every mutation. Draft, fork,
-mismatched, stale-head, or otherwise ambiguous runs fail closed or remain
-read-only.
-
-Automatic Review may be enabled before any webhook traffic arrives. Before a
-run is persisted, the final authority transaction locks and rereads the current
-binding, then compares its canonical repository and branch with the event's
-prechecked binding. A concurrent rebind therefore cannot authorize an event
-from the previous repository or branch.
-
-Reviewer runtime eligibility follows the user-owned Client boundary rather
-than a legacy organization label on that Client. The selected Agent must remain
-managed by an active Team manager and pinned to a usable Client owned by that
-manager; one manager-owned Client may therefore host eligible Agents from
-different Teams without becoming cross-Team authority itself.
-
-The work agent does not continue tree authoring after the trusted review run
-starts. The Reviewer checks out the exact MR head, validates the whole tree
-before judgment, repairs only safely determined findings, revalidates after a
-repair, and records blocking or informational outcomes as GitLab notes. When
-all gates pass, it may perform one exact-head merge through its local `git` and
-`glab` identity. GitLab has no synthetic approval, ruleset gate, GitHub App
-verdict, or `tree review` publication step.
-
-Root `SCOPE.md` changes add one provider-independent governance gate. The
-Reviewer never repairs SCOPE and pauses until a tracked ask, bound to the exact
-MR head, SCOPE digest, and full proposed body or explicit deletion state, is
-answered by its current same-Team active-Admin manager. Admin authority is
-checked when the ask is created and when its answer is consumed; rejection or
-changed head, digest, or authority requires a new ask. Reviewer listing,
-assignment, and enablement also require an active-Admin manager, but ordinary
-GitLab dispatch, repair, note, and merge do not gain a generic live manager-role
-gate.
-
-Saved review intent and Web Context content availability are independent. A
-repository that Cloud cannot read because of authentication or
-deployment-owned network policy may still support the local Reviewer while its
-Context tab shows content unavailable; conversely, anonymous repository content
-does not bypass the current connection, binding, and Reviewer authority required
-for each dispatch.
-
 ## Source Boundary
 
 Ordinary entity routing does not map a GitLab project to a Cloud repository,
 fetch source, validate commits, produce diffs, or drive provider mutations.
-Context review execution belongs to the selected agent's local repository and
-`git`/`glab` identity; inbound Cloud state supplies routing and the current
-connection fence, not source authority. Separately, the Web Context read model
-may fetch only the anonymous, operator-authorized bound tree described above.
-Cards must never claim review completion until the local review authority has
-produced the outcome.
+Inbound Cloud state supplies routing and the current connection fence, not
+source authority. Separately, the Web Context read model may fetch only the
+anonymous, operator-authorized bound tree described above.
 
 ## Reliability And Lifecycle
 
@@ -318,14 +262,14 @@ produced the outcome.
 - The retry-stable delivery claim remains the authority for provider retries.
   Separately, when System and Project Hooks deliver the same Merge Request
   occurrence, First Tree suppresses the second copy's entity observation,
-  cards, wakes, and Context Reviewer dispatch on a best-effort basis. The
+  cards, and wakes on a best-effort basis. The
   overlap window is 60 seconds and process-local; the opposite source is
   suppressed only after the first source completes successfully. Same-source
   events, Issue events, and Note events do not enter this overlap rule.
 - Cross-hook suppression fails open when the occurrence lacks reliable update
   evidence, after process restart, across Server replicas, after expiry, or
-  after bounded-cache eviction. Those cases may produce duplicate cards,
-  wakes, or Context Reviewer dispatches but must not suppress a distinct
+  after bounded-cache eviction. Those cases may produce duplicate cards or
+  wakes but must not suppress a distinct
   occurrence. A failed or partially failed first copy does not reserve the
   overlap window, so the opposite copy may recover processing at the cost of
   repeating side effects that completed before the failure.
@@ -343,9 +287,6 @@ produced the outcome.
 - Identity links represent current routing state. Removing a binding or its
   connection removes that state; member departure suspends it until an admin
   reconfirms it.
-- Replacing or deleting the current connection invalidates its Context Reviewer
-  authority. A run created under the old connection must not repair, push,
-  note, or merge after that transition.
 
 ## Rationale
 
@@ -356,8 +297,7 @@ possible without turning a webhook connection into source access. Mapping-only
 entity state avoids an unowned organization-wide cache. Exact admin-managed
 identity keeps the URL-bearer blast radius bounded to current Team authority.
 Reusing the ordinary Inbox boundary keeps GitLab and GitHub wake semantics
-aligned; provider-specific review execution remains a separate local-source
-authority. Keeping authentication and deployment-network diagnosis out of Team
+aligned. Keeping authentication and deployment-network diagnosis out of Team
 recovery prevents a UI action from promising control the Team does not possess;
 operators retain the destination policy as a security boundary.
 Pair-scoped one-line-one-room ownership gives the same human/agent work line a
@@ -374,8 +314,3 @@ process-local cache: uncertain or unavailable correlation stays fail-open, and
 System Hook readiness remains independently observable. This preserves
 horizontal Server operation while accepting that a restart, replica boundary,
 or ambiguous payload can repeat an otherwise safe at-least-once side effect.
-Automatic Review enablement expresses Team policy, while Hook observations
-describe transport health. Gating saved intent on historical traffic would
-conflate a durable Team choice with an operational signal and make a correctly
-configured but not-yet-exercised Hook appear unable to review; live
-per-dispatch authority checks provide the safety boundary instead.

@@ -26,9 +26,7 @@ const resourceApiMocks = vi.hoisted(() => ({
 }));
 
 const onboardingEventMocks = vi.hoisted(() => ({
-  getTreeSetupStatus: vi.fn(),
   postOnboardingStartChat: vi.fn(),
-  postTreeSetupStartChat: vi.fn(),
   reportOnboardingEvent: vi.fn(),
 }));
 
@@ -248,9 +246,7 @@ beforeEach(() => {
   resourceApiMocks.listTeamResourcesForOrg.mockReset();
   resourceApiMocks.confirmTeamRepositoriesForOrg.mockReset();
   resourceApiMocks.createTeamResourceForOrg.mockReset();
-  onboardingEventMocks.getTreeSetupStatus.mockReset();
   onboardingEventMocks.postOnboardingStartChat.mockReset();
-  onboardingEventMocks.postTreeSetupStartChat.mockReset();
   onboardingEventMocks.reportOnboardingEvent.mockReset();
   orgSettingsMocks.getContextTreeSetting.mockReset();
   agentApiMocks.listManagedAgents.mockResolvedValue([]);
@@ -266,13 +262,7 @@ beforeEach(() => {
     repo: "https://github.com/acme/context-tree",
     branch: "main",
   });
-  onboardingEventMocks.getTreeSetupStatus.mockResolvedValue({
-    needsTreeSetup: false,
-    hasTreeBinding: true,
-    hasTreeSetupStartChat: true,
-  });
   onboardingEventMocks.postOnboardingStartChat.mockResolvedValue({ chatId: "chat-onboarding-1" });
-  onboardingEventMocks.postTreeSetupStartChat.mockResolvedValue({ chatId: "chat-tree-1" });
   githubAppMocks.getGithubAppInstallation.mockReset();
   githubAppMocks.getGithubAppInstallationExists.mockReset();
   githubAppMocks.getGithubAppInstallUrl.mockReset();
@@ -761,7 +751,6 @@ describe("ContextPage DOM behavior", () => {
     expect(container.textContent).toContain("Review the binding and recovery options in Settings.");
     expect(container.textContent).not.toContain("GitHub App");
     expect(githubAppMocks.getGithubAppInstallation).not.toHaveBeenCalled();
-    expect(onboardingEventMocks.postTreeSetupStartChat).not.toHaveBeenCalled();
     await click(container.querySelector('a[href="/settings/context#binding"]'));
     expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/settings/context#binding");
 
@@ -809,21 +798,6 @@ describe("ContextPage DOM behavior", () => {
     await act(async () => root.unmount());
   });
 
-  it("resets the chat button and surfaces kickoff failures", async () => {
-    authMock.value = { organizationId: "org-1", role: "admin" };
-    agentApiMocks.listManagedAgents.mockResolvedValue([treeAgent]);
-    onboardingEventMocks.postTreeSetupStartChat.mockRejectedValueOnce(new Error("tree setup unavailable"));
-    const { ContextTreeBuildEntry } = await import("../context-tree-build-entry.js");
-
-    const { container, root } = await renderDom(<ContextTreeBuildEntry intent="recover" />);
-    await waitForText(container, "Work on this in chat");
-    await click(buttonByText(container, "Work on this in chat"));
-    await waitForText(container, "tree setup unavailable");
-    expect(buttonByText(container, "Work on this in chat")?.hasAttribute("disabled")).toBe(false);
-
-    await act(async () => root.unmount());
-  });
-
   it("does not require an active agent before opening Context Tree settings", async () => {
     authMock.value = { organizationId: "org-1", role: "admin" };
     agentApiMocks.listManagedAgents.mockResolvedValue([]);
@@ -841,11 +815,6 @@ describe("ContextPage DOM behavior", () => {
 
   it("does not show setup recovery on a live tree even when setup kickoff was never sent", async () => {
     authMock.value = { organizationId: "org-1", role: "admin" };
-    onboardingEventMocks.getTreeSetupStatus.mockResolvedValueOnce({
-      needsTreeSetup: true,
-      hasTreeBinding: true,
-      hasTreeSetupStartChat: false,
-    });
     agentApiMocks.listManagedAgents.mockResolvedValue([
       {
         uuid: "agent-1",
@@ -882,11 +851,6 @@ describe("ContextPage DOM behavior", () => {
 
   it("does not show setup recovery on a bootstrap-only live tree", async () => {
     authMock.value = { organizationId: "org-1", role: "admin" };
-    onboardingEventMocks.getTreeSetupStatus.mockResolvedValueOnce({
-      needsTreeSetup: true,
-      hasTreeBinding: true,
-      hasTreeSetupStartChat: false,
-    });
     const { ContextPage } = await import("../context.js");
     contextApiMocks.getContextTreeSnapshot.mockResolvedValue(
       snapshot({

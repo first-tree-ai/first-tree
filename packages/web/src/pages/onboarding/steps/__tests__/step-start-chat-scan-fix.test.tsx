@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeScanFixHandoffFlag } from "../../../../utils/onboarding-flags.js";
-import type { StartChatAgent } from "../../tree-setup-chat.js";
+import type { StartChatAgent } from "../../start-chat.js";
 import { StepStartChat } from "../step-start-chat.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -81,7 +81,7 @@ vi.mock("../../onboarding-flow.js", async () => {
   return { ...actual, useOnboardingFlow: () => flowMock };
 });
 vi.mock("../../resolve-agent.js", () => resolveAgentMock);
-vi.mock("../../tree-setup-chat.js", () => treeSetupChatMock);
+vi.mock("../../start-chat.js", () => treeSetupChatMock);
 vi.mock("../../../../api/org-settings.js", () => ({
   getContextTreeSetting: inviteeReadinessMocks.getContextTreeSetting,
 }));

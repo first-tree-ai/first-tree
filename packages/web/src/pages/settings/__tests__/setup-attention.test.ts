@@ -47,13 +47,6 @@ function capabilities(): TeamSetupCapabilities {
         branch: "main",
       },
       blockers: [],
-      automaticReview: {
-        adoption: "disabled",
-        health: "not_observed",
-        reviewerAgent: null,
-        blockers: [],
-        observedAt: OBSERVED_AT,
-      },
     },
   };
 }
@@ -93,18 +86,11 @@ describe("Setup navigation attention", () => {
         actionKind: "repair_tree_binding",
       },
     ];
-    value.contextTree.automaticReview.blockers = [
-      {
-        code: "context_review_agent_missing",
-        resolutionOwner: "admin",
-        actionKind: "select_review_agent",
-      },
-    ];
 
     expect(teamSetupNeedsAttention(value, "admin")).toBe(false);
   });
 
-  it("recognizes adopted Tree and Automatic Review blockers without inferring health locally", () => {
+  it("recognizes adopted Tree blockers without inferring health locally", () => {
     const tree = capabilities();
     tree.contextTree.blockers = [
       {
@@ -114,18 +100,6 @@ describe("Setup navigation attention", () => {
       },
     ];
     expect(teamSetupNeedsAttention(tree, "admin")).toBe(true);
-
-    const review = capabilities();
-    review.contextTree.automaticReview.adoption = "enabled";
-    review.contextTree.automaticReview.health = "degraded";
-    review.contextTree.automaticReview.blockers = [
-      {
-        code: "context_review_agent_inactive",
-        resolutionOwner: "admin",
-        actionKind: "replace_review_agent",
-      },
-    ];
-    expect(teamSetupNeedsAttention(review, "admin")).toBe(true);
   });
 
   it("uses the owner snapshot only for admin-recoverable unavailable Tree attention", () => {

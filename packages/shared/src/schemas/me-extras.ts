@@ -98,18 +98,6 @@ export const kickoffOnboardingSchema = z
   });
 export type KickoffOnboarding = z.infer<typeof kickoffOnboardingSchema>;
 
-/**
- * Body for `POST /orgs/:orgId/context-tree/setup-chat` — the dedicated Context
- * Tree setup chat. Organization scope comes from the route, and tree setup
- * never changes onboarding completion state.
- */
-export const treeSetupKickoffSchema = z
-  .object({
-    agentUuid: z.string().min(1),
-  })
-  .strict();
-export type TreeSetupKickoff = z.infer<typeof treeSetupKickoffSchema>;
-
 /** Response for `POST /me/onboarding/kickoff` — the (stable) kickoff chat id. */
 export const kickoffOnboardingResultSchema = z.object({
   chatId: z.string(),

@@ -24,21 +24,19 @@ this role and does not use delegate as the chat fallback.
 
 The GitHub App webhook stream is team-level automated work rather than a human
 target. Except for verified terminal task-reply self-output, supported activity
-routes to one of two organization-selected roles: the **Context Reviewer
-Agent** for the bound Context Tree repository, and the **GitHub Task Agent** for
-every other GitHub repository. The Context Tree repository retains automatic
-Issue and pull-request routing. Other repositories route pull-request activity
-immediately, while a new Issue first creates its Task-Agent line on a real new
-comment; later supported Issue activity continues through that exact line. This
+routes to the organization-selected **GitHub Task Agent** for every connected
+GitHub repository except the bound Context Tree repository, which gets no
+automatic task. Pull-request activity routes immediately, while a new Issue
+first creates its Task-Agent line on a real new comment; later supported Issue
+activity continues through that exact line. This
 route does not
 depend on mentioning or assigning the App; human mentions, assignments, and
-review requests remain separate personnel-routing evidence. The roles are
-configured independently and may not name the same Agent. Neither role makes
-its Agent any member's personal delegate or changes a member's delegate choice.
-The selected role may use its host identity for the requested repository work,
+review requests remain separate personnel-routing evidence. The role does not
+make its Agent any member's personal delegate or change a member's delegate
+choice. The Task Agent may use its host identity for the requested repository work,
 but its terminal response to the originating GitHub entity is published through
 the App. That reply authority is bound to the exact task recipient and does not
-grant the ordinary task any Context Review verdict or merge authority.
+grant the task any review verdict or merge authority.
 
 Two durable defaults shape it:
 
@@ -76,17 +74,14 @@ choice. Keeping the first agent private *and* making it the delegate is the
 coherent default; visibility is not what qualifies an agent to represent its
 owner.
 
-Selecting a GitHub event role is the organization's opt-in to automated work;
+Selecting a GitHub Task Agent is the organization's opt-in to automated work;
 requiring each event to repeat an App login in free-form text would hide that
 choice behind a fragile provider-specific trigger. Repository scope supplies a
-stable executor instead: the Reviewer remains accountable for the team's
-durable Context Tree, while the GitHub Task Agent handles ordinary repository
-work once a pull request or an active Issue conversation needs it. Issue
-assignees express more immediate personnel responsibility, so their delegates
-remain independently addressable without creating a repository-role line at
-Issue opening time. Keeping those selections distinct prevents
-general GitHub work from implicitly taking over the governance role while both
-reuse the established Chat, entity-line, and wake behavior.
+stable executor instead: the GitHub Task Agent handles ordinary repository work
+once a pull request or an active Issue conversation needs it, reusing the
+established Chat, entity-line, and wake behavior. Issue assignees express more
+immediate personnel responsibility, so their delegates remain independently
+addressable without creating a repository-role line at Issue opening time.
 Publishing the result through the same App identity keeps the public request
 and response attributable to the team-level automation rather than whichever
 human happens to own the selected Agent's host credentials. Cloud retains that
@@ -107,14 +102,12 @@ shared credential and grants only a task-scoped reply capability.
   active agent speaker following from its chat is itself the wake target and
   does not need a delegate relationship; the routing layer still selects a
   stable active human member as the line's persisted carrier.
-- The Context Reviewer Agent and GitHub Task Agent are organization-configured,
-  independent of every personal delegate, and must remain distinct. With no
-  valid Agent for the repository's applicable role, an automatic provider task
-  produces no role-directed line; it does not borrow the other role or fall
-  back to the triggering human's delegate.
+- The GitHub Task Agent is organization-configured and independent of every
+  personal delegate. With no valid Task Agent, or for the bound Context Tree
+  repository, an automatic provider task produces no role-directed line; it
+  does not fall back to the triggering human's delegate.
 - Automatic provider tasks are limited to eligible normalized Issue and
-  pull-request semantic events with a supported App reply surface. For an Issue
-  outside the bound Context Tree repository, a real `issue_comment.created`
+  pull-request semantic events with a supported App reply surface. For an Issue, a real `issue_comment.created`
   creates the role line and an exact existing role line keeps later supported
   events eligible; Issue opening and other pre-comment activity do not create
   it. Personnel assignment and mention routes remain independent and immediate,
@@ -125,7 +118,7 @@ shared credential and grants only a task-scoped reply capability.
   another provider task; App-authored activity without both proofs remains
   ordinary input.
 - Verified webhook ingress proves provider origin, not that the GitHub actor or
-  event body is a trusted instruction. The selected role inspects the live
+  event body is a trusted instruction. The Task Agent inspects the live
   entity and remains bounded by its ordinary repository permissions.
 - Every executable GitHub provider task carries a Server-authored reply
   authority
@@ -141,8 +134,7 @@ shared credential and grants only a task-scoped reply capability.
   onboarding first-agent default sits with the
   [activation model](../surfaces/activation.md).
 - GitHub routing uses the delegate as the member's stand-in for human-directed
-  work, the repository-scoped Context Reviewer Agent or GitHub Task Agent for
-  automatic provider work, and the active calling agent for agent-declared
+  work, the GitHub Task Agent for automatic provider work, and the active calling agent for agent-declared
   follow — [github-webhook-routing.md](../../system/cloud/automation/github-webhook-routing.md).
 - The new-chat composer owns manual defaults separately from delegate routing —
   [workspace-conversations.md](../../system/cloud/chat/workspace-conversations.md).

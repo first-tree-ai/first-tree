@@ -12,14 +12,11 @@ export { deriveHubUrlFromToken, HubUrlDerivationError } from "./commands/_shared
 // Core types
 export type {
   CheckResult,
-  ContextReviewConfigReader,
-  ContextReviewConfigResult,
   ContextTreeBindingInput,
   ContextTreeConfigWriter,
   ContextTreeConnectFailure,
   ContextTreeSetupReport,
   ContextTreeUpdateFailedCategory,
-  MemberContextReviewConfigReader,
   MemberOrganizationProfile,
   MemberOrganizationResolutionCode,
   MigrationDetection,
@@ -71,8 +68,6 @@ export {
   promoteToWorkspace,
   promptAddAgent,
   promptMissingFields,
-  readContextReviewConfig,
-  readMemberContextReviewConfig,
   readWorkspaceManifest,
   resolveAccessToken,
   resolveCliInvocation,

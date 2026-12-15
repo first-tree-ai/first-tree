@@ -60,7 +60,7 @@ not duplicate product rules that belong below:
 | `first-tree cron *` | [scheduled-jobs.md](../cloud/chat/scheduled-jobs.md) |
 | `first-tree daemon *` | [system/cloud/runtime/](../cloud/runtime/NODE.md) |
 | `first-tree computer *` | [system/cloud/runtime/](../cloud/runtime/NODE.md) |
-| `first-tree org *` | [system/cloud/team/](../cloud/team/NODE.md) and [context-tree/binding.md](../cloud/context-tree/binding.md); `org context-tree review-config` additionally belongs to the provider adapters in [context-tree-pr-reviewer.md](../cloud/github/context-tree-pr-reviewer.md) and [gitlab-integration.md](../cloud/automation/gitlab-integration.md) |
+| `first-tree org *` | [system/cloud/team/](../cloud/team/NODE.md) and [context-tree/binding.md](../cloud/context-tree/binding.md) |
 | `first-tree config *` | [system/cloud/runtime/](../cloud/runtime/NODE.md) |
 | `first-tree github *` | [github-webhook-routing.md](../cloud/automation/github-webhook-routing.md) |
 | `first-tree gitlab *` | [gitlab-integration.md](../cloud/automation/gitlab-integration.md) |

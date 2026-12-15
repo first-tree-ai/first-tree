@@ -1,7 +1,7 @@
 ---
 title: "GitHub App: Hub's user-auth + webhook surface"
 description: "GitHub App authentication, installation binding, token permissions, and webhook ingress."
-soft_links: [/system/cloud/agents/resources.md, /system/cloud/agents/runtime-binding.md, /system/cloud/release/hosted-service.md, /system/cloud/github/context-tree-pr-reviewer.md, /system/cloud/onboarding.md]
+soft_links: [/system/cloud/agents/resources.md, /system/cloud/agents/runtime-binding.md, /system/cloud/release/hosted-service.md, /system/cloud/onboarding.md]
 ---
 
 # GitHub App: Hub's user-auth + webhook surface
@@ -11,11 +11,12 @@ authentication mode it powers GitHub user sign-in; independently of account
 sign-in mode, it powers installation-token minting, webhook ingress, and other
 GitHub-specific capabilities.
 
-Context Tree setup does not generally require this App. The current setup chat
-uses the initiating admin's host GitHub credentials through agent-driven
-`first-tree tree init`. App installation remains capability-specific: it powers
+Context Tree setup does not generally require this App. Agents create and
+connect trees with the `context-tree-*` Skills of
+`@first-tree-ai/context-tree` using the operator's own host GitHub
+credentials. App installation remains capability-specific: it powers
 installation-backed GitHub repository discovery, private-tree snapshot
-mirroring, webhook and Context Reviewer workflows, and the supported
+mirroring, webhook and GitHub Task Agent workflows, and the supported
 compatibility Cloud initializer.
 
 ## Rationale
@@ -183,8 +184,8 @@ The six env vars only cover Hub's side. The App itself is configured at `https:/
 - `administration: write` — create and administer the Context Tree repository when the compatibility Cloud initializer is called
 - `contents: write` — create the initial `NODE.md` bootstrap file for that initializer and support other Hub-as-the-installation repository writes
 - `workflows: write` — create `.github/workflows/validate-tree.yml` for that initializer
-- `pull_requests: write` — publish commit-bound Context Reviewer reviews from
-  Cloud
+- `pull_requests: write` — publish recipient-bound App task replies on
+  supported pull requests
 - `issues: write` — observe Issue and pull-request conversation events and
   publish recipient-bound App task replies on those supported entities
 - `metadata: read` — required by GitHub for any App
@@ -196,15 +197,9 @@ minted installation token, not just rely on the configured App manifest. If
 Cloud fails that initialization before writing `context_tree` so the
 organization is not left with a binding to an incomplete tree repository.
 
-Context Reviewer separately requires the bound installation to cover the
-Context Tree repository and expose live `pull_requests: write`. Cloud mints a
-repository-scoped installation token only when publishing one trusted review
-outcome, resolves the live pull request head, and creates a commit-bound review
-for that commit. Repair and merge use the Reviewer's local identity rather than
-the installation token, which is never stored or delivered to the client.
 Raising an App registration from read-only to write does not upgrade existing
 installations automatically: the GitHub account owner must accept the new
-permission before Context Reviewer can be enabled or publish a review.
+permission before the GitHub Task Agent can be selected or publish a reply.
 
 Ordinary App-task publication separately requires the installation to cover
 the task's exact repository and expose the write permission for the originating
@@ -212,8 +207,8 @@ reply surface. Cloud mints a repository-scoped token only after an active exact
 recipient claims the Server-authored run, and the reply target is derived from
 that run rather than CLI input. Unsupported entities or missing permission
 fail closed; the Agent may not substitute a human-authored terminal comment.
-This capability publishes a task response only and cannot create a Context
-Review approval, request changes, or merge.
+This capability publishes a task response only and cannot create a review
+approval, request changes, or merge.
 
 Repository selection is evaluated by GitHub at the operation boundary. A
 selected-repository installation may still create and initialize the team's new

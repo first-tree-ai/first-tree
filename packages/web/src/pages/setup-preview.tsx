@@ -39,16 +39,6 @@ export const PREVIEW_CAPABILITIES: TeamSetupCapabilities = {
       branch: "main",
     },
     blockers: [],
-    automaticReview: {
-      adoption: "enabled",
-      health: "ready",
-      reviewerAgent: {
-        uuid: "agent-reviewer",
-        displayName: "Context Reviewer",
-      },
-      blockers: [],
-      observedAt: "2026-07-23T00:00:00.000Z",
-    },
   },
 };
 
@@ -71,20 +61,6 @@ const MIXED_CAPABILITIES: TeamSetupCapabilities = {
         observedAt: "2026-07-23T00:00:00.000Z",
       },
     ],
-  },
-  contextTree: {
-    ...PREVIEW_CAPABILITIES.contextTree,
-    automaticReview: {
-      ...PREVIEW_CAPABILITIES.contextTree.automaticReview,
-      health: "degraded",
-      blockers: [
-        {
-          code: "context_review_agent_inactive",
-          resolutionOwner: "operator",
-          actionKind: null,
-        },
-      ],
-    },
   },
 };
 

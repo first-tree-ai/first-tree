@@ -152,18 +152,7 @@ async function seedInstallation(
   });
 }
 
-async function configureContextReviewer(app: App, admin: Awaited<ReturnType<typeof createTestAdmin>>) {
-  const reviewer = await seedAgent(app, {
-    orgId: admin.organizationId,
-    memberId: admin.memberId,
-    name: `context-reviewer-${randomUUID().slice(0, 6)}`,
-  });
-  const clientId = await seedClient(app, admin.userId, admin.organizationId);
-  await app.db.update(agents).set({ clientId, runtimeProvider: "claude-code" }).where(eq(agents.uuid, reviewer));
-  await seedHealthyAgentRuntime(app, {
-    agentUuid: reviewer,
-    clientId,
-  });
+async function bindContextTree(app: App, admin: Awaited<ReturnType<typeof createTestAdmin>>) {
   await app.db
     .update(githubAppInstallations)
     .set({ events: ["pull_request", "issue_comment", "pull_request_review_comment", "issues"] })
@@ -175,14 +164,6 @@ async function configureContextReviewer(app: App, admin: Awaited<ReturnType<type
     { repo: "https://github.com/owner/context-tree.git", branch: "main" },
     { updatedBy: admin.userId },
   );
-  await putOrgSetting(
-    app.db,
-    admin.organizationId,
-    "context_tree_features",
-    { contextReviewer: { enabled: true, agentUuid: reviewer } },
-    { updatedBy: admin.userId, memberId: admin.memberId },
-  );
-  return reviewer;
 }
 
 async function configureTeamAgent(app: App, admin: Awaited<ReturnType<typeof createTestAdmin>>) {
@@ -221,59 +202,6 @@ function contextPullRequestPayload(installationId: number, repoFullName = "owner
     sender: { login: "context-writer", type: "User" },
     installation: { id: installationId },
   };
-}
-
-function contextIssueCommentPayload(installationId: number, repoFullName = "owner/context-tree") {
-  return {
-    action: "created",
-    issue: {
-      number: 42,
-      title: "Improve context review guidance",
-      html_url: `https://github.com/${repoFullName}/issues/42`,
-      user: { login: "context-writer", type: "User" },
-      pull_request: { html_url: `https://github.com/${repoFullName}/pull/42` },
-    },
-    comment: {
-      body: "Please take another pass.",
-      html_url: `https://github.com/${repoFullName}/pull/42#issuecomment-2`,
-      user: { login: "context-commenter" },
-    },
-    repository: { full_name: repoFullName },
-    sender: { login: "context-commenter", type: "User" },
-    installation: { id: installationId },
-  };
-}
-
-function contextReviewerGithubFetch(liveHead = "a".repeat(40)) {
-  return vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
-    if (url.includes("/access_tokens") && init?.method === "POST") {
-      return new Response(
-        JSON.stringify({
-          token: "installation-token",
-          expires_at: "2030-01-01T00:00:00.000Z",
-          permissions: { metadata: "read", pull_requests: "write" },
-          repository_selection: "selected",
-        }),
-        { status: 201, headers: { "content-type": "application/json" } },
-      );
-    }
-    if (url.endsWith("/repos/owner/context-tree/pulls/42")) {
-      return new Response(
-        JSON.stringify({
-          number: 42,
-          state: "open",
-          draft: false,
-          merged: false,
-          head: { sha: liveHead },
-          html_url: "https://github.com/owner/context-tree/pull/42",
-          body: null,
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-    return new Response("not found", { status: 404 });
-  });
 }
 
 describe("POST /webhooks/github-app", () => {
@@ -2121,19 +2049,19 @@ describe("POST /webhooks/github-app", () => {
     ).toBe(true);
   });
 
-  it("still creates a Context Reviewer provider task on issues.opened in the bound Context Tree repo", async () => {
+  it("creates no automatic Task Agent task in the bound Context Tree repo", async () => {
     const app = getApp();
     const admin = await createTestAdmin(app);
     const installationId = 100051;
     await seedInstallation(app, { installationId, orgId: admin.organizationId });
     await configureTeamAgent(app, admin);
-    const reviewer = await configureContextReviewer(app, admin);
+    await bindContextTree(app, admin);
 
-    const response = await postWebhook(app, "issues", {
+    const issue = await postWebhook(app, "issues", {
       action: "opened",
       issue: {
         number: 77,
-        title: "Context Tree Issue stays automatic",
+        title: "Context Tree Issue",
         html_url: "https://github.com/owner/context-tree/issues/77",
         body: "Please review",
         assignees: [],
@@ -2143,39 +2071,19 @@ describe("POST /webhooks/github-app", () => {
       sender: { login: "external-contributor", type: "User" },
       installation: { id: installationId },
     });
+    expect(issue.statusCode).toBe(200);
+    expect(issue.json()).toMatchObject({ ok: true, audience: 0 });
+    expect(issue.json()).not.toHaveProperty("appTaskBlocker");
+    expect(issue.json()).not.toHaveProperty("contextReviewer");
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ ok: true, delivered: 1, newChats: 1, failed: 0 });
-    const [mapping] = await app.db.select().from(githubEntityChatMappings).limit(1);
-    expect(mapping).toMatchObject({
-      humanAgentId: admin.humanAgentUuid,
-      delegateAgentId: reviewer,
-      entityType: "issue",
-      entityKey: "owner/context-tree#77",
-    });
-    const [message] = await app.db
-      .select()
-      .from(messages)
-      .where(eq(messages.chatId, mapping?.chatId ?? ""))
-      .limit(1);
-    expect(message?.content).toMatchObject({
-      type: "github_event",
-      reason: "subscribed",
-      kind: "opened",
-      teamAgentTask: { agentUuid: reviewer, runId: expect.any(String) },
-    });
-    expect(message?.metadata).toMatchObject({
-      mentions: [reviewer],
-      teamAgentTask: { agentUuid: reviewer, runId: expect.any(String) },
-      githubTaskRun: true,
-      githubTaskAgentUuid: reviewer,
-    });
-    const [entry] = await app.db
-      .select({ notify: inboxEntries.notify })
-      .from(inboxEntries)
-      .where(and(eq(inboxEntries.messageId, message?.id ?? ""), eq(inboxEntries.inboxId, `inbox_${reviewer}`)))
-      .limit(1);
-    expect(entry?.notify).toBe(true);
+    const pr = await postWebhook(app, "pull_request", contextPullRequestPayload(installationId));
+    expect(pr.statusCode).toBe(200);
+    expect(pr.json()).toMatchObject({ ok: true, event: "pull_request", audience: 0 });
+    expect(pr.json()).not.toHaveProperty("contextReviewer");
+
+    expect(await app.db.select().from(chats)).toHaveLength(0);
+    expect(await app.db.select().from(messages)).toHaveLength(0);
+    expect(await app.db.select().from(githubEntityChatMappings)).toHaveLength(0);
   });
 
   it("returns a stable permission blocker and creates no task run after an installation permission downgrade", async () => {
@@ -2357,135 +2265,6 @@ describe("POST /webhooks/github-app", () => {
       githubTaskRun: true,
       githubTaskAgentUuid: teamAgent,
     });
-  });
-
-  it("suppresses an App-authored task reply from trusted Context Review while preserving a same-Agent generic subscription", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const installationId = 100044;
-    await seedInstallation(app, { installationId, orgId: admin.organizationId });
-    const reviewer = await configureContextReviewer(app, admin);
-    const subscribedChat = await createChat(app.db, admin.humanAgentUuid, {
-      type: "group",
-      participantIds: [reviewer],
-    });
-    await app.db.insert(githubEntityChatMappings).values({
-      organizationId: admin.organizationId,
-      humanAgentId: admin.humanAgentUuid,
-      delegateAgentId: reviewer,
-      entityType: "pull_request",
-      entityKey: "owner/context-tree#42",
-      chatId: subscribedChat.id,
-      boundVia: "human_declared",
-    });
-
-    const basePayload = contextIssueCommentPayload(installationId);
-    const response = await postWebhook(app, "issue_comment", {
-      ...basePayload,
-      comment: {
-        ...basePayload.comment,
-        body: "Completed.\n\n<!-- first-tree-github-task-reply-run:01900000-0000-7000-8000-000000000042 -->",
-        user: { login: "TEST-APP-SLUG[BOT]", type: "Bot" },
-      },
-      sender: { login: "test-app-slug[bot]", type: "Bot" },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      delivered: 1,
-      contextReviewer: { handled: false, reason: "github_task_reply_self_output" },
-    });
-    const chatRows = await app.db.select().from(chats);
-    expect(chatRows).toHaveLength(1);
-    expect(chatRows[0]?.id).toBe(subscribedChat.id);
-
-    const messageRows = await app.db.select().from(messages);
-    expect(messageRows).toHaveLength(1);
-    expect(messageRows[0]?.chatId).toBe(subscribedChat.id);
-    expect(messageRows[0]?.metadata).toMatchObject({
-      event: "issue_comment",
-      action: "created",
-      mentions: [reviewer],
-    });
-    expect(messageRows[0]?.metadata).not.toHaveProperty("contextReviewRunId");
-    expect(messageRows[0]?.metadata).not.toHaveProperty("contextTreeReviewer");
-    expect(messageRows[0]?.metadata).not.toHaveProperty("teamAgentTask");
-    expect(messageRows[0]?.metadata).not.toHaveProperty("githubTaskRun");
-    expect(messageRows[0]?.content).not.toHaveProperty("teamAgentTask");
-
-    const notified = await app.db
-      .select({ inboxId: inboxEntries.inboxId, notify: inboxEntries.notify })
-      .from(inboxEntries)
-      .where(eq(inboxEntries.messageId, messageRows[0]?.id ?? ""));
-    expect(notified).toEqual(
-      expect.arrayContaining([expect.objectContaining({ inboxId: `inbox_${reviewer}`, notify: true })]),
-    );
-  });
-
-  it.each([
-    {
-      label: "the configured App login with a human author type",
-      login: "test-app-slug[bot]",
-      type: "User",
-    },
-    {
-      label: "a different bot login",
-      login: "other-app[bot]",
-      type: "Bot",
-    },
-  ])("does not suppress trusted Context Review when a task reply marker comes from $label", async ({ login, type }) => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const installationId = type === "User" ? 100045 : 100046;
-    await seedInstallation(app, { installationId, orgId: admin.organizationId });
-    const reviewer = await configureContextReviewer(app, admin);
-    vi.stubGlobal("fetch", contextReviewerGithubFetch());
-
-    const basePayload = contextIssueCommentPayload(installationId);
-    const response = await postWebhook(app, "issue_comment", {
-      ...basePayload,
-      comment: {
-        ...basePayload.comment,
-        body: "Injected marker.\n\n<!-- first-tree-github-task-reply-run:01900000-0000-7000-8000-000000000043 -->",
-        user: { login, type },
-      },
-      sender: { login, type },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      delivered: 1,
-      contextReviewer: { handled: true, reused: false },
-    });
-    const messageRows = await app.db.select().from(messages);
-    expect(messageRows).toHaveLength(2);
-    const reviewMessage = messageRows.find((message) => message.metadata.contextTreeReviewer === true);
-    const taskMessage = messageRows.find((message) => message.metadata.githubTaskRun === true);
-    expect(reviewMessage?.metadata).toMatchObject({
-      contextTreeReviewer: true,
-      mentions: [reviewer],
-    });
-    expect(reviewMessage?.metadata.contextReviewRunId).toEqual(expect.any(String));
-    expect(reviewMessage?.metadata).not.toHaveProperty("teamAgentTask");
-    expect(reviewMessage?.metadata).not.toHaveProperty("githubTaskRun");
-    expect(taskMessage?.metadata).toMatchObject({
-      teamAgentTask: { agentUuid: reviewer, runId: expect.any(String) },
-      githubTaskRun: true,
-      githubTaskAgentUuid: reviewer,
-      mentions: [reviewer],
-    });
-    expect(taskMessage?.metadata).not.toHaveProperty("contextTreeReviewer");
-    expect(taskMessage?.metadata).not.toHaveProperty("contextReviewRunId");
-    expect(taskMessage?.content).toMatchObject({ reason: "subscribed" });
-    expect(taskMessage?.content).not.toHaveProperty("mentionedUser");
-    expect(taskMessage?.chatId).not.toBe(reviewMessage?.chatId);
-
-    const [reviewerNotification] = await app.db
-      .select({ notify: inboxEntries.notify })
-      .from(inboxEntries)
-      .where(and(eq(inboxEntries.messageId, reviewMessage?.id ?? ""), eq(inboxEntries.inboxId, `inbox_${reviewer}`)))
-      .limit(1);
-    expect(reviewerNotification?.notify).toBe(true);
   });
 
   it("reuses an existing human mapping, adds the GitHub Task Agent, and preserves the surviving followed wake", async () => {
@@ -2676,237 +2455,6 @@ describe("POST /webhooks/github-app", () => {
     );
   });
 
-  it("pull_request.opened on the bound context repo keeps generic task and trusted review capabilities separate", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const installationId = 100041;
-    await seedInstallation(app, { installationId, orgId: admin.organizationId });
-    const reviewer = await configureContextReviewer(app, admin);
-    vi.stubGlobal("fetch", contextReviewerGithubFetch());
-
-    const res = await postWebhook(app, "pull_request", contextPullRequestPayload(installationId));
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({
-      ok: true,
-      event: "pull_request",
-      delivered: 1,
-      newChats: 1,
-      contextReviewer: { handled: true, reused: false },
-    });
-
-    const chatRows = await app.db.select().from(chats);
-    expect(chatRows).toHaveLength(2);
-    const reviewChat = chatRows.find((chat) => chat.metadata.contextTreeReviewer === true);
-    const taskChat = chatRows.find((chat) => chat.metadata.contextTreeReviewer !== true);
-    expect(reviewChat?.metadata).toMatchObject({
-      source: "github",
-      entityType: "pull_request",
-      entityKey: "owner/context-tree#42",
-      contextTreeReviewer: true,
-      reviewerAgentUuid: reviewer,
-    });
-    expect(taskChat?.metadata).not.toHaveProperty("contextTreeReviewer");
-
-    const messageRows = await app.db.select().from(messages);
-    expect(messageRows).toHaveLength(2);
-    const reviewMessage = messageRows.find((message) => message.metadata.contextTreeReviewer === true);
-    const taskMessage = messageRows.find((message) => message.metadata.githubTaskRun === true);
-    expect(reviewMessage?.content).toContain("Load the installed `context-tree-review` skill");
-    expect(reviewMessage?.content).not.toContain("gh pr review");
-    expect(reviewMessage?.content).not.toContain("Context changes requested");
-    expect(reviewMessage?.content).toContain("Draft status from webhook: ready for review");
-    expect(reviewMessage?.metadata).toMatchObject({
-      source: "github",
-      event: "pull_request",
-      action: "opened",
-      triggerEvent: "pull_request.opened",
-      contextTreeReviewer: true,
-      pullRequestDraft: false,
-      mentions: [reviewer],
-    });
-    expect(reviewMessage?.metadata.contextReviewRunId).toEqual(expect.any(String));
-    expect(reviewMessage?.metadata).not.toHaveProperty("teamAgentTask");
-    expect(reviewMessage?.metadata).not.toHaveProperty("githubTaskRun");
-    expect(taskMessage?.content).toMatchObject({
-      type: "github_event",
-      reason: "subscribed",
-      kind: "opened",
-      teamAgentTask: { agentUuid: reviewer, runId: expect.any(String) },
-    });
-    expect(taskMessage?.content).not.toHaveProperty("mentionedUser");
-    expect(taskMessage?.metadata).toMatchObject({
-      githubTaskRun: true,
-      githubTaskAgentUuid: reviewer,
-      mentions: [reviewer],
-    });
-    expect(taskMessage?.metadata).not.toHaveProperty("contextTreeReviewer");
-    expect(taskMessage?.metadata).not.toHaveProperty("contextReviewRunId");
-    expect(taskMessage?.chatId).toBe(taskChat?.id);
-    expect(reviewMessage?.chatId).toBe(reviewChat?.id);
-    expect(taskMessage?.chatId).not.toBe(reviewMessage?.chatId);
-  });
-
-  it("follow-up activity on a bound context PR wakes the existing Context Reviewer chat", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const installationId = 100043;
-    await seedInstallation(app, { installationId, orgId: admin.organizationId });
-    const reviewer = await configureContextReviewer(app, admin);
-    vi.stubGlobal("fetch", contextReviewerGithubFetch());
-
-    const opened = await postWebhook(app, "pull_request", contextPullRequestPayload(installationId));
-    expect(opened.statusCode).toBe(200);
-    expect(opened.json()).toMatchObject({ contextReviewer: { handled: true, reused: false } });
-
-    const liveHead = "b".repeat(40);
-    vi.stubGlobal("fetch", contextReviewerGithubFetch(liveHead));
-    const followUp = await postWebhook(app, "issue_comment", contextIssueCommentPayload(installationId));
-
-    expect(followUp.statusCode).toBe(200);
-    expect(followUp.json()).toMatchObject({
-      ok: true,
-      event: "issue_comment",
-      delivered: 1,
-      contextReviewer: { handled: true, reused: true },
-    });
-
-    const chatRows = await app.db.select().from(chats);
-    expect(chatRows).toHaveLength(2);
-    const reviewChat = chatRows.find((chat) => chat.metadata.contextTreeReviewer === true);
-    const taskChat = chatRows.find((chat) => chat.metadata.contextTreeReviewer !== true);
-
-    const messageRows = await app.db.select().from(messages);
-    expect(messageRows).toHaveLength(4);
-    const followUpMessage = messageRows.find(
-      (message) => message.metadata.triggerEvent === "issue_comment.created" && message.metadata.contextTreeReviewer,
-    );
-    expect(followUpMessage?.content).toContain("Trigger event: issue_comment.created");
-    expect(followUpMessage?.content).toContain("Comment author: context-commenter");
-    expect(followUpMessage?.content).toContain(
-      "Comment URL: https://github.com/owner/context-tree/pull/42#issuecomment-2",
-    );
-    expect(followUpMessage?.content).toContain("Load the installed `context-tree-review` skill");
-    expect(followUpMessage?.metadata).toMatchObject({
-      source: "github",
-      event: "issue_comment",
-      action: "created",
-      triggerEvent: "issue_comment.created",
-      entityType: "pull_request",
-      entityKey: "owner/context-tree#42",
-      contextTreeReviewer: true,
-      commentAuthorLogin: "context-commenter",
-      commentUrl: "https://github.com/owner/context-tree/pull/42#issuecomment-2",
-      mentions: [reviewer],
-    });
-    expect(followUpMessage?.chatId).toBe(reviewChat?.id);
-    expect(followUpMessage?.metadata).not.toHaveProperty("teamAgentTask");
-    const genericFollowUp = messageRows.find(
-      (message) => message.metadata.event === "issue_comment" && message.metadata.githubTaskRun === true,
-    );
-    expect(genericFollowUp?.chatId).toBe(taskChat?.id);
-    expect(genericFollowUp?.metadata).toMatchObject({
-      teamAgentTask: { agentUuid: reviewer, runId: expect.any(String) },
-      githubTaskAgentUuid: reviewer,
-      mentions: [reviewer],
-    });
-    expect(genericFollowUp?.metadata).not.toHaveProperty("contextReviewRunId");
-
-    const [entry] = await app.db
-      .select({ notify: inboxEntries.notify })
-      .from(inboxEntries)
-      .where(and(eq(inboxEntries.messageId, followUpMessage?.id ?? ""), eq(inboxEntries.inboxId, `inbox_${reviewer}`)))
-      .limit(1);
-    expect(entry?.notify).toBe(true);
-  });
-
-  it("pull_request.ready_for_review on a bound context PR wakes the existing Context Reviewer chat", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const installationId = 100044;
-    await seedInstallation(app, { installationId, orgId: admin.organizationId });
-    const reviewer = await configureContextReviewer(app, admin);
-    vi.stubGlobal("fetch", contextReviewerGithubFetch());
-
-    const draftOpenedPayload = contextPullRequestPayload(installationId);
-    draftOpenedPayload.pull_request.draft = true;
-    const opened = await postWebhook(app, "pull_request", draftOpenedPayload);
-    expect(opened.statusCode).toBe(200);
-    expect(opened.json()).toMatchObject({ contextReviewer: { handled: true, reused: false } });
-
-    const readyPayload = contextPullRequestPayload(installationId);
-    readyPayload.action = "ready_for_review";
-    readyPayload.pull_request.draft = false;
-    const ready = await postWebhook(app, "pull_request", readyPayload);
-
-    expect(ready.statusCode).toBe(200);
-    expect(ready.json()).toMatchObject({
-      ok: true,
-      event: "pull_request",
-      handled: false,
-      contextReviewer: { handled: true, reused: true },
-    });
-
-    const chatRows = await app.db.select().from(chats);
-    expect(chatRows).toHaveLength(2);
-    const reviewChat = chatRows.find((chat) => chat.metadata.contextTreeReviewer === true);
-    const taskChat = chatRows.find((chat) => chat.metadata.contextTreeReviewer !== true);
-    const messageRows = await app.db
-      .select()
-      .from(messages)
-      .where(eq(messages.chatId, reviewChat?.id ?? ""));
-    expect(messageRows).toHaveLength(2);
-    const followUpMessage = messageRows.find(
-      (message) => message.metadata.triggerEvent === "pull_request.ready_for_review",
-    );
-    expect(followUpMessage?.content).toContain("Trigger event: pull_request.ready_for_review");
-    expect(followUpMessage?.content).toContain("Draft status from webhook: ready for review");
-    expect(followUpMessage?.content).toContain("Load the installed `context-tree-review` skill");
-    expect(followUpMessage?.content).not.toContain("gh pr review");
-    expect(followUpMessage?.metadata).toMatchObject({
-      source: "github",
-      event: "pull_request",
-      action: "ready_for_review",
-      triggerEvent: "pull_request.ready_for_review",
-      entityType: "pull_request",
-      entityKey: "owner/context-tree#42",
-      contextTreeReviewer: true,
-      pullRequestDraft: false,
-      mentions: [reviewer],
-    });
-    const taskMessageRows = await app.db
-      .select()
-      .from(messages)
-      .where(eq(messages.chatId, taskChat?.id ?? ""));
-    expect(taskMessageRows).toHaveLength(1);
-    expect(taskMessageRows[0]?.metadata).toMatchObject({
-      githubTaskRun: true,
-      teamAgentTask: { agentUuid: reviewer, runId: expect.any(String) },
-    });
-    expect(taskMessageRows[0]?.metadata).not.toHaveProperty("contextReviewRunId");
-  });
-
-  it("pull_request.opened on an ordinary code repo does not trigger Context Reviewer", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const installationId = 100042;
-    await seedInstallation(app, { installationId, orgId: admin.organizationId });
-    await configureContextReviewer(app, admin);
-    vi.stubGlobal("fetch", contextReviewerGithubFetch());
-
-    const res = await postWebhook(app, "pull_request", contextPullRequestPayload(installationId, "owner/code"));
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({
-      ok: true,
-      event: "pull_request",
-      audience: 0,
-      contextReviewer: { handled: false, reason: "repo_mismatch" },
-    });
-    const chatRows = await app.db.select({ id: chats.id }).from(chats);
-    expect(chatRows).toHaveLength(0);
-  });
-
   it("duplicate delivery (same x-github-delivery) is deduped on the second call", async () => {
     const app = getApp();
     const admin = await createTestAdmin(app);
@@ -2933,27 +2481,5 @@ describe("POST /webhooks/github-app", () => {
     const second = await postWebhook(app, "issues", payload, { deliveryId });
     expect(second.statusCode).toBe(200);
     expect(second.json().deduped).toBe(true);
-  });
-
-  it("duplicate context reviewer delivery is deduped and does not send another task", async () => {
-    const app = getApp();
-    const admin = await createTestAdmin(app);
-    const installationId = 100043;
-    await seedInstallation(app, { installationId, orgId: admin.organizationId });
-    await configureContextReviewer(app, admin);
-    vi.stubGlobal("fetch", contextReviewerGithubFetch());
-    const deliveryId = randomUUID();
-    const payload = contextPullRequestPayload(installationId);
-
-    const first = await postWebhook(app, "pull_request", payload, { deliveryId });
-    const second = await postWebhook(app, "pull_request", payload, { deliveryId });
-
-    expect(first.statusCode).toBe(200);
-    expect(second.statusCode).toBe(200);
-    expect(second.json().deduped).toBe(true);
-    const messageRows = await app.db.select().from(messages);
-    expect(messageRows).toHaveLength(2);
-    expect(messageRows.filter((message) => message.metadata.contextTreeReviewer === true)).toHaveLength(1);
-    expect(messageRows.filter((message) => message.metadata.githubTaskRun === true)).toHaveLength(1);
   });
 });
