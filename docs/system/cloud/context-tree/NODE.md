@@ -20,5 +20,5 @@ the bound tree as decision context.
   provider-specific content availability, freshness view, governance boundary,
   and usage signal.
 - **[binding.md](binding.md)** - organization-level Context Tree
-  repo/branch/provider binding, Settings ownership, agent-driven setup, compatibility initializer policy, and
+  repo/branch/provider binding, Settings ownership, agent-driven setup, Context page create button and Cloud initializer policy, and
   onboarding/CLI callback boundary.
