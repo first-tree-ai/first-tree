@@ -55,21 +55,34 @@ DROP INDEX CONCURRENTLY IF EXISTS "idx_example";
   failure leaves the file unrecorded, so a rerun resumes from the start of
   that file.
 - Before each `CREATE INDEX`, the runner inspects `pg_index` and, if an index
-  with the same name already exists but is invalid (`indisvalid` or
-  `indisready` is false), drops it with `DROP INDEX CONCURRENTLY IF EXISTS`
-  so the create actually runs.
+  with the same name on the statement's `ON [schema.]table` already exists but
+  is invalid (`indisvalid` or `indisready` is false), drops that table's index
+  with `DROP INDEX CONCURRENTLY IF EXISTS` so the create actually runs. The
+  table is resolved through `pg_index.indrelid`; a same-named index on another
+  table is never treated as the target. If an unqualified table name exists in
+  more than one schema, the runner fails and the migration must qualify it.
 - After the file runs, every parsed index must exist with `indisvalid = true`
   and `indisready = true`. An invalid or missing index is retried once; if it
   is still invalid, the run fails with the index name and file name and leaves
   the file unrecorded.
+- The advisory lock only covers the moment the server boot preflight checks
+  it; the server releases it before Drizzle starts, while this lane holds it
+  for its whole run. A lane that starts after the preflight check can still
+  overlap the Drizzle migrator even though both use the same key. Do not run
+  the lane while a server boot/restart is in progress or could start
+  concurrently: wait until the Drizzle migrator has finished (or stop the
+  server first), then run the lane.
 
 ## Operator procedure
 
 1. Add the forward `CREATE INDEX CONCURRENTLY IF NOT EXISTS ...` statement (and
    optional `-- rollback` section) as a new file in this directory, together
    with the matching transactional Drizzle migration using `IF NOT EXISTS`.
-2. Run the lane before applying the matching Drizzle migration or booting the
-   new server version.
+2. Run the lane only when no server boot/restart is in progress or can start
+   concurrently. The boot preflight releases its advisory lock before Drizzle
+   runs, so the shared lock does not keep the lane and the Drizzle migrator
+   from overlapping. Wait for the Drizzle migrator to finish (or stop the
+   server), then run the lane before booting the new server version.
    - Local checkout:
      ```bash
      DATABASE_URL="$(grep -m1 '^FIRST_TREE_DATABASE_URL=' .env | cut -d= -f2-)" \
@@ -98,7 +111,8 @@ DROP INDEX CONCURRENTLY IF EXISTS "idx_example";
 ## Recovering from an invalid index
 
 An interrupted or cancelled `CREATE INDEX CONCURRENTLY` can leave an invalid
-index behind. Rerun `apply`; the runner drops any invalid index matching a
+index behind. Rerun `apply` after the server has finished migrating (or is
+stopped); the runner drops any invalid index on the target table matching a
 `CREATE INDEX` target and recreates it. If the runner still reports the index
 as invalid after its bounded retry, inspect it manually:
 
@@ -106,6 +120,7 @@ as invalid after its bounded retry, inspect it manually:
 SELECT c.relname, i.indisvalid, i.indisready
 FROM pg_index i
 JOIN pg_class c ON c.oid = i.indexrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relname = 'idx_example';
 ```
 

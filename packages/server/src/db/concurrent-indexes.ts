@@ -30,8 +30,8 @@ const CREATE_INDEX_PATTERN = new RegExp(
 );
 
 type PostgresClient = ReturnType<typeof postgres>;
-type IndexTarget = { schema?: string; name: string };
-type IndexRow = { schema: string; indisvalid: boolean; indisready: boolean };
+type IndexTarget = { schema?: string; name: string; table: { schema?: string; name: string } };
+type IndexRow = { name: string; tableSchema: string; indisvalid: boolean; indisready: boolean };
 
 export type ConcurrentIndexMigrationOptions = {
   /** Override the advisory-lock timeout. Default 15s. */
@@ -136,11 +136,22 @@ function parseCreateIndexTarget(statement: string): IndexTarget | undefined {
   const match = CREATE_INDEX_PATTERN.exec(stripSqlComments(statement));
   if (!match) return undefined;
   const nameToken = match[1];
-  const schemaToken = match[2];
-  if (!nameToken) return undefined;
+  const tableSchemaToken = match[2];
+  if (!nameToken || !match[0]) return undefined;
+  const onIndex = match[0].toLowerCase().lastIndexOf(" on ");
+  const tableText = match[0].slice(Math.max(0, onIndex + 4));
+  const tableMatch = new RegExp(
+    String.raw`^\s*(?:ONLY\s+)?(?:(${IDENTIFIER_PATTERN})\s*\.\s*)?(${IDENTIFIER_PATTERN})`,
+    "i",
+  ).exec(tableText);
+  if (!tableMatch) return undefined;
   return {
     name: decodeIdentifier(nameToken),
-    ...(schemaToken ? { schema: decodeIdentifier(schemaToken) } : {}),
+    ...(tableSchemaToken ? { schema: decodeIdentifier(tableSchemaToken) } : {}),
+    table: {
+      name: decodeIdentifier(tableMatch[2] ?? ""),
+      ...(tableMatch[1] ? { schema: decodeIdentifier(tableMatch[1]) } : {}),
+    },
   };
 }
 
@@ -230,28 +241,58 @@ async function fetchAppliedNames(client: PostgresClient): Promise<Set<string>> {
   return new Set(rows.map((row) => row.name));
 }
 
-async function findIndex(client: PostgresClient, target: IndexTarget): Promise<IndexRow | undefined> {
-  const schemaFilter = target.schema ? " AND n.nspname = $2" : "";
-  const rows = await client.unsafe<IndexRow[]>(
-    `SELECT n.nspname AS schema, i.indisvalid, i.indisready
-     FROM pg_index i
-     JOIN pg_class c ON c.oid = i.indexrelid
-     JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE c.relname = $1${schemaFilter}
-     ORDER BY n.nspname`,
-    target.schema ? [target.name, target.schema] : [target.name],
-  );
+async function resolveTableSchema(client: PostgresClient, target: IndexTarget["table"]): Promise<string> {
+  if (target.schema) {
+    const rows = await client.unsafe<Array<{ schema: string }>>(
+      `SELECT n.nspname AS schema
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE c.relname = $1 AND n.nspname = $2`,
+      [target.name, target.schema],
+    );
+    if (rows.length === 0) {
+      throw new Error(`table "${target.schema}.${target.name}" does not exist`);
+    }
+    return target.schema;
+  }
 
-  if (rows.length > 1) {
+  const rows = await client.unsafe<Array<{ schema: string }>>(
+    `SELECT n.nspname AS schema
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relname = $1 AND n.nspname <> 'pg_catalog' AND n.nspname NOT LIKE 'pg_toast%'
+     ORDER BY n.nspname`,
+    [target.name],
+  );
+  const schemas = rows.map((row) => row.schema);
+  if (schemas.length === 0) {
+    throw new Error(`table "${target.name}" does not exist`);
+  }
+  if (schemas.length > 1) {
     throw new Error(
-      `index "${target.name}" exists in multiple schemas (${rows.map((row) => row.schema).join(", ")}); ` +
+      `table "${target.name}" exists in multiple schemas (${schemas.join(", ")}); ` +
         "qualify the table name in the migration file",
     );
   }
+  return schemas[0] ?? "";
+}
+
+async function findIndex(client: PostgresClient, target: IndexTarget): Promise<IndexRow | undefined> {
+  const tableSchema = await resolveTableSchema(client, target.table);
+  const rows = await client.unsafe<IndexRow[]>(
+    `SELECT ic.relname AS name, tn.nspname AS "tableSchema", i.indisvalid, i.indisready
+     FROM pg_index i
+     JOIN pg_class tc ON tc.oid = i.indrelid
+     JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+     JOIN pg_class ic ON ic.oid = i.indexrelid
+     WHERE tc.relname = $1 AND tn.nspname = $2 AND ic.relname = $3`,
+    [target.table.name, tableSchema, target.name],
+  );
   const row = rows[0];
   if (!row) return undefined;
   return {
-    schema: row.schema,
+    name: row.name,
+    tableSchema: row.tableSchema,
     indisvalid: Boolean(row.indisvalid),
     indisready: Boolean(row.indisready),
   };
@@ -268,7 +309,7 @@ function quoteIdentifier(identifier: string): string {
 async function dropInvalidIndexIfPresent(client: PostgresClient, target: IndexTarget): Promise<void> {
   const existing = await findIndex(client, target);
   if (!existing || isUsableIndex(existing)) return;
-  const qualifiedName = `${quoteIdentifier(existing.schema)}.${quoteIdentifier(target.name)}`;
+  const qualifiedName = `${quoteIdentifier(existing.tableSchema)}.${quoteIdentifier(existing.name)}`;
   await client.unsafe(`DROP INDEX CONCURRENTLY IF EXISTS ${qualifiedName}`);
 }
 
@@ -276,13 +317,15 @@ async function validateIndexes(client: PostgresClient, targets: IndexTarget[]): 
   const problems: string[] = [];
   const seen = new Set<string>();
   for (const target of targets) {
-    const key = `${target.schema ?? ""}\u0000${target.name}`;
+    const key = `${target.schema ?? ""}\u0000${target.name}\u0000${target.table.schema ?? ""}\u0000${target.table.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
 
     const row = await findIndex(client, target);
     if (!row) {
-      problems.push(`index "${target.name}" is missing after migration`);
+      problems.push(
+        `index "${target.name}" is missing on table "${target.table.schema ? `${target.table.schema}.` : ""}${target.table.name}" after migration`,
+      );
     } else if (!isUsableIndex(row)) {
       problems.push(`index "${target.name}" is invalid (indisvalid=${row.indisvalid}, indisready=${row.indisready})`);
     }
