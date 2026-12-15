@@ -14,7 +14,7 @@ import type {
   PinMeChat,
 } from "@first-tree/shared";
 import { listMeChatsResponseSchema, listNeedYouRequestsResponseSchema } from "@first-tree/shared";
-import { api, withOrg } from "./client.js";
+import { api, withOrg, withOrgAt } from "./client.js";
 
 /**
  * Typed client for the chat-first workspace chat APIs.
@@ -82,7 +82,14 @@ export function createMeChat(body: CreateMeChat): Promise<{ chatId: string }> {
   return api.post<{ chatId: string }>(withOrg("/chats"), body);
 }
 
-export function createMeTaskChat(body: CreateWebTaskChat): Promise<{
+/**
+ * Pass `organizationId` to pin the chat to one Team; without it the chat is
+ * created in the currently selected Team.
+ */
+export function createMeTaskChat(
+  body: CreateWebTaskChat,
+  organizationId?: string,
+): Promise<{
   chatId: string;
   messageId: string;
   topic: string | null;
@@ -90,7 +97,7 @@ export function createMeTaskChat(body: CreateWebTaskChat): Promise<{
   initialRecipientAgentIds: string[];
   contextParticipantAgentIds: string[];
 }> {
-  return api.post(withOrg("/chats"), body);
+  return api.post(organizationId ? withOrgAt(organizationId, "/chats") : withOrg("/chats"), body);
 }
 
 export function markMeChatRead(chatId: string): Promise<MeChatReadResponse> {

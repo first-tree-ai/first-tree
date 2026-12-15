@@ -100,6 +100,14 @@ describe("create intent marker", () => {
     expect(window.sessionStorage.getItem("context:create-tree-intent")).toBeNull();
   });
 
+  it("clears only the named Team's marker when given one", () => {
+    rememberCreateTreeIntent("org-2");
+    clearCreateTreeIntent("org-1");
+    expect(hasCreateTreeIntent("org-2")).toBe(true);
+    clearCreateTreeIntent("org-2");
+    expect(hasCreateTreeIntent("org-2")).toBe(false);
+  });
+
   it("drops a corrupt marker", () => {
     window.sessionStorage.setItem("context:create-tree-intent", "{not json");
     expect(hasCreateTreeIntent("org-1")).toBe(false);

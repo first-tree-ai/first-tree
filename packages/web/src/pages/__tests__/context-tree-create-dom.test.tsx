@@ -90,7 +90,7 @@ async function flush(): Promise<void> {
   });
 }
 
-async function renderPage(): Promise<{ container: HTMLElement; root: Root }> {
+async function renderPage(): Promise<{ container: HTMLElement; root: Root; rerender: () => Promise<void> }> {
   const { ContextPage } = await import("../context.js");
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -98,21 +98,25 @@ async function renderPage(): Promise<{ container: HTMLElement; root: Root }> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false }, mutations: { retry: false } },
   });
-  await act(async () => {
-    root.render(
-      <MemoryRouter>
-        <QueryClientProvider client={queryClient}>
-          <LocationProbe />
-          <Routes>
-            <Route path="/" element={<ContextPage />} />
-            <Route path="/settings/account" element={<div>Account route</div>} />
-          </Routes>
-        </QueryClientProvider>
-      </MemoryRouter>,
-    );
-  });
-  await flush();
-  return { container, root };
+  // Re-render the same tree, e.g. after `authMock` switches the selected Team.
+  const rerender = async () => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <LocationProbe />
+            <Routes>
+              <Route path="/" element={<ContextPage />} />
+              <Route path="/settings/account" element={<div>Account route</div>} />
+            </Routes>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+  };
+  await rerender();
+  return { container, root, rerender };
 }
 
 async function waitFor(check: () => boolean, label: string, timeoutMs = 4000): Promise<void> {
@@ -232,8 +236,46 @@ describe("Context page — Create Context Tree", () => {
     await click(buttonByText(container, "Create Context Tree"));
     await waitForText(container, "Rook is reading your code repos");
     expect(container.textContent).toContain("It's your default Agent");
-    expect(agentApiMocks.getNewChatDefaultCandidates).toHaveBeenCalledWith({ cachedAgentId: null });
+    expect(agentApiMocks.getNewChatDefaultCandidates).toHaveBeenCalledWith({ cachedAgentId: null }, "org-1");
     expect(meChatMocks.createMeTaskChat.mock.calls[0]?.[0].initialRecipientAgentIds).toEqual(["agent-default"]);
+    await act(async () => root.unmount());
+  });
+
+  it("keeps a create started for one Team on that Team when the admin switches Teams mid-flight", async () => {
+    orgSettingsMocks.getGithubFeaturesSetting.mockResolvedValue({ teamAgent: { agentUuid: null, agent: null } });
+    let finishInitialize: (tree: typeof TREE) => void = () => {};
+    contextApiMocks.initializeContextTree.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishInitialize = resolve;
+        }),
+    );
+    const { container, root, rerender } = await renderPage();
+    await waitForText(container, "Create Context Tree");
+    await click(buttonByText(container, "Create Context Tree"));
+    await waitForText(container, "Creating Context Tree…");
+    expect(contextApiMocks.initializeContextTree).toHaveBeenCalledWith("org-1");
+
+    authMock.value = { organizationId: "org-2", role: "admin" };
+    await rerender();
+    await waitFor(() => buttonByText(container, "Create Context Tree") !== null, "org-2 idle create button");
+
+    await act(async () => finishInitialize(TREE));
+    await waitFor(() => meChatMocks.createMeTaskChat.mock.calls.length === 1, "first-content task for org-1");
+
+    // Every follow-up request targets the Team the tree was created for.
+    expect(orgSettingsMocks.getGithubFeaturesSetting).toHaveBeenCalledWith("org-1");
+    expect(agentApiMocks.getNewChatDefaultCandidates).toHaveBeenCalledWith({ cachedAgentId: null }, "org-1");
+    expect(resourceApiMocks.listTeamResourcesForOrg).toHaveBeenCalledWith("org-1");
+    expect(meChatMocks.createMeTaskChat.mock.calls[0]?.[1]).toBe("org-1");
+    expect(meChatMocks.createMeTaskChat.mock.calls[0]?.[0].initialRecipientAgentIds).toEqual(["agent-default"]);
+    await flush();
+
+    // org-2's page is untouched by org-1's results.
+    expect(container.textContent).not.toContain("Context Tree created");
+    expect(container.textContent).not.toContain("is reading your code repos");
+    expect(buttonByText(container, "Create Context Tree")).not.toBeNull();
+    expect(contextApiMocks.initializeContextTree).toHaveBeenCalledTimes(1);
     await act(async () => root.unmount());
   });
 

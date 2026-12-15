@@ -180,9 +180,29 @@ export function hasCreateTreeIntent(organizationId: string | null): boolean {
   return value.organizationId === organizationId;
 }
 
-export function clearCreateTreeIntent(): void {
+/**
+ * Drop the marker. With `organizationId`, only that Team's marker is dropped,
+ * so a create that finishes after a Team switch leaves the new Team's alone.
+ */
+export function clearCreateTreeIntent(organizationId?: string): void {
   if (typeof window === "undefined") return;
+  if (organizationId !== undefined && storedIntentOrganizationId() !== organizationId) return;
   window.sessionStorage.removeItem(INTENT_STORAGE_KEY);
+}
+
+function storedIntentOrganizationId(): string | null {
+  const raw = window.sessionStorage.getItem(INTENT_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (typeof value === "object" && value !== null && "organizationId" in value) {
+      return typeof value.organizationId === "string" ? value.organizationId : null;
+    }
+  } catch {
+    // A corrupt marker belongs to no Team; `hasCreateTreeIntent` drops it.
+    return null;
+  }
+  return null;
 }
 
 // ── First-content task ──────────────────────────────────────────────────
@@ -213,7 +233,7 @@ export async function resolveTreeSeedAgent(organizationId: string): Promise<Tree
   if (teamAgent) {
     return { uuid: teamAgent.uuid, displayName: teamAgent.displayName, source: "team_agent" };
   }
-  const { agent } = await getNewChatDefaultCandidates({ cachedAgentId: null });
+  const { agent } = await getNewChatDefaultCandidates({ cachedAgentId: null }, organizationId);
   if (!agent) return null;
   return { uuid: agent.uuid, displayName: agent.displayName, source: "default_agent" };
 }
@@ -274,15 +294,18 @@ export async function dispatchTreeSeedTask(
     const agent = await resolveTreeSeedAgent(organizationId);
     if (!agent) return { status: "no_agent" };
     const repos = teamCodeRepoNames(await listTeamResourcesForOrg(organizationId));
-    const created = await createMeTaskChat({
-      mode: "task",
-      topic: TREE_SEED_TOPIC,
-      initialRecipientAgentIds: [agent.uuid],
-      initialRecipientNames: [],
-      contextParticipantAgentIds: [],
-      contextParticipantNames: [],
-      initialMessage: { format: "text", content: buildTreeSeedTask(tree, repos), source: "web" },
-    });
+    const created = await createMeTaskChat(
+      {
+        mode: "task",
+        topic: TREE_SEED_TOPIC,
+        initialRecipientAgentIds: [agent.uuid],
+        initialRecipientNames: [],
+        contextParticipantAgentIds: [],
+        contextParticipantNames: [],
+        initialMessage: { format: "text", content: buildTreeSeedTask(tree, repos), source: "web" },
+      },
+      organizationId,
+    );
     return { status: "sent", chatId: created.chatId, agent };
   } catch (err) {
     return {

@@ -75,12 +75,17 @@ export function useCreateContextTree(organizationId: string | null, canCreate: b
     }
   }, [canCreate, created, organizationId, phase]);
 
+  // The Team the page shows now. Async steps capture the Team they started
+  // for, send every request to it, and skip their page updates once it is no
+  // longer shown, so a create that finishes after a Team switch never changes
+  // the new Team's page.
+  const activeOrg = useRef(organizationId);
   // A switched Team starts over.
-  const lastOrg = useRef(organizationId);
   useEffect(() => {
-    if (lastOrg.current === organizationId) return;
-    lastOrg.current = organizationId;
+    if (activeOrg.current === organizationId) return;
+    activeOrg.current = organizationId;
     inFlight.current = false;
+    seedInFlight.current = false;
     setPhase("idle");
     setFailure(null);
     setCreated(null);
@@ -96,37 +101,48 @@ export function useCreateContextTree(organizationId: string | null, canCreate: b
   });
   const readiness = installationQuery.isSuccess ? installationReadiness(installationQuery.data ?? null) : null;
 
-  const runSeed = useCallback(
-    async (tree: InitializeContextTreeResponse) => {
-      if (!organizationId || seedInFlight.current) return;
+  // Sends the first-content task to the Team the tree was created for, even
+  // when the admin has switched Teams meanwhile; only the page updates are
+  // dropped then.
+  const runSeed = useCallback(async (org: string, tree: InitializeContextTreeResponse) => {
+    const shown = activeOrg.current === org;
+    if (shown) {
+      if (seedInFlight.current) return;
       seedInFlight.current = true;
       setCreated({ tree, seed: { status: "pending" } });
-      const outcome = await dispatchTreeSeedTask(organizationId, tree);
-      seedInFlight.current = false;
-      setCreated((current) => (current && current.tree.repo === tree.repo ? { tree, seed: outcome } : current));
-    },
-    [organizationId],
-  );
+    }
+    const outcome = await dispatchTreeSeedTask(org, tree);
+    if (activeOrg.current !== org) return;
+    seedInFlight.current = false;
+    setCreated((current) => (current && current.tree.repo === tree.repo ? { tree, seed: outcome } : current));
+  }, []);
 
   const create = useCallback(async () => {
-    if (!organizationId || inFlight.current) return;
+    const org = organizationId;
+    if (!org || inFlight.current) return;
     inFlight.current = true;
     setPhase("creating");
     setFailure(null);
+    let tree: InitializeContextTreeResponse;
     try {
-      const tree = await initializeContextTree(organizationId);
-      clearCreateTreeIntent();
-      setPhase("idle");
-      void queryClient.invalidateQueries({ queryKey: ["context-tree-snapshot", organizationId] });
-      void queryClient.invalidateQueries({ queryKey: setupCapabilitiesQueryKey(organizationId) });
-      await runSeed(tree);
+      tree = await initializeContextTree(org);
     } catch (err) {
-      clearCreateTreeIntent();
+      clearCreateTreeIntent(org);
+      if (activeOrg.current !== org) return;
+      inFlight.current = false;
       setFailure(describeCreateFailure(err));
       setPhase("failed");
-    } finally {
-      inFlight.current = false;
+      return;
     }
+    clearCreateTreeIntent(org);
+    // The tree exists whichever Team is shown now; refresh that Team's cached reads.
+    void queryClient.invalidateQueries({ queryKey: ["context-tree-snapshot", org] });
+    void queryClient.invalidateQueries({ queryKey: setupCapabilitiesQueryKey(org) });
+    if (activeOrg.current === org) {
+      inFlight.current = false;
+      setPhase("idle");
+    }
+    await runSeed(org, tree);
   }, [organizationId, queryClient, runSeed]);
 
   useEffect(() => {
@@ -151,8 +167,8 @@ export function useCreateContextTree(organizationId: string | null, canCreate: b
   }, []);
 
   const retrySeed = useCallback(() => {
-    if (created) void runSeed(created.tree);
-  }, [created, runSeed]);
+    if (created && organizationId) void runSeed(organizationId, created.tree);
+  }, [created, organizationId, runSeed]);
 
   const dismissCreated = useCallback(() => setCreated(null), []);
 
