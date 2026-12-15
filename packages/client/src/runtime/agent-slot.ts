@@ -306,6 +306,12 @@ export class AgentSlot {
       const runtimeType = this.config.runtimeType ?? this.config.type;
       const bound = await this.clientConnection.bindAgent(this.config.agentId, runtimeType, this.config.runtimeVersion);
       bindSucceeded = true;
+      // stop() aborts bringupAbort before unbinding; if the bind still resolved
+      // (late reply or a race with stop), bail out before sdk.register()/provider
+      // bring-up instead of resuming startup for a stopped slot.
+      if (this.bringupAbort?.signal.aborted) {
+        throw new Error("agent bind aborted — slot stopping");
+      }
       this.throwIfRuntimeSessionTokenMutationFailed();
       const sdk = bound.sdk;
       if (bound.runtimeSessionToken && !this.persistedBoundAgents.has(bound)) {

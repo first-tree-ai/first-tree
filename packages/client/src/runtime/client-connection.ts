@@ -1538,6 +1538,9 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
   async unbindAgent(agentId: string): Promise<void> {
     const shouldNotifyServer = this.canSendAgentFrame(agentId);
     this.desiredBindings.delete(agentId);
+    // Drop any in-flight bind for this agent so a late `agent:bound` reply
+    // cannot resolve the caller after it was unbound/timed out.
+    this.rejectPendingBindsForAgent(agentId, `agent ${agentId} unbound`);
     this.boundAgents.delete(agentId);
     this.socketBoundAgentIds.delete(agentId);
     this.rejectPendingInboxAcksForAgent(agentId, "agent_unbound");
@@ -2179,6 +2182,15 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
       const ref = msg.ref as string | undefined;
       const pending = ref ? this.pendingBinds.get(ref) : undefined;
       if (ref) this.pendingBinds.delete(ref);
+      if (ref && !pending && !this.desiredBindings.has(agentId)) {
+        // A late reply for a bind this client already abandoned (unbind/timeout
+        // removed the pending entry): release the server-side binding so the
+        // agent is not left bound to a slot that will never run it.
+        if (this.canSendClientFrame() && this.ws) {
+          this.ws.send(JSON.stringify({ type: "agent:unbind", agentId }));
+        }
+        return;
+      }
       if (pending) {
         const runtimeSessionToken =
           typeof msg.runtimeSessionToken === "string" && msg.runtimeSessionToken.length > 0
@@ -2817,6 +2829,14 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
       pending.reject(new Error(reason));
     }
     this.pendingBinds.clear();
+  }
+
+  private rejectPendingBindsForAgent(agentId: string, reason: string): void {
+    for (const [ref, pending] of this.pendingBinds) {
+      if (pending.agentId !== agentId) continue;
+      this.pendingBinds.delete(ref);
+      pending.reject(new Error(reason));
+    }
   }
 
   private rejectAllPendingInboxAcks(reason: string): void {
