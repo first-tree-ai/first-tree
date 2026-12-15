@@ -121,6 +121,7 @@ async function preflightMigrationLock(databaseUrl: string, timeoutMs: number): P
 /**
  * Run Drizzle database migrations. Returns the count of public tables after
  * migration, used as a rough indicator that the schema landed.
+ * Non-transactional `CREATE INDEX CONCURRENTLY` work runs via `db/concurrent-indexes.ts`.
  */
 export async function runMigrations(databaseUrl: string, options: RunMigrationsOptions = {}): Promise<number> {
   const migrationsFolder = resolveMigrationsFolder();
