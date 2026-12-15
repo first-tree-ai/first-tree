@@ -381,7 +381,7 @@ async function applyPersistent(
           claudeNextSessionRequired
             ? "Start a new Claude session for persistent auto-activation. This setup does not activate Context in the current Claude session."
             : hooklessProvider
-              ? "Adopt the verified handoff in this session. It will not auto-activate in a future session; activate the First Tree skill manually."
+              ? "Adopt the verified handoff in this session. Future Pi sessions are outside this setup's scope; no automatic activation or activation receipt is established for them."
               : "Adopt the verified handoff in this session. Future sessions will load the neutral Team router automatically.",
         ]
       : [

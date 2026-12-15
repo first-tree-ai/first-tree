@@ -133,6 +133,25 @@ describe("Context Skill loader", () => {
     expect(skill).toContain("<firstTreeInvocation> --json context route");
     expect(skill).not.toMatch(/\nfirst-tree --json context route\b/u);
   });
+
+  it("keeps a fresh-session Pi skill load free of activation receipts and future-session claims", () => {
+    const loaded = loadContextSkill(
+      {
+        schemaVersion: 1,
+        loaderProtocolVersion: 1,
+        consumerKind: "byo",
+        provider: "pi",
+        name: "first-tree-read",
+      },
+      loaderOptions(),
+    );
+    const skill = readFileSync(loaded.skillPath, "utf8");
+
+    expect(loaded).not.toHaveProperty("activationReceipt");
+    expect(loaded).not.toHaveProperty("sessionCandidateReceipt");
+    expect(skill).not.toMatch(/future (Pi )?session/iu);
+    expect(skill).toContain("Use the immutable provider/project activation receipt from the current-session");
+  });
 });
 
 function loaderOptions() {
