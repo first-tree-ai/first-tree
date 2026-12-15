@@ -874,29 +874,57 @@ export class ClientRuntime {
   }
 
   /**
-   * Keep the startup result, but stop owning a concurrency slot once the
-   * settle deadline wins. The attempt keeps running detached: if the bind
-   * eventually replies, startAgentEntry still updates its state and prints
-   * its own result, but the queued agents have already had their turn.
+   * The concurrency slot waits on the full bring-up and only settles on the
+   * deadline after the slot itself has been stopped: a late bind reply can
+   * then never resume provider startup behind the limiter's back, so live
+   * startup attempts never exceed the concurrency cap.
    */
   private async startAgentSlot(entry: AgentEntry): Promise<AgentStartResult | "timed-out"> {
-    const startup = this.startAgentEntry(entry);
+    if (entry.state === "unsupported-runtime") {
+      return "skipped";
+    }
+    if (entry.state === "starting" || entry.state === "running") {
+      return entry.state === "running" ? "connected" : "skipped";
+    }
+
+    entry.state = "starting";
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<"timed-out">((resolve) => {
       timer = setTimeout(() => resolve("timed-out"), STARTUP_AGENT_SETTLE_TIMEOUT_MS);
     });
+    const startup = entry.slot.start().then(
+      (identity) => {
+        entry.state = "running";
+        this.runtimeProviderRepairAttempts.delete(entry.slot.agentId);
+        this.output.check(true, `${entry.name}: connected`, `agent: ${identity.displayName ?? identity.agentId}`);
+        return "connected" as const;
+      },
+      (error: unknown) => this.settleStartupOutcome(entry, error),
+    );
     try {
       const outcome = await Promise.race([startup, deadline]);
-      if (outcome === "timed-out") {
-        // The startup promise is still pending; consume a late rejection so it
-        // cannot surface as an unhandled rejection after the slot was released.
-        void startup.catch(() => undefined);
-        this.output.status("⚠️", `${entry.name}: startup timed out; continuing`);
-      }
-      return outcome;
+      if (outcome !== "timed-out") return outcome;
+      this.output.status("⚠️", `${entry.name}: startup timed out; continuing`);
+      // Stop the slot before releasing: the teardown aborts the bind and
+      // unbinds the agent, so a late reply cannot resume bring-up after
+      // the slot is handed to a queued agent.
+      await entry.slot.stop("startup timed out").catch(() => undefined);
+      return "timed-out";
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
+  }
+
+  private settleStartupOutcome(entry: AgentEntry, error: unknown): AgentStartResult {
+    if (isAgentSuspendedBindError(error)) {
+      entry.state = "suspended-skipped";
+      this.output.status("•", `${entry.name}: skipped (suspended)`);
+      return "skipped";
+    }
+    entry.state = "failed";
+    const msg = error instanceof Error ? error.message : String(error);
+    this.output.check(false, `${entry.name}: connection failed`, msg);
+    return "failed";
   }
 
   private async startAgentEntry(entry: AgentEntry): Promise<AgentStartResult> {
@@ -915,15 +943,7 @@ export class ClientRuntime {
       this.output.check(true, `${entry.name}: connected`, `agent: ${identity.displayName ?? identity.agentId}`);
       return "connected";
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (isAgentSuspendedBindError(error)) {
-        entry.state = "suspended-skipped";
-        this.output.status("•", `${entry.name}: skipped (suspended)`);
-        return "skipped";
-      }
-      entry.state = "failed";
-      this.output.check(false, `${entry.name}: connection failed`, msg);
-      return "failed";
+      return this.settleStartupOutcome(entry, error);
     }
   }
 }
