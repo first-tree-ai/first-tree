@@ -283,11 +283,19 @@ async function expectedIndexDef(
 ): Promise<{ unique: boolean; tail: string }> {
   probeCounter += 1;
   const suffix = `__ft_probe_${probeCounter}`;
-  const tempTable = quoteIdentifier(`ft_probe_table_${suffix}`);
+  const tempTableName = `ft_probe_table_${suffix}`;
+  const tempTable = quoteIdentifier(tempTableName);
   const probeIndex = `ft_probe_index_${suffix}`;
   const tableName = `${quoteIdentifier(qualified.table.schema)}.${quoteIdentifier(qualified.table.name)}`;
+  // Set only after CREATE TEMP TABLE succeeds: a failed probe must not issue
+  // any DROP, and an unqualified DROP could hit a persistent table of that name.
+  let created = false;
+  let result: { unique: boolean; tail: string } | undefined;
+  let primaryError: unknown;
+  let cleanupError: unknown;
   try {
     await client.unsafe(`CREATE TEMP TABLE ${tempTable} (LIKE ${tableName})`);
+    created = true;
     await client.unsafe(
       `CREATE ${target.unique ? "UNIQUE " : ""}INDEX ${probeIndex} ON ${tempTable} ${target.tail}`.trim(),
     );
@@ -300,10 +308,23 @@ async function expectedIndexDef(
     if (!parsed) {
       throw new Error(`cannot render the expected definition of index "${target.name}" via PostgreSQL`);
     }
-    return parsed;
+    result = parsed;
+  } catch (error) {
+    primaryError = error;
   } finally {
-    await client.unsafe(`DROP TABLE IF EXISTS ${tempTable}`);
+    if (created) {
+      try {
+        await client.unsafe(`DROP TABLE IF EXISTS pg_temp.${quoteIdentifier(tempTableName)}`);
+      } catch (error) {
+        cleanupError = error;
+      }
+    }
   }
+
+  if (primaryError) throw primaryError;
+  if (cleanupError) throw cleanupError;
+  if (!result) throw new Error(`cannot render the expected definition of index "${target.name}" via PostgreSQL`);
+  return result;
 }
 
 function sameIndexDefinition(
@@ -353,7 +374,6 @@ async function validateIndexes(
   client: PostgresClient,
   fileName: string,
   targets: IndexDefinition[],
-  preexisting: Map<string, IndexRow | undefined>,
 ): Promise<string[]> {
   const problems: string[] = [];
   const seen = new Set<string>();
@@ -374,26 +394,34 @@ async function validateIndexes(
         `index "${target.name}" is invalid (indisvalid=${row.indisvalid}, indisready=${row.indisready}) ` +
           `(file "${fileName}" not recorded)`,
       );
-    } else {
-      const earlier = preexisting.get(indexKey(target));
-      // Only an index that already existed and was valid before this file ran
-      // can have been skipped by CREATE INDEX IF NOT EXISTS. An index this run
-      // (re)created is correct by construction, and Postgres may render its SQL
-      // differently (extra parentheses, quoted option values).
-      if (earlier && isUsableIndex(earlier)) {
-        const expected = await expectedIndexDef(client, target, qualified);
-        const actual = findIndexDefTail(row.indexDef);
-        if (!actual || !sameIndexDefinition(expected, actual)) {
-          throw new Error(
-            `index "${target.name}" on table "${target.table.schema}.${target.table.name}" already exists with a ` +
-              `different definition (expected "${expected.tail}"${expected.unique ? " UNIQUE" : " (not unique)"}, ` +
-              `actual "${row.indexDef}"); file "${fileName}" was not recorded`,
-          );
-        }
-      }
     }
   }
   return problems;
+}
+
+async function assertPreexistingDefinitions(
+  client: PostgresClient,
+  fileName: string,
+  targets: Array<{ definition: IndexDefinition; qualified: QualifiedIndexTarget }>,
+  preexisting: Map<string, IndexRow | undefined>,
+): Promise<void> {
+  for (const target of targets) {
+    const key = indexKey(target.definition);
+    const earlier = preexisting.get(key);
+    if (!earlier || !isUsableIndex(earlier)) continue;
+    // CREATE INDEX IF NOT EXISTS silently skips an existing index, and an
+    // explicit replacement DROP would remove it before the post-run check.
+    // Compare first so a mismatch leaves every object untouched.
+    const expected = await expectedIndexDef(client, target.definition, target.qualified);
+    const actual = findIndexDefTail(earlier.indexDef);
+    if (!actual || !sameIndexDefinition(expected, actual)) {
+      throw new Error(
+        `index "${target.definition.name}" on table "${target.qualified.table.schema}.${target.qualified.table.name}" already exists with a ` +
+          `different definition (expected "${expected.tail}"${expected.unique ? " UNIQUE" : " (not unique)"}, ` +
+          `actual "${earlier.indexDef}"); file "${fileName}" was not recorded before any forward DDL`,
+      );
+    }
+  }
 }
 
 function indexKey(target: IndexTarget): string {
@@ -423,6 +451,11 @@ async function applyConcurrentIndexFile(client: PostgresClient, fileName: string
       throw new Error(`Concurrent index migration "${fileName}" failed: ${errorMessage(error)}`, { cause: error });
     }
   }
+  try {
+    await assertPreexistingDefinitions(client, fileName, targets, preexisting);
+  } catch (error) {
+    throw new Error(`Concurrent index migration "${fileName}" failed: ${errorMessage(error)}`, { cause: error });
+  }
 
   for (let attempt = 1; attempt <= MAX_INDEX_ATTEMPTS; attempt += 1) {
     for (const step of steps) {
@@ -442,7 +475,6 @@ async function applyConcurrentIndexFile(client: PostgresClient, fileName: string
         client,
         fileName,
         targets.map((target) => target.definition),
-        preexisting,
       );
     } catch (error) {
       throw new Error(`Concurrent index migration "${fileName}" failed: ${errorMessage(error)}`, { cause: error });

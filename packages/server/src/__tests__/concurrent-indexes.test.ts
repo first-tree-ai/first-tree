@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import postgres from "postgres";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   parseConcurrentIndexMigration,
   parseCreateIndexTarget,
@@ -27,6 +27,10 @@ function requireDatabaseUrl(): string {
 
 function writeMigration(directory: string, name: string, lines: string[]): void {
   writeFileSync(join(directory, name), lines.join("\n"), "utf-8");
+}
+
+function quoteIdent(identifier: string): string {
+  return `"${identifier.replace(/"/g, '""')}"`;
 }
 
 describe("parseCreateIndexTarget", () => {
@@ -109,6 +113,16 @@ describe("concurrent index migration lane", () => {
       [name],
     );
     return rows[0];
+  }
+
+  async function queryIndexDefinition(name: string): Promise<string | undefined> {
+    const rows = await admin.unsafe<Array<{ indexDef: string }>>(
+      `SELECT pg_get_indexdef(c.oid) AS "indexDef"
+       FROM pg_class c
+       WHERE c.relname = $1`,
+      [name],
+    );
+    return rows[0]?.indexDef;
   }
 
   beforeEach(async () => {
@@ -436,6 +450,115 @@ describe("concurrent index migration lane", () => {
       /Concurrent index migration "0001_view_qualified\.sql" failed: cannot create index on relation "columns"/,
     );
     expect(await queryIndex("idx_concurrent_view_qualified")).toBeUndefined();
+  });
+
+  it("preserves an existing mismatched index when a replacement file drops it first", async () => {
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_replace" ON public.${TABLE} ("b")`);
+    writeMigration(directory, "0001_replacement_mismatch.sql", [
+      'DROP INDEX CONCURRENTLY IF EXISTS public."idx_concurrent_replace";',
+      "--> statement-breakpoint",
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_replace" ON public.${TABLE} ("a");`,
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
+      /Concurrent index migration "0001_replacement_mismatch\.sql" failed: index "idx_concurrent_replace" on table "public\.concurrent_indexes_test" already exists with a different definition.*before any forward DDL/,
+    );
+    expect(await queryIndex("idx_concurrent_replace")).toMatchObject({ indisvalid: true, indisready: true });
+    expect(await queryIndexDefinition("idx_concurrent_replace")).toContain("USING btree (b)");
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_replacement_mismatch.sql'",
+    );
+    expect(ledger).toHaveLength(0);
+  });
+
+  it("runs the replacement preflight before the runbook's CREATE-then-DROP order", async () => {
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_replace" ON public.${TABLE} ("b")`);
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_replace_old" ON public.${TABLE} ("c")`);
+    writeMigration(directory, "0001_runbook_replacement.sql", [
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_replace" ON public.${TABLE} ("a");`,
+      "--> statement-breakpoint",
+      'DROP INDEX CONCURRENTLY IF EXISTS public."idx_concurrent_replace_old";',
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
+      /Concurrent index migration "0001_runbook_replacement\.sql" failed: index "idx_concurrent_replace" on table "public\.concurrent_indexes_test" already exists with a different definition.*before any forward DDL/,
+    );
+    expect(await queryIndexDefinition("idx_concurrent_replace")).toContain("USING btree (b)");
+    expect(await queryIndexDefinition("idx_concurrent_replace_old")).toContain("USING btree (c)");
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_runbook_replacement.sql'",
+    );
+    expect(ledger).toHaveLength(0);
+  });
+
+  it("does not drop a same-named persistent table when CREATE TEMP TABLE fails", async () => {
+    const databaseUrl = new URL(requireDatabaseUrl());
+    const databaseName = decodeURIComponent(databaseUrl.pathname.slice(1));
+    const role = "ft_probe_no_select";
+    const rolePassword = "ft-probe-test-password";
+    const limitedUrl = `${databaseUrl.protocol}//${role}:${rolePassword}@${databaseUrl.host}${databaseUrl.pathname}`;
+    let persistentName: string | undefined;
+
+    try {
+      await admin.unsafe(`REASSIGN OWNED BY ${role} TO CURRENT_USER`).catch(() => undefined);
+      await admin.unsafe(`DROP OWNED BY ${role}`).catch(() => undefined);
+      await admin.unsafe(`DROP ROLE IF EXISTS ${role}`);
+      await admin.unsafe(`CREATE ROLE ${role} LOGIN PASSWORD '${rolePassword}'`);
+      await admin.unsafe(`GRANT CONNECT, CREATE, TEMP ON DATABASE ${databaseName} TO ${role}`);
+      await admin.unsafe(`GRANT USAGE, CREATE ON SCHEMA public TO ${role}`);
+      await admin.unsafe(`GRANT USAGE, CREATE ON SCHEMA drizzle TO ${role}`);
+      await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_probe_fail" ON public.${TABLE} ("a")`);
+      writeMigration(directory, "0001_temp_failure.sql", [
+        `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_probe_fail" ON public.${TABLE} ("a");`,
+      ]);
+
+      vi.resetModules();
+      vi.doMock("postgres", () => ({
+        default: (url: string, options?: Parameters<typeof postgres>[1]) => {
+          const client = postgres(url, options);
+          return new Proxy(client, {
+            get(target, property) {
+              if (property !== "unsafe") return Reflect.get(target, property);
+              return async (
+                query: string,
+                parameters?: Parameters<typeof postgres>[1] extends never ? never : unknown[],
+              ) => {
+                const match = /^CREATE\s+TEMP\s+TABLE\s+("(?:[^"]|"")+")/i.exec(query.trim());
+                if (match?.[1] && !persistentName) {
+                  persistentName = match[1].slice(1, -1).replace(/""/g, '"');
+                  await admin.unsafe(`CREATE TABLE public.${quoteIdent(persistentName)} (id integer)`);
+                  await admin.unsafe(`ALTER TABLE public.${quoteIdent(persistentName)} OWNER TO ${role}`);
+                }
+                return target.unsafe(query, parameters as never);
+              };
+            },
+          });
+        },
+      }));
+      const { runConcurrentIndexMigrations: runWithProbeFailure } = await import("../db/concurrent-indexes.js");
+
+      await expect(runWithProbeFailure(limitedUrl, { directory, lockTimeoutMs: 5_000 })).rejects.toThrow(
+        /Concurrent index migration "0001_temp_failure\.sql" failed: permission denied for table/,
+      );
+      expect(persistentName).toBe("ft_probe_table___ft_probe_1");
+      const persistent = await admin.unsafe<Array<{ exists: boolean }>>(
+        `SELECT to_regclass('public.${quoteIdent(persistentName ?? "")}') IS NOT NULL AS exists`,
+      );
+      expect(persistent[0]?.exists).toBe(true);
+      const ledger = await admin.unsafe<Array<{ name: string }>>(
+        "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_temp_failure.sql'",
+      );
+      expect(ledger).toHaveLength(0);
+    } finally {
+      vi.doUnmock("postgres");
+      vi.resetModules();
+      await admin.unsafe(`REASSIGN OWNED BY ${role} TO CURRENT_USER`).catch(() => undefined);
+      await admin.unsafe(`DROP OWNED BY ${role}`).catch(() => undefined);
+      if (persistentName) {
+        await admin.unsafe(`DROP TABLE IF EXISTS public.${quoteIdent(persistentName)}`);
+      }
+      await admin.unsafe(`DROP ROLE IF EXISTS ${role}`);
+    }
   });
 
   it("throws and leaves the file unrecorded when a created index stays invalid", async () => {

@@ -66,13 +66,16 @@ DROP INDEX CONCURRENTLY IF EXISTS public."idx_example";
   table is never treated as the target.
 - `CREATE INDEX IF NOT EXISTS` silently skips an existing index without
   comparing its definition, so a **valid** same-named index on the target table
-  is a second false-success path. Before recording the file, the runner asks
-  PostgreSQL to render the migration's expected definition (on an empty `LIKE`
-  temp table) and compares it with `pg_get_indexdef` of the existing index:
-  different keys, uniqueness, method, predicate, or options fail closed with
-  the index name, table, and file name, and the file stays unrecorded. Only
-  indexes that were already valid before the file ran are compared; an index
-  this run (re)created is validated by the checks below instead.
+  is a second false-success path. **Before running any forward DDL in the file**
+  (including an explicit replacement `DROP`), the runner asks PostgreSQL to
+  render the migration's expected definition (on an empty `LIKE` temp table)
+  and compares it with `pg_get_indexdef` of the existing index: different keys,
+  uniqueness, method, predicate, or options fail closed with the index name,
+  table, and file name, and the file stays unrecorded. The mismatch is detected
+  before any old index is dropped, so a failed replacement cannot leave the
+  target without its prior index. Only indexes that were already valid before
+  the file ran are compared; an index this run (re)created is validated by the
+  checks below instead.
 - After the file runs, every parsed index must exist with `indisvalid = true`
   and `indisready = true`. An invalid or missing index is retried once; if it
   is still invalid, the run fails with the index name and file name and leaves
@@ -135,6 +138,11 @@ JOIN pg_class c ON c.oid = i.indexrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relname = 'idx_example';
 ```
+
+The temporary probe table is created as `pg_temp.<generated name>`; the runner
+only drops a probe table after that exact `CREATE TEMP TABLE` succeeded, and
+always addresses cleanup as `pg_temp.<generated name>`, never through
+`search_path`.
 
 Then drop it outside a transaction (`DROP INDEX CONCURRENTLY IF EXISTS public."idx_example";`)
 and rerun `apply`. Because the failed file was not recorded in the ledger, the
