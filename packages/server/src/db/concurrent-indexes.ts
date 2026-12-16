@@ -25,13 +25,21 @@ const MAX_INDEX_ATTEMPTS = 2;
 
 const IDENTIFIER_PATTERN = `(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`;
 const CREATE_INDEX_PATTERN = new RegExp(
-  String.raw`^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(${IDENTIFIER_PATTERN})\s+ON\s+(?:ONLY\s+)?(?:(${IDENTIFIER_PATTERN})\s*\.\s*)?(${IDENTIFIER_PATTERN})`,
+  String.raw`^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(${IDENTIFIER_PATTERN})\s+ON\s+(?:ONLY\s+)?(?:(${IDENTIFIER_PATTERN})\s*\.\s*)?(${IDENTIFIER_PATTERN})`,
   "i",
 );
 
 type PostgresClient = ReturnType<typeof postgres>;
 type IndexTarget = { name: string; table: { schema?: string; name: string } };
-type IndexRow = { name: string; tableSchema: string; indisvalid: boolean; indisready: boolean };
+type IndexDefinition = IndexTarget & { unique: boolean; tail: string };
+type IndexRow = {
+  name: string;
+  tableSchema: string;
+  indisvalid: boolean;
+  indisready: boolean;
+  indexDef: string;
+};
+let probeCounter = 0;
 
 export type ConcurrentIndexMigrationOptions = {
   /** Override the advisory-lock timeout. Default 15s. */
@@ -133,14 +141,23 @@ function isCommentOrEmpty(statement: string): boolean {
 }
 
 export function parseCreateIndexTarget(statement: string): IndexTarget | undefined {
-  const match = CREATE_INDEX_PATTERN.exec(stripSqlComments(statement));
+  const parsed = parseIndexDefinition(statement);
+  if (!parsed) return undefined;
+  return { name: parsed.name, table: parsed.table };
+}
+
+function parseIndexDefinition(statement: string): IndexDefinition | undefined {
+  const stripped = stripSqlComments(statement);
+  const match = CREATE_INDEX_PATTERN.exec(stripped);
   if (!match) return undefined;
-  const nameToken = match[1];
-  const tableSchemaToken = match[2];
-  const tableNameToken = match[3];
+  const nameToken = match[2];
+  const tableSchemaToken = match[3];
+  const tableNameToken = match[4];
   if (!nameToken || !tableNameToken) return undefined;
   return {
     name: decodeIdentifier(nameToken),
+    unique: Boolean(match[1]),
+    tail: stripped.slice(match[0].length).trim().replace(/;\s*$/, ""),
     table: {
       name: decodeIdentifier(tableNameToken),
       ...(tableSchemaToken ? { schema: decodeIdentifier(tableSchemaToken) } : {}),
@@ -234,52 +251,77 @@ async function fetchAppliedNames(client: PostgresClient): Promise<Set<string>> {
   return new Set(rows.map((row) => row.name));
 }
 
-async function resolveTableSchema(client: PostgresClient, target: IndexTarget["table"]): Promise<string> {
-  if (target.schema) {
-    const rows = await client.unsafe<Array<{ schema: string }>>(
-      `SELECT n.nspname AS schema
-       FROM pg_class c
-       JOIN pg_namespace n ON n.oid = c.relnamespace
-       WHERE c.relname = $1 AND n.nspname = $2 AND c.relkind IN ('r', 'p')`,
-      [target.name, target.schema],
-    );
-    if (rows.length === 0) {
-      throw new Error(`table "${target.schema}.${target.name}" does not exist`);
-    }
-    return target.schema;
-  }
+type QualifiedIndexTarget = IndexTarget & { table: { schema: string; name: string } };
 
-  const rows = await client.unsafe<Array<{ schema: string }>>(
-    `SELECT n.nspname AS schema
-     FROM pg_class c
-     JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE c.relname = $1 AND c.relkind IN ('r', 'p') AND n.nspname <> 'pg_catalog' AND n.nspname NOT LIKE 'pg_toast%'
-     ORDER BY n.nspname`,
-    [target.name],
-  );
-  const schemas = rows.map((row) => row.schema);
-  if (schemas.length === 0) {
-    throw new Error(`table "${target.name}" does not exist`);
-  }
-  if (schemas.length > 1) {
+function requireQualifiedTable(target: IndexTarget, fileName: string): QualifiedIndexTarget {
+  if (!target.table.schema) {
     throw new Error(
-      `table "${target.name}" exists in multiple schemas (${schemas.join(", ")}); ` +
-        "qualify the table name in the migration file",
+      `Concurrent index migration "${fileName}" targets unqualified table "${target.table.name}" for index ` +
+        `"${target.name}"; qualify it as schema.table (for example public.${target.table.name})`,
     );
   }
-  return schemas[0] ?? "";
+  return { ...target, table: { schema: target.table.schema, name: target.table.name } };
 }
 
-async function findIndex(client: PostgresClient, target: IndexTarget): Promise<IndexRow | undefined> {
-  const tableSchema = await resolveTableSchema(client, target.table);
+function findIndexDefTail(clientIndexDef: string): { unique: boolean; tail: string } | undefined {
+  const stripped = stripSqlComments(clientIndexDef);
+  const match = CREATE_INDEX_PATTERN.exec(stripped);
+  if (!match) return undefined;
+  return { unique: Boolean(match[1]), tail: stripped.slice(match[0].length).trim() };
+}
+
+/**
+ * Ask PostgreSQL to render the migration's expected index definition instead
+ * of normalizing file text by hand. The probe index is built on an empty
+ * `LIKE` temp table (same column names/types, no indexes), so the resulting
+ * `pg_get_indexdef()` text is directly comparable to the real table's index.
+ */
+async function expectedIndexDef(
+  client: PostgresClient,
+  target: IndexDefinition,
+  qualified: QualifiedIndexTarget,
+): Promise<{ unique: boolean; tail: string }> {
+  probeCounter += 1;
+  const suffix = `__ft_probe_${probeCounter}`;
+  const tempTable = quoteIdentifier(`ft_probe_table_${suffix}`);
+  const probeIndex = `ft_probe_index_${suffix}`;
+  const tableName = `${quoteIdentifier(qualified.table.schema)}.${quoteIdentifier(qualified.table.name)}`;
+  try {
+    await client.unsafe(`CREATE TEMP TABLE ${tempTable} (LIKE ${tableName})`);
+    await client.unsafe(
+      `CREATE ${target.unique ? "UNIQUE " : ""}INDEX ${probeIndex} ON ${tempTable} ${target.tail}`.trim(),
+    );
+    const rows = await client.unsafe<Array<{ indexDef: string }>>(
+      `SELECT pg_get_indexdef($1::regclass) AS "indexDef"`,
+      [probeIndex],
+    );
+    const indexDef = rows[0]?.indexDef;
+    const parsed = indexDef ? findIndexDefTail(indexDef) : undefined;
+    if (!parsed) {
+      throw new Error(`cannot render the expected definition of index "${target.name}" via PostgreSQL`);
+    }
+    return parsed;
+  } finally {
+    await client.unsafe(`DROP TABLE IF EXISTS ${tempTable}`);
+  }
+}
+
+function sameIndexDefinition(
+  expected: { unique: boolean; tail: string },
+  actual: { unique: boolean; tail: string },
+): boolean {
+  return expected.unique === actual.unique && expected.tail === actual.tail;
+}
+
+async function findIndex(client: PostgresClient, target: QualifiedIndexTarget): Promise<IndexRow | undefined> {
   const rows = await client.unsafe<IndexRow[]>(
-    `SELECT ic.relname AS name, tn.nspname AS "tableSchema", i.indisvalid, i.indisready
+    `SELECT ic.relname AS name, tn.nspname AS "tableSchema", i.indisvalid, i.indisready, pg_get_indexdef(i.indexrelid) AS "indexDef"
      FROM pg_index i
      JOIN pg_class tc ON tc.oid = i.indrelid
      JOIN pg_namespace tn ON tn.oid = tc.relnamespace
      JOIN pg_class ic ON ic.oid = i.indexrelid
      WHERE tc.relname = $1 AND tn.nspname = $2 AND ic.relname = $3`,
-    [target.table.name, tableSchema, target.name],
+    [target.table.name, target.table.schema, target.name],
   );
   const row = rows[0];
   if (!row) return undefined;
@@ -288,6 +330,7 @@ async function findIndex(client: PostgresClient, target: IndexTarget): Promise<I
     tableSchema: row.tableSchema,
     indisvalid: Boolean(row.indisvalid),
     indisready: Boolean(row.indisready),
+    indexDef: row.indexDef,
   };
 }
 
@@ -299,31 +342,62 @@ function quoteIdentifier(identifier: string): string {
   return `"${identifier.replace(/"/g, '""')}"`;
 }
 
-async function dropInvalidIndexIfPresent(client: PostgresClient, target: IndexTarget): Promise<void> {
+async function dropInvalidIndexIfPresent(client: PostgresClient, target: QualifiedIndexTarget): Promise<void> {
   const existing = await findIndex(client, target);
   if (!existing || isUsableIndex(existing)) return;
   const qualifiedName = `${quoteIdentifier(existing.tableSchema)}.${quoteIdentifier(existing.name)}`;
   await client.unsafe(`DROP INDEX CONCURRENTLY IF EXISTS ${qualifiedName}`);
 }
 
-async function validateIndexes(client: PostgresClient, targets: IndexTarget[]): Promise<string[]> {
+async function validateIndexes(
+  client: PostgresClient,
+  fileName: string,
+  targets: IndexDefinition[],
+  preexisting: Map<string, IndexRow | undefined>,
+): Promise<string[]> {
   const problems: string[] = [];
   const seen = new Set<string>();
   for (const target of targets) {
-    const key = `${target.name}\u0000${target.table.schema ?? ""}\u0000${target.table.name}`;
+    const key = indexKey(target);
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const row = await findIndex(client, target);
+    const qualified = requireQualifiedTable(target, fileName);
+    const row = await findIndex(client, qualified);
     if (!row) {
       problems.push(
-        `index "${target.name}" is missing on table "${target.table.schema ? `${target.table.schema}.` : ""}${target.table.name}" after migration`,
+        `index "${target.name}" is missing on table "${target.table.schema}.${target.table.name}" after migration ` +
+          `(file "${fileName}" not recorded)`,
       );
     } else if (!isUsableIndex(row)) {
-      problems.push(`index "${target.name}" is invalid (indisvalid=${row.indisvalid}, indisready=${row.indisready})`);
+      problems.push(
+        `index "${target.name}" is invalid (indisvalid=${row.indisvalid}, indisready=${row.indisready}) ` +
+          `(file "${fileName}" not recorded)`,
+      );
+    } else {
+      const earlier = preexisting.get(indexKey(target));
+      // Only an index that already existed and was valid before this file ran
+      // can have been skipped by CREATE INDEX IF NOT EXISTS. An index this run
+      // (re)created is correct by construction, and Postgres may render its SQL
+      // differently (extra parentheses, quoted option values).
+      if (earlier && isUsableIndex(earlier)) {
+        const expected = await expectedIndexDef(client, target, qualified);
+        const actual = findIndexDefTail(row.indexDef);
+        if (!actual || !sameIndexDefinition(expected, actual)) {
+          throw new Error(
+            `index "${target.name}" on table "${target.table.schema}.${target.table.name}" already exists with a ` +
+              `different definition (expected "${expected.tail}"${expected.unique ? " UNIQUE" : " (not unique)"}, ` +
+              `actual "${row.indexDef}"); file "${fileName}" was not recorded`,
+          );
+        }
+      }
     }
   }
   return problems;
+}
+
+function indexKey(target: IndexTarget): string {
+  return `${target.name}\u0000${target.table.schema}\u0000${target.table.name}`;
 }
 
 function errorMessage(error: unknown): string {
@@ -334,15 +408,27 @@ async function applyConcurrentIndexFile(client: PostgresClient, fileName: string
   const migration = parseConcurrentIndexMigration(fileName, sql);
   const steps = migration.statements.map((statement) => ({
     sql: statement,
-    target: parseCreateIndexTarget(statement),
+    target: parseIndexDefinition(statement),
   }));
-  const targets = steps.flatMap((step) => (step.target ? [step.target] : []));
+  const targets: Array<{ definition: IndexDefinition; qualified: QualifiedIndexTarget }> = steps.flatMap((step) =>
+    step.target ? [{ definition: step.target, qualified: requireQualifiedTable(step.target, fileName) }] : [],
+  );
+  const preexisting = new Map<string, IndexRow | undefined>();
+  for (const target of targets) {
+    const key = indexKey(target.definition);
+    if (preexisting.has(key)) continue;
+    try {
+      preexisting.set(key, await findIndex(client, target.qualified));
+    } catch (error) {
+      throw new Error(`Concurrent index migration "${fileName}" failed: ${errorMessage(error)}`, { cause: error });
+    }
+  }
 
   for (let attempt = 1; attempt <= MAX_INDEX_ATTEMPTS; attempt += 1) {
     for (const step of steps) {
       try {
         if (step.target) {
-          await dropInvalidIndexIfPresent(client, step.target);
+          await dropInvalidIndexIfPresent(client, requireQualifiedTable(step.target, fileName));
         }
         await client.unsafe(step.sql);
       } catch (error) {
@@ -352,7 +438,12 @@ async function applyConcurrentIndexFile(client: PostgresClient, fileName: string
 
     let problems: string[];
     try {
-      problems = await validateIndexes(client, targets);
+      problems = await validateIndexes(
+        client,
+        fileName,
+        targets.map((target) => target.definition),
+        preexisting,
+      );
     } catch (error) {
       throw new Error(`Concurrent index migration "${fileName}" failed: ${errorMessage(error)}`, { cause: error });
     }
@@ -415,6 +506,10 @@ export async function rollbackConcurrentIndexMigration(
   }
   if (migration.rollbackStatements.length === 0) {
     throw new Error(`Concurrent index migration "${fileName}" has no rollback statements`);
+  }
+  for (const statement of migration.statements) {
+    const target = parseIndexDefinition(statement);
+    if (target) requireQualifiedTable(target, fileName);
   }
 
   await withAdvisoryLock(databaseUrl, options, async (client) => {

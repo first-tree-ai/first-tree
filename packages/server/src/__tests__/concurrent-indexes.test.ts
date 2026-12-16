@@ -15,6 +15,7 @@ const TABLE = "concurrent_indexes_test";
 const OTHER_TABLE = "concurrent_indexes_other_test";
 const OTHER_SCHEMA = "concurrent_indexes_other_schema";
 const VIEW_ONLY_TABLE = "columns";
+const OFF_PATH_TABLE = "concurrent_indexes_off_path";
 
 function requireDatabaseUrl(): string {
   const url = process.env.DATABASE_URL;
@@ -103,6 +104,7 @@ describe("concurrent index migration lane", () => {
       `SELECT i.indisvalid, i.indisready
        FROM pg_index i
        JOIN pg_class c ON c.oid = i.indexrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
        WHERE c.relname = $1`,
       [name],
     );
@@ -117,9 +119,10 @@ describe("concurrent index migration lane", () => {
     await admin.unsafe(`DROP TABLE IF EXISTS ${OTHER_TABLE} CASCADE`);
     await admin.unsafe(`DROP TABLE IF EXISTS ${VIEW_ONLY_TABLE} CASCADE`);
     await admin.unsafe(`DROP SCHEMA IF EXISTS ${OTHER_SCHEMA} CASCADE`);
-    await admin.unsafe(`CREATE TABLE ${TABLE} (id serial PRIMARY KEY, a int, b int)`);
+    await admin.unsafe(`CREATE TABLE ${TABLE} (id serial PRIMARY KEY, a int, b int, c text)`);
     await admin.unsafe(`CREATE TABLE ${OTHER_TABLE} (id serial PRIMARY KEY, a int, b int)`);
     await admin.unsafe(`CREATE SCHEMA ${OTHER_SCHEMA}`);
+    await admin.unsafe(`CREATE TABLE ${OTHER_SCHEMA}.${OFF_PATH_TABLE} (id serial PRIMARY KEY, a int, b int)`);
     await admin.unsafe("DROP TABLE IF EXISTS drizzle.__concurrent_index_migrations");
   });
 
@@ -135,11 +138,11 @@ describe("concurrent index migration lane", () => {
 
   it("applies pending files in filename order and records them in the ledger", async () => {
     writeMigration(directory, "0002_b.sql", [
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_b" ON "concurrent_indexes_test" ("b");',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_b" ON public.concurrent_indexes_test ("b");',
     ]);
     writeMigration(directory, "0001_a.sql", [
       "-- first file",
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_a" ON "concurrent_indexes_test" ("a");',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_a" ON public.concurrent_indexes_test ("a");',
     ]);
     writeFileSync(join(directory, "notes.txt"), "ignored");
 
@@ -157,7 +160,7 @@ describe("concurrent index migration lane", () => {
 
   it("skips files already recorded in the ledger", async () => {
     writeMigration(directory, "0001_once.sql", [
-      'CREATE INDEX CONCURRENTLY "idx_concurrent_once" ON "concurrent_indexes_test" ("a");',
+      'CREATE INDEX CONCURRENTLY "idx_concurrent_once" ON public.concurrent_indexes_test ("a");',
     ]);
 
     const first = await runConcurrentIndexMigrations(requireDatabaseUrl(), { directory });
@@ -170,7 +173,7 @@ describe("concurrent index migration lane", () => {
 
   it("waits for the migration advisory lock and releases it after the run", async () => {
     writeMigration(directory, "0001_lock.sql", [
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_lock" ON "concurrent_indexes_test" ("a");',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_lock" ON public.concurrent_indexes_test ("a");',
     ]);
 
     const databaseUrl = requireDatabaseUrl();
@@ -203,7 +206,7 @@ describe("concurrent index migration lane", () => {
 
   it("times out with a contention error when the migration advisory lock stays held", async () => {
     writeMigration(directory, "0001_blocked.sql", [
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_blocked" ON "concurrent_indexes_test" ("a");',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_blocked" ON public.concurrent_indexes_test ("a");',
     ]);
 
     const databaseUrl = requireDatabaseUrl();
@@ -287,29 +290,141 @@ describe("concurrent index migration lane", () => {
     expect(ledger).toHaveLength(0);
   });
 
-  it("requires a qualified table name when the same table name exists in multiple schemas", async () => {
+  it("fails closed on an unqualified table name before running any cleanup", async () => {
     await admin.unsafe(`CREATE TABLE ${OTHER_SCHEMA}.${TABLE} (id serial PRIMARY KEY, a int, b int)`);
+    await admin.unsafe(`INSERT INTO ${TABLE} (a) VALUES (1), (1)`);
+    await expect(
+      admin.unsafe(`CREATE UNIQUE INDEX CONCURRENTLY "idx_concurrent_ambiguous" ON ${TABLE} ("a")`),
+    ).rejects.toThrow(/could not create unique index|duplicate key/);
+    expect(await queryIndex("idx_concurrent_ambiguous")).toMatchObject({ indisvalid: false });
+
     writeMigration(directory, "0001_ambiguous.sql", [
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_ambiguous" ON "concurrent_indexes_test" ("a");',
+      'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_ambiguous" ON "concurrent_indexes_test" ("a");',
     ]);
 
     await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
-      /table "concurrent_indexes_test" exists in multiple schemas.*qualify the table name/,
+      /Concurrent index migration "0001_ambiguous\.sql".*unqualified table "concurrent_indexes_test".*qualify it as schema\.table/,
     );
-    expect(await queryIndex("idx_concurrent_ambiguous")).toBeUndefined();
+    // The invalid index is a cleanup candidate; fail-closed must leave it untouched.
+    expect(await queryIndex("idx_concurrent_ambiguous")).toMatchObject({ indisvalid: false });
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_ambiguous.sql'",
+    );
+    expect(ledger).toHaveLength(0);
   });
 
-  it("ignores same-named views when resolving an unqualified table", async () => {
-    await admin.unsafe(`CREATE TABLE ${VIEW_ONLY_TABLE} (id serial PRIMARY KEY, a int)`);
+  it("fails closed on an unqualified name even when exactly one table matches", async () => {
     writeMigration(directory, "0001_view_ambiguous.sql", [
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_view_ambiguous" ON "columns" ("a");',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_view_ambiguous" ON "concurrent_indexes_other_test" ("a");',
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
+      /unqualified table "concurrent_indexes_other_test".*qualify it as schema\.table/,
+    );
+    expect(await queryIndex("idx_concurrent_view_ambiguous")).toBeUndefined();
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_view_ambiguous.sql'",
+    );
+    expect(ledger).toHaveLength(0);
+  });
+
+  it("does not drop cleanup candidates for an unqualified table outside the search_path", async () => {
+    const offPathTable = `${OTHER_SCHEMA}.${OFF_PATH_TABLE}`;
+    await admin.unsafe(`INSERT INTO ${offPathTable} (a) VALUES (1), (1)`);
+    await expect(
+      admin.unsafe(`CREATE UNIQUE INDEX CONCURRENTLY "idx_concurrent_off_path" ON ${offPathTable} ("a")`),
+    ).rejects.toThrow(/could not create unique index|duplicate key/);
+    expect(await queryIndex("idx_concurrent_off_path")).toMatchObject({ indisvalid: false });
+
+    writeMigration(directory, "0001_off_path.sql", [
+      `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_off_path" ON "${OFF_PATH_TABLE}" ("a");`,
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
+      /Concurrent index migration "0001_off_path\.sql".*unqualified table "concurrent_indexes_off_path".*qualify it as schema\.table/,
+    );
+    expect(await queryIndex("idx_concurrent_off_path")).toMatchObject({ indisvalid: false });
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_off_path.sql'",
+    );
+    expect(ledger).toHaveLength(0);
+  });
+
+  it("fails closed and leaves the file unrecorded when a valid same-named index has different keys", async () => {
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_keys" ON public.${TABLE} ("b")`);
+    writeMigration(directory, "0001_key_mismatch.sql", [
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_keys" ON public.${TABLE} ("a");`,
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
+      /Concurrent index migration "0001_key_mismatch\.sql".*index "idx_concurrent_keys" on table "public\.concurrent_indexes_test" already exists with a different definition \(expected "USING btree \(a\)" \(not unique\), actual .*USING btree \(b\).*file "0001_key_mismatch\.sql" was not recorded/,
+    );
+    expect(await queryIndex("idx_concurrent_keys")).toMatchObject({ indisvalid: true, indisready: true });
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_key_mismatch.sql'",
+    );
+    expect(ledger).toHaveLength(0);
+  });
+
+  it("fails closed and leaves the file unrecorded when a valid same-named index has different uniqueness", async () => {
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_unique" ON public.${TABLE} ("a")`);
+    writeMigration(directory, "0001_uniqueness_mismatch.sql", [
+      `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_unique" ON public.${TABLE} ("a");`,
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
+      /Concurrent index migration "0001_uniqueness_mismatch\.sql".*index "idx_concurrent_unique" on table "public\.concurrent_indexes_test" already exists with a different definition \(expected "USING btree \(a\)" UNIQUE, actual .*CREATE INDEX.*USING btree \(a\).*file "0001_uniqueness_mismatch\.sql" was not recorded/,
+    );
+    expect(await queryIndex("idx_concurrent_unique")).toMatchObject({ indisvalid: true, indisready: true });
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_uniqueness_mismatch.sql'",
+    );
+    expect(ledger).toHaveLength(0);
+  });
+
+  it("records the file when a valid same-named index already matches the definition", async () => {
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_existing" ON public.${TABLE} ("a")`);
+    writeMigration(directory, "0001_existing.sql", [
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_existing" ON public.${TABLE} ("a");`,
     ]);
 
     await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).resolves.toEqual({
-      applied: ["0001_view_ambiguous.sql"],
+      applied: ["0001_existing.sql"],
       skipped: 0,
     });
-    expect(await queryIndex("idx_concurrent_view_ambiguous")).toMatchObject({ indisvalid: true, indisready: true });
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations",
+    );
+    expect(ledger.map((row) => row.name)).toEqual(["0001_existing.sql"]);
+  });
+
+  it("accepts a pre-created partial index whose predicate PostgreSQL re-renders", async () => {
+    await admin.unsafe(
+      `CREATE INDEX CONCURRENTLY "idx_concurrent_partial" ON public.${TABLE} ("a") WHERE "b" IS NOT NULL`,
+    );
+    writeMigration(directory, "0001_partial.sql", [
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_partial" ON public.${TABLE} ("a") WHERE "b" IS NOT NULL;`,
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).resolves.toEqual({
+      applied: ["0001_partial.sql"],
+      skipped: 0,
+    });
+  });
+
+  it("accepts a pre-created predicate index whose string literal PostgreSQL casts", async () => {
+    await admin.unsafe(
+      `CREATE INDEX CONCURRENTLY "idx_concurrent_literal" ON public.${TABLE} ("a") WHERE "c" = 'pending'`,
+    );
+    writeMigration(directory, "0001_literal.sql", [
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_literal" ON public.${TABLE} ("a") ` +
+        `WHERE "c" = 'pending';`,
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).resolves.toEqual({
+      applied: ["0001_literal.sql"],
+      skipped: 0,
+    });
   });
 
   it("does not treat a same-named view as a qualified table", async () => {
@@ -318,14 +433,14 @@ describe("concurrent index migration lane", () => {
     ]);
 
     await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
-      /table "information_schema\.columns" does not exist/,
+      /Concurrent index migration "0001_view_qualified\.sql" failed: cannot create index on relation "columns"/,
     );
     expect(await queryIndex("idx_concurrent_view_qualified")).toBeUndefined();
   });
 
   it("throws and leaves the file unrecorded when a created index stays invalid", async () => {
     writeMigration(directory, "0001_invalid.sql", [
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_bad" ON "concurrent_indexes_test" ("a");',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_bad" ON public.concurrent_indexes_test ("a");',
       "--> statement-breakpoint",
       "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'idx_concurrent_bad'::regclass;",
     ]);
@@ -342,7 +457,7 @@ describe("concurrent index migration lane", () => {
 
   it("runs rollback statements and deletes the ledger row", async () => {
     writeMigration(directory, "0001_rollback.sql", [
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_rb" ON "concurrent_indexes_test" ("a");',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_rb" ON public.concurrent_indexes_test ("a");',
       "-- rollback",
       'DROP INDEX CONCURRENTLY IF EXISTS "idx_concurrent_rb";',
     ]);
@@ -367,7 +482,7 @@ describe("concurrent index migration lane", () => {
 
   it("rejects rollback for an unknown file or a file without a rollback section", async () => {
     writeMigration(directory, "0001_forward_only.sql", [
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_no_rb" ON "concurrent_indexes_test" ("a");',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_no_rb" ON public.concurrent_indexes_test ("a");',
     ]);
 
     await expect(

@@ -22,21 +22,25 @@ Drizzle migration files, `meta/_journal.json`, or `LATEST`.
 - Rollback: a standalone `-- rollback` line starts the optional rollback
   section. `apply` runs only the forward section; `rollback 0001_example.sql` runs only
   the rollback section.
-- Index names: use top-level `CREATE [UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] name ON ...`
+- Index names: use top-level `CREATE [UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] name ON schema.table ...`
   statements with explicit index names and `IF NOT EXISTS` so a rerun after a
-  partial failure resumes cleanly. The runner validates every parsed
-  `CREATE INDEX` target; DO-block/dynamic SQL is not detected.
+  partial failure resumes cleanly. **The table must be schema-qualified**
+  (`public.example_table`, `"my schema"."example table"`); the runner rejects an
+  unqualified table name before it runs any statement or cleanup, because it
+  does not reproduce the session `search_path` resolution PostgreSQL applies to
+  the create statement. The runner validates every parsed `CREATE INDEX` target;
+  DO-block/dynamic SQL is not detected.
 
 Example (template only):
 
 ```sql
 CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_example"
-  ON "example_table" ("column");
+  ON public."example_table" ("column");
 --> statement-breakpoint
-DROP INDEX CONCURRENTLY IF EXISTS "idx_example_old";
+DROP INDEX CONCURRENTLY IF EXISTS public."idx_example_old";
 
 -- rollback
-DROP INDEX CONCURRENTLY IF EXISTS "idx_example";
+DROP INDEX CONCURRENTLY IF EXISTS public."idx_example";
 ```
 
 ## Locking, ledger, and validity checks
@@ -55,12 +59,20 @@ DROP INDEX CONCURRENTLY IF EXISTS "idx_example";
   failure leaves the file unrecorded, so a rerun resumes from the start of
   that file.
 - Before each `CREATE INDEX`, the runner inspects `pg_index` and, if an index
-  with the same name on the statement's `ON [schema.]table` already exists but
+  with the same name on the statement's `ON schema.table` already exists but
   is invalid (`indisvalid` or `indisready` is false), drops that table's index
   with `DROP INDEX CONCURRENTLY IF EXISTS` so the create actually runs. The
   table is resolved through `pg_index.indrelid`; a same-named index on another
-  table is never treated as the target. If an unqualified table name exists in
-  more than one schema, the runner fails and the migration must qualify it.
+  table is never treated as the target.
+- `CREATE INDEX IF NOT EXISTS` silently skips an existing index without
+  comparing its definition, so a **valid** same-named index on the target table
+  is a second false-success path. Before recording the file, the runner asks
+  PostgreSQL to render the migration's expected definition (on an empty `LIKE`
+  temp table) and compares it with `pg_get_indexdef` of the existing index:
+  different keys, uniqueness, method, predicate, or options fail closed with
+  the index name, table, and file name, and the file stays unrecorded. Only
+  indexes that were already valid before the file ran are compared; an index
+  this run (re)created is validated by the checks below instead.
 - After the file runs, every parsed index must exist with `indisvalid = true`
   and `indisready = true`. An invalid or missing index is retried once; if it
   is still invalid, the run fails with the index name and file name and leaves
@@ -124,7 +136,7 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relname = 'idx_example';
 ```
 
-Then drop it outside a transaction (`DROP INDEX CONCURRENTLY IF EXISTS "idx_example";`)
+Then drop it outside a transaction (`DROP INDEX CONCURRENTLY IF EXISTS public."idx_example";`)
 and rerun `apply`. Because the failed file was not recorded in the ledger, the
 rerun starts from that file.
 
