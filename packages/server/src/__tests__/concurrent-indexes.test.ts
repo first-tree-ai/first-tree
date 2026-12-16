@@ -538,7 +538,6 @@ describe("concurrent index migration lane", () => {
       );
       const dropIndexStatements = indexStatements.filter((statement) => /^DROP\s+INDEX\b/i.test(statement));
 
-      console.log(`CONCURRENT INDEX CAPTURED STATEMENTS:\n${statements.join("\n")}`);
       expect(statements.some((statement) => /^CREATE\s+TEMP\s+TABLE\b/i.test(statement))).toBe(true);
       expect(
         statements.some((statement) => /^CREATE\s+(?:UNIQUE\s+)?INDEX\b.*\bON\s+"ft_probe_table_/i.test(statement)),
