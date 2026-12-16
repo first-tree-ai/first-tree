@@ -105,13 +105,15 @@ function anchorSuite(kind: string, aliasedRoot: string, canonicalRoot: string): 
     });
 
     it("keeps refusing a first-use home leaf spelled as a planted link", () => {
-      // Same missing-leaf shape, but the leaf is a planted link: the anchor
-      // canonicalizes to the link target, the helper finds no verified
-      // ancestor strictly above it, and the bootstrap stays refused without
-      // creating anything under the link target.
+      // Same first-use shape, but the home leaf is itself a planted link. The
+      // home is pointed at that link, so the helper is reached; its anchor
+      // canonicalizes onto the link target, no verified ancestor strictly
+      // above the anchor remains, and the original refusal is rethrown
+      // without creating anything under the link target.
       const outside = outsideDir();
       const freshHome = join(aliasedRoot, `ft-anchor-fresh-linked-${randomBytes(4).toString("hex")}`);
       symlinkSync(outside, freshHome);
+      vi.stubEnv("FIRST_TREE_HOME", freshHome);
       try {
         const workspace = join(freshHome, "data", "workspaces", "agent-first-use");
 
