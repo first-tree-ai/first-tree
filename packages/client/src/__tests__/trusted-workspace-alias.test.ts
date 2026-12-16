@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,6 +85,41 @@ function anchorSuite(kind: string, aliasedRoot: string, canonicalRoot: string): 
       expect(() => ensureTrustedWorkspaceRoot(workspace)).not.toThrow();
       expect(realpathSync(workspace)).toBe(join(realpathSync(home), "data", "workspaces", "agent-a"));
       expect(requireTrustedDirectory(workspace, "Agent workspace root")).toBe(realpathSync(workspace));
+    });
+
+    it("bootstraps first use when the aliased home leaf does not exist yet", () => {
+      // First-use shape: FIRST_TREE_HOME is spelled through the alias and the
+      // leaf itself has never been created — no mkdtemp fixture this time.
+      // The deepest existing ancestor is the OS alias, so the bootstrap must
+      // create the whole anchored tree from the alias's canonical spelling.
+      const freshHome = join(aliasedRoot, `ft-anchor-fresh-first-use-${randomBytes(4).toString("hex")}`);
+      outsideDirs.push(freshHome);
+      expect(existsSync(freshHome)).toBe(false);
+      vi.stubEnv("FIRST_TREE_HOME", freshHome);
+      const workspace = join(freshHome, "data", "workspaces", "agent-first-use");
+
+      expect(() => ensureTrustedWorkspaceRoot(workspace)).not.toThrow();
+      expect(realpathSync(workspace)).toBe(join(realpathSync(freshHome), "data", "workspaces", "agent-first-use"));
+      // Once the anchored tree exists, the strict predicate applies again.
+      expect(requireTrustedDirectory(workspace, "Agent workspace root")).toBe(realpathSync(workspace));
+    });
+
+    it("keeps refusing a first-use home leaf spelled as a planted link", () => {
+      // Same missing-leaf shape, but the leaf is a planted link: the anchor
+      // canonicalizes to the link target, the helper finds no verified
+      // ancestor strictly above it, and the bootstrap stays refused without
+      // creating anything under the link target.
+      const outside = outsideDir();
+      const freshHome = join(aliasedRoot, `ft-anchor-fresh-linked-${randomBytes(4).toString("hex")}`);
+      symlinkSync(outside, freshHome);
+      try {
+        const workspace = join(freshHome, "data", "workspaces", "agent-first-use");
+
+        expect(() => ensureTrustedWorkspaceRoot(workspace)).toThrow(UNTRUSTED);
+        expect(existsSync(join(outside, "data"))).toBe(false);
+      } finally {
+        unlinkSync(freshHome);
+      }
     });
 
     it("accepts a nested publication write under the aliased home (red → green)", () => {

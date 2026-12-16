@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, parse, resolve, sep } from "node:path";
 import { defaultHome } from "@first-tree/shared/config";
 
@@ -56,6 +56,25 @@ function canonicalizeExistingPrefix(path: string): string {
  */
 function trustedAnchor(): string {
   return canonicalizeExistingPrefix(resolve(defaultHome()));
+}
+
+/**
+ * Canonical spelling of `existing` when it is a verified real directory
+ * strictly ABOVE the anchor and `existing` is at or above the home spelling —
+ * e.g. the OS alias `/tmp` while the home leaf `<FIRST_TREE_HOME>` itself does
+ * not exist yet on first use. Undefined in every other case (a link inside
+ * the anchor, a directory below the home, non-directories, canonical escapes),
+ * so the strict predicate at or below the anchor stays exactly as before.
+ */
+function verifiedCanonicalAncestorAboveAnchor(existing: string, home: string, anchor: string): string | undefined {
+  if (existing !== home && !home.startsWith(existing + sep)) return undefined;
+  try {
+    const canonical = realpathSync(existing);
+    if (!statSync(canonical).isDirectory()) return undefined;
+    return anchor.startsWith(canonical + sep) ? canonical : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -120,22 +139,30 @@ export function ensureTrustedWorkspaceRoot(path: string): string {
 
   const missing: string[] = [];
   let existing = absolute;
+  let parent: string;
   while (true) {
     try {
-      requireTrustedDirectory(existing, "Agent workspace ancestor");
+      parent = requireTrustedDirectory(existing, "Agent workspace ancestor");
       break;
     } catch (error) {
-      if (errorCode(error) !== "ENOENT") throw error;
+      if (errorCode(error) !== "ENOENT") {
+        const home = resolve(defaultHome());
+        const anchor = trustedAnchor();
+        const underHome = absolute === home || absolute.startsWith(home + sep);
+        const canonical = underHome ? verifiedCanonicalAncestorAboveAnchor(existing, home, anchor) : undefined;
+        if (canonical === undefined) throw error;
+        parent = canonical;
+        break;
+      }
     }
-    const parent = dirname(existing);
-    if (parent === existing) {
+    const next = dirname(existing);
+    if (next === existing) {
       throw new Error(`Agent workspace root has no trusted existing ancestor: ${absolute}`);
     }
     missing.unshift(basename(existing));
-    existing = parent;
+    existing = next;
   }
 
-  let parent = requireTrustedDirectory(existing, "Agent workspace ancestor");
   for (const name of missing) {
     const child = join(parent, name);
     try {
