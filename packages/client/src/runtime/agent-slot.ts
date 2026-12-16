@@ -346,6 +346,9 @@ export class AgentSlot {
       // Pure config resolution — no git. The agent itself materialises and
       // refreshes a remote clone per the protocol injected into its briefing.
       const contextSource = await resolveAgentContextSource(sdk, workspaceRoot, (msg) => this.logger.info(msg));
+      if (this.bringupAbort?.signal.aborted) {
+        throw new Error("agent context resolution aborted — slot stopping");
+      }
       if (contextSource.kind === "none") {
         this.logger.info(
           { reason: contextSource.reason },
@@ -610,6 +613,9 @@ export class AgentSlot {
       });
 
       await this.refreshActiveRuntimeChatIds("startup");
+      if (this.bringupAbort?.signal.aborted) {
+        throw new Error("agent startup aborted — slot stopping");
+      }
       // Initial-startup fullStateSync. The `on("agent:bound", onBound)`
       // listener above also fires here now that it's attached pre-bind,
       // but `sessionRuntime` was null inside its callback — so its

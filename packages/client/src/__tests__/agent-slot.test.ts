@@ -1564,6 +1564,35 @@ describe("AgentSlot", () => {
     expect(vi.mocked(sdk.register)).not.toHaveBeenCalled();
   });
 
+  it("does not construct a SessionRuntime or restart timers when context resolution settles after stop()", async () => {
+    vi.useFakeTimers();
+    const { slot, state } = await makeSlot({ omitReconcileInterval: true });
+    const contextSource = await import("../runtime/context-source.js");
+    const startedResolving = deferred<void>();
+    const pendingSource = deferred<Awaited<ReturnType<typeof contextSource.resolveAgentContextSource>>>();
+    vi.mocked(contextSource.resolveAgentContextSource).mockImplementationOnce(async () => {
+      startedResolving.resolve();
+      return pendingSource.promise;
+    });
+
+    const startOutcome = slot.start().then(
+      () => ({ ok: true }) as const,
+      (err: unknown) => ({ ok: false, err }) as const,
+    );
+    await startedResolving.promise;
+    expect(state.sessions).toHaveLength(0);
+
+    await slot.stop("startup timed out");
+    expect(vi.getTimerCount()).toBe(0);
+    pendingSource.resolve({ kind: "none", reason: "unknown" });
+
+    const settled = await startOutcome;
+    expect(settled.ok).toBe(false);
+    if (!settled.ok) expect((settled.err as Error).message).toMatch(/aborted/);
+    expect(state.sessions).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("stops a healthy slot and preserves the file when reconnect persistence cannot lock", async () => {
     const dataDir = mkdtempSync(join(realpathSync(tmpdir()), "first-tree-agent-slot-rebind-lock-"));
     const tokenFile = join(dataDir, "runtime-session-tokens", "agent-1.token");
