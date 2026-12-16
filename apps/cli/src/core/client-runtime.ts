@@ -31,6 +31,7 @@ import { accessTokenForOrigin } from "./access-token.js";
 import { loadCredentials } from "./bootstrap.js";
 import { channelConfig } from "./channel.js";
 import { cliFetch } from "./cli-fetch.js";
+import { mapWithConcurrency } from "./concurrency.js";
 import { print } from "./output.js";
 import { readUpdateState } from "./update-state.js";
 import { CLI_USER_AGENT } from "./version.js";
@@ -43,8 +44,15 @@ type AgentEntry = {
 };
 
 type AgentStartState = "idle" | "starting" | "running" | "suspended-skipped" | "unsupported-runtime" | "failed";
+type AgentStartResult = "connected" | "skipped" | "failed";
 
 const CLIENT_RUNTIME_AGENT_UNBOUND_LISTENER_COUNT = 1;
+const STARTUP_AGENT_CONCURRENCY = 4;
+// PERF-046 follow-up: `agent:bind` has no reply deadline on the current base,
+// so one stalled bind would otherwise hold a startup slot forever and starve
+// every queued agent. Give each slot a bounded wait so the next agent still
+// gets its startup attempt; the bind itself stays untouched.
+const STARTUP_AGENT_SETTLE_TIMEOUT_MS = 15_000;
 
 export type ClientRuntimeOutput = {
   blank: () => void;
@@ -453,7 +461,12 @@ export class ClientRuntime {
       return;
     }
 
-    const startupResults = await Promise.all(this.agents.map((agent) => this.startAgentEntry(agent)));
+    // PERF-046: bound the startup fan-out so a large local fleet cannot burst
+    // process creation / provider handshakes; the count of "failed" slots also
+    // gives partial progress instead of one opaque startup wall-clock.
+    const startupResults = await mapWithConcurrency(this.agents, STARTUP_AGENT_CONCURRENCY, (agent) =>
+      this.startAgentSlot(agent),
+    );
 
     const connected = startupResults.filter((r) => r === "connected").length;
     const skipped = startupResults.filter((r) => r === "skipped").length;
@@ -860,7 +873,52 @@ export class ClientRuntime {
     void this.startAgentEntry(entry);
   }
 
-  private async startAgentEntry(entry: AgentEntry): Promise<"connected" | "skipped" | "failed"> {
+  /**
+   * Layer the settle deadline over {@link startAgentEntry}: on timeout the
+   * attempt is cancelled and its slot stopped, then the concurrency slot is
+   * held until that attempt actually settles — a late reply can neither
+   * resume bring-up nor overlap the next queued slot, so live startup
+   * attempts never exceed STARTUP_AGENT_CONCURRENCY.
+   */
+  private async startAgentSlot(entry: AgentEntry): Promise<AgentStartResult | "timed-out"> {
+    const cancel = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<"timed-out">((resolve) => {
+      timer = setTimeout(() => {
+        cancel.abort();
+        resolve("timed-out");
+      }, STARTUP_AGENT_SETTLE_TIMEOUT_MS);
+    });
+    const attempt = this.startAgentEntry(entry, cancel.signal);
+    try {
+      const outcome = await Promise.race([attempt, deadline]);
+      if (outcome !== "timed-out") return outcome;
+      this.output.status("⚠️", `${entry.name}: startup timed out; continuing`);
+      // Stop the slot (aborts bring-up, drops the pending bind, unbinds),
+      // then wait for the attempt to settle before releasing the slot.
+      await entry.slot.stop("startup timed out").catch((error) => {
+        this.output.check(false, `${entry.name}: stop after startup timeout failed`, String(error));
+      });
+      await attempt;
+      return "timed-out";
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private settleStartupOutcome(entry: AgentEntry, error: unknown): AgentStartResult {
+    if (isAgentSuspendedBindError(error)) {
+      entry.state = "suspended-skipped";
+      this.output.status("•", `${entry.name}: skipped (suspended)`);
+      return "skipped";
+    }
+    entry.state = "failed";
+    const msg = error instanceof Error ? error.message : String(error);
+    this.output.check(false, `${entry.name}: connection failed`, msg);
+    return "failed";
+  }
+
+  private async startAgentEntry(entry: AgentEntry, cancel?: AbortSignal): Promise<AgentStartResult> {
     if (entry.state === "unsupported-runtime") {
       return "skipped";
     }
@@ -871,20 +929,20 @@ export class ClientRuntime {
     entry.state = "starting";
     try {
       const identity = await entry.slot.start();
+      if (cancel?.aborted) {
+        entry.state = "failed";
+        return "failed";
+      }
       entry.state = "running";
       this.runtimeProviderRepairAttempts.delete(entry.slot.agentId);
       this.output.check(true, `${entry.name}: connected`, `agent: ${identity.displayName ?? identity.agentId}`);
       return "connected";
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (isAgentSuspendedBindError(error)) {
-        entry.state = "suspended-skipped";
-        this.output.status("•", `${entry.name}: skipped (suspended)`);
-        return "skipped";
+      if (cancel?.aborted) {
+        entry.state = "failed";
+        return "failed";
       }
-      entry.state = "failed";
-      this.output.check(false, `${entry.name}: connection failed`, msg);
-      return "failed";
+      return this.settleStartupOutcome(entry, error);
     }
   }
 }

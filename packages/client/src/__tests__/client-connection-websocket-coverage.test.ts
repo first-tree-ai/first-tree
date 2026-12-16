@@ -828,6 +828,33 @@ describe("ClientConnection — WebSocket edge coverage", () => {
     await expect(ackPromise).rejects.toThrow("agent_bind_rejected:wrong_client");
   });
 
+  it("rejects a pending bind on unbind and releases a late agent:bound reply", async () => {
+    const connection = await makeConnection();
+    const internal = priv(connection);
+    const socket = await openRegisteredConnection(connection);
+
+    const bindPromise = internal.sendBind("agent-1", "codex");
+    const bindFrame = parseSent(socket, socket.sent.length - 1);
+
+    await connection.unbindAgent("agent-1");
+    await expect(bindPromise).rejects.toThrow("agent-1 unbound");
+
+    // A late reply for the dropped bind must not bind the agent locally; the
+    // client tells the server to release the binding it just created.
+    socket.emitMessage({
+      type: "agent:bound",
+      ref: bindFrame.ref,
+      agentId: "agent-1",
+      displayName: "Agent One",
+      agentType: "agent",
+    });
+    await flushMicrotasks();
+
+    expect(connection.agents.has("agent-1")).toBe(false);
+    const sentTypes = socket.sent.map((raw) => (JSON.parse(raw) as { type?: string }).type);
+    expect(sentTypes.filter((type) => type === "agent:unbind")).toHaveLength(1);
+  });
+
   it("rejects held agent-scoped ACKs when the socket closes", async () => {
     const connection = await makeConnection();
     const internal = priv(connection);

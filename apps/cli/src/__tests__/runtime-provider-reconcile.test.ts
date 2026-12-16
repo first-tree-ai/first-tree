@@ -64,6 +64,25 @@ describe("listPinnedAgents", () => {
       listPinnedAgents({ serverUrl: "http://first-tree.test", credential: credentialFor("tok") }),
     ).rejects.toThrow(/500/);
   });
+
+  it("arms a deadline signal so a stalled hub cannot hang startup (PERF-046)", async () => {
+    const deadline = new AbortController();
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    fetchMock.mockImplementation(
+      (_input: string | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+
+    const pending = listPinnedAgents({ serverUrl: "http://first-tree.test", credential: credentialFor("tok") });
+    await Promise.resolve();
+    deadline.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(timeoutSpy).toHaveBeenCalledWith(15_000);
+    vi.restoreAllMocks();
+  });
 });
 
 describe("reconcileLocalRuntimeProviders", () => {
@@ -393,5 +412,29 @@ describe("uploadAgentSkills", () => {
         skills: [],
       }),
     ).rejects.toThrow(/500/);
+  });
+
+  it("arms a deadline signal on the skills PATCH too (PERF-046)", async () => {
+    const deadline = new AbortController();
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    fetchMock.mockImplementation(
+      (_input: string | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+
+    const pending = uploadAgentSkills({
+      serverUrl: "http://first-tree.test",
+      credential: { token: "tok", origin: "http://first-tree.test" },
+      agentId: "agent-1",
+      skills: [],
+    });
+    await Promise.resolve();
+    deadline.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(timeoutSpy).toHaveBeenCalledWith(15_000);
+    vi.restoreAllMocks();
   });
 });
