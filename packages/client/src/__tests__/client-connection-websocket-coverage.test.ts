@@ -173,7 +173,7 @@ describe("ClientConnection — WebSocket edge coverage", () => {
     const socket = await waitForLatestSocket();
 
     expect(socket.url).toBe("ws://ws.test/api/v1/agent/ws/client");
-    expect(socket.options).toEqual({ headers: { "User-Agent": "first-tree-test" } });
+    expect(socket.options).toEqual({ maxPayload: 65_536, headers: { "User-Agent": "first-tree-test" } });
 
     socket.emitMessage("{bad json");
     socket.emitPong();
@@ -195,7 +195,7 @@ describe("ClientConnection — WebSocket edge coverage", () => {
     const openPromise = internal.openWebSocket();
     const socket = await waitForLatestSocket();
 
-    expect(socket.options).toBeUndefined();
+    expect(socket.options).toEqual({ maxPayload: 65_536 });
 
     const rejection = expect(openPromise).rejects.toThrow("WebSocket connect timeout");
     await vi.advanceTimersByTimeAsync(10_000);
