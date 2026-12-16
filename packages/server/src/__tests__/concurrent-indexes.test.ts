@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +32,21 @@ function writeMigration(directory: string, name: string, lines: string[]): void 
 
 function quoteIdent(identifier: string): string {
   return `"${identifier.replace(/"/g, '""')}"`;
+}
+
+function postgresRecordingUnsafe(statements: string[], original: typeof postgres): typeof postgres {
+  return ((url: string, options?: Parameters<typeof postgres>[1]) => {
+    const client = original(url, options);
+    return new Proxy(client, {
+      get(target, property) {
+        if (property !== "unsafe") return Reflect.get(target, property, target);
+        return async (query: string, parameters?: never) => {
+          statements.push(query.trim());
+          return target.unsafe(query, parameters as never);
+        };
+      },
+    });
+  }) as typeof postgres;
 }
 
 describe("parseCreateIndexTarget", () => {
@@ -491,11 +507,64 @@ describe("concurrent index migration lane", () => {
     expect(ledger).toHaveLength(0);
   });
 
+  it("proves a definition mismatch sends no public CREATE or DROP INDEX statements", async () => {
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_replace" ON public.${TABLE} ("b")`);
+    writeMigration(directory, "0001_replacement_mismatch.sql", [
+      'DROP INDEX CONCURRENTLY IF EXISTS public."idx_concurrent_replace";',
+      "--> statement-breakpoint",
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_replace" ON public.${TABLE} ("a");`,
+    ]);
+
+    const statements: string[] = [];
+    try {
+      vi.resetModules();
+      vi.doMock("postgres", () => ({
+        default: postgresRecordingUnsafe(statements, postgres),
+      }));
+      const { runConcurrentIndexMigrations: runRecordingStatements } = await import("../db/concurrent-indexes.js");
+
+      await expect(runRecordingStatements(requireDatabaseUrl(), { directory })).rejects.toThrow(
+        /Concurrent index migration "0001_replacement_mismatch\.sql" failed: index "idx_concurrent_replace" on table "public\.concurrent_indexes_test" already exists with a different definition.*before any forward DDL/,
+      );
+
+      const indexStatements = statements.filter((statement) =>
+        /^\s*(?:CREATE\s+(?:UNIQUE\s+)?INDEX|DROP\s+INDEX)\b/i.test(statement),
+      );
+      const publicIndexStatements = indexStatements.filter(
+        (statement) => /\bpublic\./i.test(statement) || /\bidx_concurrent_replace\b/i.test(statement),
+      );
+      const probeCreateStatements = indexStatements.filter((statement) =>
+        /^CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(statement),
+      );
+      const dropIndexStatements = indexStatements.filter((statement) => /^DROP\s+INDEX\b/i.test(statement));
+
+      console.log(`CONCURRENT INDEX CAPTURED STATEMENTS:\n${statements.join("\n")}`);
+      expect(statements.some((statement) => /^CREATE\s+TEMP\s+TABLE\b/i.test(statement))).toBe(true);
+      expect(
+        statements.some((statement) => /^CREATE\s+(?:UNIQUE\s+)?INDEX\b.*\bON\s+"ft_probe_table_/i.test(statement)),
+      ).toBe(true);
+      expect(statements.some((statement) => /^DROP\s+TABLE\s+IF\s+EXISTS\s+pg_temp\./i.test(statement))).toBe(true);
+      expect(publicIndexStatements).toHaveLength(0);
+      expect(dropIndexStatements).toHaveLength(0);
+      expect(probeCreateStatements.filter((statement) => !/\bON\s+"ft_probe_table_/i.test(statement))).toHaveLength(0);
+    } finally {
+      vi.doUnmock("postgres");
+      vi.resetModules();
+    }
+
+    expect(await queryIndex("idx_concurrent_replace")).toMatchObject({ indisvalid: true, indisready: true });
+    expect(await queryIndexDefinition("idx_concurrent_replace")).toContain("USING btree (b)");
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_replacement_mismatch.sql'",
+    );
+    expect(ledger).toHaveLength(0);
+  });
+
   it("does not drop a same-named persistent table when CREATE TEMP TABLE fails", async () => {
     const databaseUrl = new URL(requireDatabaseUrl());
     const databaseName = decodeURIComponent(databaseUrl.pathname.slice(1));
     const role = "ft_probe_no_select";
-    const rolePassword = "ft-probe-test-password";
+    const rolePassword = randomUUID();
     const limitedUrl = `${databaseUrl.protocol}//${role}:${rolePassword}@${databaseUrl.host}${databaseUrl.pathname}`;
     let persistentName: string | undefined;
 
