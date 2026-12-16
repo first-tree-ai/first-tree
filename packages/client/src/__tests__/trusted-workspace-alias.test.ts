@@ -195,6 +195,34 @@ function anchorSuite(kind: string, aliasedRoot: string, canonicalRoot: string): 
       expect(existsSync(join(victim, "fresh"))).toBe(false);
     });
 
+    it("cross case: a link below the anchor pointing OUTSIDE and back in is refused", () => {
+      // The report's reverse cross shape: `<home>/…/agent-a/hop -> /tmp`,
+      // then the suffix after it spells the home again. The final realpath
+      // lands back inside the anchor at another agent's root, so the
+      // containment check alone would accept it; the link's source side
+      // (its canonical parent is inside the anchor) is what refuses it.
+      vi.stubEnv("FIRST_TREE_HOME", home);
+      const workspaces = join(home, "data", "workspaces");
+      mkdirSync(join(workspaces, "agent-a"), { recursive: true });
+      mkdirSync(join(workspaces, "agent-b"), { recursive: true });
+      symlinkSync(aliasedRoot, join(workspaces, "agent-a", "hop"));
+      const viaHop = join(
+        workspaces,
+        "agent-a",
+        "hop",
+        ...home.slice(aliasedRoot.length + 1).split("/"),
+        "data",
+        "workspaces",
+        "agent-b",
+      );
+
+      expect(realpathSync(viaHop)).toBe(join(realpathSync(home), "data", "workspaces", "agent-b"));
+      expect(() => requireTrustedDirectory(viaHop, "Agent workspace root")).toThrow(
+        /must not traverse a symlinked or aliased ancestor/,
+      );
+      expect(() => ensureTrustedWorkspaceRoot(viaHop)).toThrow(UNTRUSTED);
+    });
+
     it("cross case: a link OUTSIDE the anchor reached around into it is refused", () => {
       const workspace = join(home, "data", "workspaces", "agent-f");
       mkdirSync(join(workspace, "sub"), { recursive: true });

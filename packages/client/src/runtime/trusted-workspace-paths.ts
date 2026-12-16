@@ -47,7 +47,7 @@ function canonicalizeExistingPrefix(path: string): string {
  * agent workspace under such a prefix was refused outright — even though
  * nothing about it is attacker-controlled. The anchor is the trust boundary:
  * above it, realpath may legitimately differ (OS aliases); at or below it,
- * every component is still checked (see `symlinkIntoAnchor`).
+ * every component is still checked (see `symlinkInAnchoredTree`).
  *
  * Lazy call at use time (never module-load): `FIRST_TREE_HOME` is set by the
  * CLI channel-env side effect before client code runs; a top-level const
@@ -90,23 +90,50 @@ function canonicalIsInsideAnchor(canonical: string, anchor: string): boolean {
 }
 
 /**
- * The first symlinked component of `absolute` whose target is at or inside the
- * anchor, or undefined. Issue #2449 option 1: every workspace-path component
- * at or below the anchor is still compared with lstat. A link there re-opens
- * the SEC-003 write-follow surface even when its target stays inside the
- * anchor (e.g. one agent's workspace linking into another agent's runtime
- * dir), so it stays refused. Components strictly above the anchor (the OS
- * aliases themselves, operator links above `FIRST_TREE_HOME`) resolve outside
- * the anchor by construction and are the only spelling difference the anchor
- * comparison accepts.
+ * True when the canonical `dir` is strictly above the anchor. The root has no
+ * spelling of its own, so it counts as above every non-root anchor.
  */
-function symlinkIntoAnchor(absolute: string, anchor: string): string | undefined {
+function canonicalAboveAnchor(dir: string, anchor: string): boolean {
+  return dir !== anchor && (dir === parse(anchor).root || anchor.startsWith(dir + sep));
+}
+
+/**
+ * A link component is part of the trusted spelling only when it sits on
+ * `FIRST_TREE_HOME`'s own path (the OS aliases and operator links used to
+ * spell the home). Such a link may have a canonical parent unrelated to the
+ * anchor (e.g. `~/work -> /Volumes/work` with `FIRST_TREE_HOME=~/work/ft`),
+ * so it cannot be classified by its parent's canonical position.
+ */
+function spellsHomeAncestor(prefix: string, home: string): boolean {
+  return home.startsWith(prefix + sep);
+}
+
+/**
+ * The first symlinked component of `absolute` that lies in the anchored tree,
+ * or undefined. Issue #2449 option 1: every workspace-path component at or
+ * below the anchor is still compared with lstat.
+ *
+ * A link below the anchor re-opens the SEC-003 write-follow surface whatever
+ * its target is: one agent's workspace can link to an ancestor outside the
+ * anchor and spell the rest of the path back in (`<workspaces>/agent-a/hop ->
+ * /tmp`, then `.../hop/ft/data/workspaces/agent-b`), and the final realpath
+ * lands inside the anchor even though the walk left it. So the source side
+ * decides: a link whose canonical parent is at or below the anchor is refused
+ * regardless of its target. A link whose canonical parent is strictly above
+ * the anchor is an OS alias or operator link and stays allowed, as do links
+ * that spell an ancestor of `FIRST_TREE_HOME` itself (see
+ * `spellsHomeAncestor`). Links whose target is at or inside the anchor stay
+ * refused as before, which keeps the outside-link-reaching-in case closed.
+ */
+function symlinkInAnchoredTree(absolute: string, anchor: string): string | undefined {
+  const home = resolve(defaultHome());
   let prefix = parse(absolute).root;
   for (const name of absolute.slice(prefix.length).split(sep)) {
     prefix = join(prefix, name);
-    if (lstatSync(prefix).isSymbolicLink() && canonicalIsInsideAnchor(realpathSync(prefix), anchor)) {
-      return prefix;
-    }
+    if (!lstatSync(prefix).isSymbolicLink()) continue;
+    if (canonicalIsInsideAnchor(realpathSync(prefix), anchor)) return prefix;
+    if (spellsHomeAncestor(prefix, home)) continue;
+    if (!canonicalAboveAnchor(realpathSync(dirname(prefix)), anchor)) return prefix;
   }
   return undefined;
 }
@@ -120,7 +147,7 @@ export function requireTrustedDirectory(path: string, label: string): string {
   const canonical = realpathSync(absolute);
   if (canonical !== absolute) {
     const anchor = trustedAnchor();
-    const linked = symlinkIntoAnchor(absolute, anchor);
+    const linked = symlinkInAnchoredTree(absolute, anchor);
     if (linked !== undefined || !canonicalIsInsideAnchor(canonical, anchor)) {
       throw new Error(`${label} must not traverse a symlinked or aliased ancestor: ${linked ?? absolute}`);
     }
