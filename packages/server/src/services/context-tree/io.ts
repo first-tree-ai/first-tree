@@ -899,20 +899,6 @@ export async function evaluateContextTreeIoSessionEvents(
 }
 
 /**
- * Candidate organizations for a tick, without touching session_events.
- *
- * Discovery deliberately reads `agents` (one small, org-indexed table) instead
- * of scanning session_events for a whole-window `DISTINCT organization_id`.
- * The old shape made every 30s tick scan all IO candidates of the last 30
- * days, i.e. exactly the unbounded long run PERF-031 exists to remove. Whether
- * an organization actually has pending work is decided by the per-organization
- * bounded candidate query (`LIMIT batchSize`), so an org with nothing pending
- * costs one indexed LIMIT query and no writes.
- *
- * The rotation offset is memory-only and affects fairness, never correctness:
- * pending work is always re-derived from the database.
- */
-/**
  * One page of candidate organizations, discovered without reading
  * session_events.
  *
