@@ -679,22 +679,24 @@ export async function summarizeContextTreeIoSkippedEvents(
 
 /**
  * Persist Context Tree IO decisions under the organization settings lock.
- * Binding mutations take the same lock and clear the org's skip rows, so
- * re-reading the binding inside the lock lets us drop a decision computed
- * against a binding that changed before the write committed.
+ * Reads the current binding once inside the lock. When `binding` is supplied
+ * (a caller-preloaded value) it is compared against the current binding and
+ * the write is dropped if the binding moved; binding mutations take the same
+ * lock and clear the org's skip rows, so a stale decision cannot land after
+ * a rebind commits.
  */
 async function writeUnderContextTreeBindingLock(
   db: Database,
   organizationId: string,
-  binding: ContextTreeIoBinding,
-  write: (txDb: Database) => Promise<void>,
+  binding: ContextTreeIoBinding | null,
+  write: (txDb: Database, currentBinding: ContextTreeIoBinding) => Promise<void>,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     const txDb = tx as unknown as Database;
     await lockOrganizationForSettingsMutation(txDb, organizationId);
     const currentBinding: ContextTreeIoBinding = (await getOrgContextTreeBinding(txDb, organizationId)) ?? {};
-    if (!sameContextTreeIoBinding(binding, currentBinding)) return false;
-    await write(txDb);
+    if (binding !== null && !sameContextTreeIoBinding(binding, currentBinding)) return false;
+    await write(txDb, currentBinding);
     return true;
   });
 }
@@ -703,55 +705,105 @@ async function writeUnderContextTreeBindingLock(
  * Evaluate one session event for Context Tree IO and persist the decision:
  * `context_tree_io_events` rows when recordable, one skipped row otherwise.
  *
- * `contextTreeBinding` lets callers reuse a binding they already read (the
- * live path and the background evaluator both do) instead of paying a settings
- * query per event. The binding is re-read only when the caller has none.
+ * Non-candidates return before taking the org lock or reading settings. For
+ * candidates the binding is read exactly once, inside the write transaction;
+ * a caller-supplied `contextTreeBinding` is compared against that current
+ * value and the write is dropped if the binding moved.
  */
 export async function recordFromSessionEvent(
   db: Database,
   input: RecordContextTreeIoInput & { contextTreeBinding?: ContextTreeIoBinding },
 ): Promise<void> {
-  const binding: ContextTreeIoBinding =
-    input.contextTreeBinding ?? (await getOrgContextTreeBinding(db, input.organizationId)) ?? {};
-  const bindingBranch = binding.branch ?? "main";
+  if (!isContextTreeIoCandidate(input.sessionEvent.kind, input.sessionEvent.payload)) return;
 
   const parsed = sessionEventSchema.safeParse({ kind: input.sessionEvent.kind, payload: input.sessionEvent.payload });
   const event = parsed.success ? parsed.data : null;
-  const decision: InternalContextTreeIoDecision = event
-    ? buildContextTreeIoDecision({
-        event,
-        runtimeProvider: input.runtimeProvider,
-        bindingRepo: binding.repo,
-        bindingBranch,
-      })
-    : { recordable: false, reason: "event_kind_not_io" };
   const toolName = event ? toolNameOf(event) : null;
   const createdAt = new Date(input.sessionEvent.createdAt);
 
-  if (!decision.recordable) {
-    // Non-candidates (chat text, unrelated tools) are not Context Tree IO and
-    // never get a skipped row: persisting one would grow the table with every
-    // event a session produces. The aggregator only counts candidates.
-    if (!isContextTreeIoCandidate(input.sessionEvent.kind, input.sessionEvent.payload)) return;
-    const persisted = await writeUnderContextTreeBindingLock(db, input.organizationId, binding, async (txDb) => {
-      await insertSkippedRowDroppingMissingChat(
-        txDb,
-        buildContextTreeIoSkippedRow({
-          organizationId: input.organizationId,
-          agentId: input.agentId,
-          chatId: input.chatId,
-          runtimeProvider: input.runtimeProvider,
-          sessionEventId: input.sessionEvent.id,
-          createdAt,
-          reason: decision.reason,
-          toolName,
-        }),
-      );
-    });
-    if (!persisted) return;
+  let skipReason: ContextTreeIoSkipReason | null = null;
+  const persisted = await writeUnderContextTreeBindingLock(
+    db,
+    input.organizationId,
+    input.contextTreeBinding ?? null,
+    async (txDb, currentBinding) => {
+      const decisionBinding = input.contextTreeBinding ?? currentBinding;
+      const bindingBranch = decisionBinding.branch ?? "main";
+      const decision: InternalContextTreeIoDecision = event
+        ? buildContextTreeIoDecision({
+            event,
+            runtimeProvider: input.runtimeProvider,
+            bindingRepo: decisionBinding.repo,
+            bindingBranch,
+          })
+        : { recordable: false, reason: "event_kind_not_io" };
+
+      if (!decision.recordable) {
+        skipReason = decision.reason;
+        await insertSkippedRowDroppingMissingChat(
+          txDb,
+          buildContextTreeIoSkippedRow({
+            organizationId: input.organizationId,
+            agentId: input.agentId,
+            chatId: input.chatId,
+            runtimeProvider: input.runtimeProvider,
+            sessionEventId: input.sessionEvent.id,
+            createdAt,
+            reason: decision.reason,
+            toolName,
+          }),
+        );
+        return;
+      }
+
+      const [chat] = await txDb
+        .select({ id: chats.id })
+        .from(chats)
+        .where(and(eq(chats.id, input.chatId), eq(chats.organizationId, input.organizationId)))
+        .limit(1);
+      if (!chat) {
+        // The chat is gone or belongs to another organization. Persist the
+        // decision without a chat reference so the event is decided once and
+        // stops being re-evaluated; `io_events.chat_id` cannot hold it.
+        await insertSkippedRowDroppingMissingChat(
+          txDb,
+          buildContextTreeIoSkippedRow({
+            organizationId: input.organizationId,
+            agentId: input.agentId,
+            chatId: null,
+            runtimeProvider: input.runtimeProvider,
+            sessionEventId: input.sessionEvent.id,
+            createdAt,
+            reason: "chat_not_in_org",
+            toolName,
+          }),
+        );
+        return;
+      }
+
+      const rows = buildContextTreeIoEventRows({
+        organizationId: input.organizationId,
+        agentId: input.agentId,
+        chatId: input.chatId,
+        runtimeProvider: input.runtimeProvider,
+        sessionEventId: input.sessionEvent.id,
+        createdAt,
+        decision,
+      });
+      if (rows.length === 0) return;
+      await txDb
+        .insert(contextTreeIoEvents)
+        .values(rows)
+        .onConflictDoNothing({
+          target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
+        });
+    },
+  );
+
+  if (persisted && skipReason) {
     log.debug(
       {
-        reason: decision.reason,
+        reason: skipReason,
         organizationId: input.organizationId,
         agentId: input.agentId,
         chatId: input.chatId,
@@ -762,54 +814,7 @@ export async function recordFromSessionEvent(
       },
       "context tree io event skipped",
     );
-    return;
   }
-
-  const [chat] = await db
-    .select({ id: chats.id })
-    .from(chats)
-    .where(and(eq(chats.id, input.chatId), eq(chats.organizationId, input.organizationId)))
-    .limit(1);
-  if (!chat) {
-    // The chat is gone or belongs to another organization. Persist the
-    // decision without a chat reference so the event is decided once and
-    // stops being re-evaluated; `io_events.chat_id` cannot hold it.
-    await writeUnderContextTreeBindingLock(db, input.organizationId, binding, async (txDb) => {
-      await insertSkippedRowDroppingMissingChat(
-        txDb,
-        buildContextTreeIoSkippedRow({
-          organizationId: input.organizationId,
-          agentId: input.agentId,
-          chatId: null,
-          runtimeProvider: input.runtimeProvider,
-          sessionEventId: input.sessionEvent.id,
-          createdAt,
-          reason: "chat_not_in_org",
-          toolName,
-        }),
-      );
-    });
-    return;
-  }
-
-  const rows = buildContextTreeIoEventRows({
-    organizationId: input.organizationId,
-    agentId: input.agentId,
-    chatId: input.chatId,
-    runtimeProvider: input.runtimeProvider,
-    sessionEventId: input.sessionEvent.id,
-    createdAt,
-    decision,
-  });
-  if (rows.length === 0) return;
-  await writeUnderContextTreeBindingLock(db, input.organizationId, binding, async (txDb) => {
-    await txDb
-      .insert(contextTreeIoEvents)
-      .values(rows)
-      .onConflictDoNothing({
-        target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
-      });
-  });
 }
 
 export type ContextTreeIoEvaluationResult = {

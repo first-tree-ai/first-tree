@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import postgres from "postgres";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { connectDatabase, sslOptions } from "../db/connection.js";
 import { agents } from "../db/schema/agents.js";
 import { chats } from "../db/schema/chats.js";
@@ -17,7 +17,7 @@ import {
   recordFromSessionEvent,
   summarizeContextTreeIoSkippedEvents,
 } from "../services/context-tree/io.js";
-import { putInitializedOrgContextTreeBinding } from "../services/context-tree/settings.js";
+import * as contextTreeSettings from "../services/context-tree/settings.js";
 import { deleteOrgSetting, putOrgSetting } from "../services/settings/organization.js";
 import { createTestAgent, useTestApp } from "./helpers.js";
 
@@ -779,7 +779,7 @@ describe("context-tree IO snapshot summary is read-only", () => {
 
     // Initializing the binding clears the skip row; the retained source event
     // is re-evaluated and recorded instead of having been deleted.
-    await putInitializedOrgContextTreeBinding(
+    await contextTreeSettings.putInitializedOrgContextTreeBinding(
       app.db,
       seed.organizationId,
       { repo: TREE_REPO, branch: "main" },
@@ -1051,6 +1051,10 @@ describe("context-tree IO snapshot summary is read-only", () => {
         agentId: seed.agent.uuid,
         chatId: seed.chatId,
         runtimeProvider: "claude-code",
+        // A caller-preloaded stale binding: the write decides `ref_repo_mismatch`
+        // outside the lock, then must be discarded when the locked re-read sees
+        // the committed TREE_REPO binding.
+        contextTreeBinding: { repo: ALT_TREE_REPO, branch: "main" },
         sessionEvent: event,
       });
       await Promise.race([
@@ -1088,6 +1092,56 @@ describe("context-tree IO snapshot summary is read-only", () => {
     }
   });
 
+  it("reads the organization binding exactly once for a production-shaped live candidate", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    const event = await appendRecordableRead(app, seed);
+    const bindingSpy = vi.spyOn(contextTreeSettings, "getOrgContextTreeBinding");
+    const transactionSpy = vi.spyOn(app.db, "transaction");
+    try {
+      bindingSpy.mockClear();
+      transactionSpy.mockClear();
+
+      // Production live path (session-frames.ts) passes no `contextTreeBinding`.
+      await recordFromSessionEvent(app.db, {
+        organizationId: seed.organizationId,
+        agentId: seed.agent.uuid,
+        chatId: seed.chatId,
+        runtimeProvider: "claude-code",
+        sessionEvent: event,
+      });
+
+      expect(bindingSpy).toHaveBeenCalledTimes(1);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+      const ioRows = await app.db
+        .select({ id: contextTreeIoEvents.sourceSessionEventId })
+        .from(contextTreeIoEvents)
+        .where(eq(contextTreeIoEvents.sourceSessionEventId, event.id));
+      expect(ioRows).toHaveLength(1);
+
+      // Non-candidates return before taking the lock or reading settings.
+      bindingSpy.mockClear();
+      transactionSpy.mockClear();
+      await recordFromSessionEvent(app.db, {
+        organizationId: seed.organizationId,
+        agentId: seed.agent.uuid,
+        chatId: seed.chatId,
+        runtimeProvider: "claude-code",
+        sessionEvent: {
+          id: `ev-chat-${crypto.randomUUID()}`,
+          kind: "assistant_text",
+          payload: { text: "not IO" },
+          createdAt: new Date().toISOString(),
+        },
+      });
+      expect(bindingSpy).not.toHaveBeenCalled();
+      expect(transactionSpy).not.toHaveBeenCalled();
+    } finally {
+      bindingSpy.mockRestore();
+      transactionSpy.mockRestore();
+    }
+  });
+
   it("clears skip rows when initialization binds the tree so events are re-judged", async () => {
     const app = getApp();
     const seed = await createTestAgent(app);
@@ -1119,7 +1173,7 @@ describe("context-tree IO snapshot summary is read-only", () => {
       .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
     expect(before).toEqual([{ reason: "no_org_context_tree_binding" }]);
 
-    await putInitializedOrgContextTreeBinding(
+    await contextTreeSettings.putInitializedOrgContextTreeBinding(
       app.db,
       seed.organizationId,
       { repo: TREE_REPO, branch: "main" },
