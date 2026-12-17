@@ -10,6 +10,7 @@ import { inboxEntries } from "../../../db/schema/inbox-entries.js";
 import { messages } from "../../../db/schema/messages.js";
 import { sessionEvents } from "../../../db/schema/session-events.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../../../errors.js";
+import { evaluatePendingContextTreeIoBeforeCleanup } from "../../context-tree/io.js";
 import type { Notifier } from "../../notifier.js";
 import { agentRouteGuardSql } from "../../runtime/rpc/session-command.js";
 import { extractChatSummary } from "../read-model.js";
@@ -538,7 +539,16 @@ export async function archiveAllSessionsForAgent(
       .where(and(eq(agentChatSessions.agentId, agentId), ne(agentChatSessions.state, "evicted")))
       .returning({ chatId: agentChatSessions.chatId });
 
-    await tx.delete(sessionEvents).where(eq(sessionEvents.agentId, agentId));
+    // Decide a bounded slice of this agent's undecided Context Tree IO
+    // candidates before dropping their only source rows. If the bound runs
+    // out, keep the rows so the background evaluator can finish later.
+    const drained = await evaluatePendingContextTreeIoBeforeCleanup(tx as unknown as Database, {
+      agentId,
+      organizationId,
+    });
+    if (drained) {
+      await tx.delete(sessionEvents).where(eq(sessionEvents.agentId, agentId));
+    }
 
     await tx
       .update(agentPresence)

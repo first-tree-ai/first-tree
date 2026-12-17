@@ -1,5 +1,7 @@
 import { eq } from "drizzle-orm";
+import postgres from "postgres";
 import { describe, expect, it } from "vitest";
+import { connectDatabase, sslOptions } from "../db/connection.js";
 import { agents } from "../db/schema/agents.js";
 import { chats } from "../db/schema/chats.js";
 import { contextTreeIoEvents } from "../db/schema/context-tree-io-events.js";
@@ -7,20 +9,49 @@ import { contextTreeIoSkippedEvents } from "../db/schema/context-tree-io-skipped
 
 import { organizations } from "../db/schema/organizations.js";
 import { sessionEvents } from "../db/schema/session-events.js";
-import { appendEvent } from "../services/chat/sessions/events.js";
+import { appendEvent, clearEvents } from "../services/chat/sessions/events.js";
+import { archiveAllSessionsForAgent } from "../services/chat/sessions/lifecycle.js";
 import {
   buildContextTreeIoSummary,
   evaluateContextTreeIoSessionEvents,
   recordFromSessionEvent,
   summarizeContextTreeIoSkippedEvents,
 } from "../services/context-tree/io.js";
-import { putOrgSetting } from "../services/settings/organization.js";
+import { putInitializedOrgContextTreeBinding } from "../services/context-tree/settings.js";
+import { deleteOrgSetting, putOrgSetting } from "../services/settings/organization.js";
 import { createTestAgent, useTestApp } from "./helpers.js";
 
 const TREE_REPO = "https://github.com/acme/first-tree-context.git";
 const ALT_TREE_REPO = "https://github.com/acme/alternate-context.git";
 
 const getApp = useTestApp();
+
+function databaseUrlWithApplicationName(url: string, applicationName: string): string {
+  const parsed = new URL(url);
+  parsed.searchParams.set("application_name", applicationName);
+  return parsed.toString();
+}
+
+async function waitForPostgresLockWait(
+  observer: ReturnType<typeof postgres>,
+  applicationNames: readonly string[],
+): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const rows = await observer<{ application_name: string; wait_event_type: string | null }[]>`
+      SELECT application_name, wait_event_type
+      FROM pg_stat_activity
+      WHERE datname = current_database()
+        AND application_name IN ${observer(applicationNames)}
+    `;
+    const waitingNames = new Set(
+      rows.filter((row) => row.wait_event_type === "Lock").map((row) => row.application_name),
+    );
+    if (applicationNames.every((name) => waitingNames.has(name))) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`Timed out waiting for PostgreSQL lock waits: ${applicationNames.join(", ")}`);
+}
 
 async function seedContextTreeChat() {
   const app = getApp();
@@ -241,6 +272,7 @@ describe("context-tree IO snapshot summary is read-only", () => {
         organizationPageAfter: cursor,
       });
       expect(run.organizationsVisited).toBe(1);
+      expect(run.nextOrganizationPageAfter).not.toBeNull();
       cursor = run.nextOrganizationPageAfter;
       const decidedNow = await app.db
         .select({ organizationId: contextTreeIoSkippedEvents.organizationId })
@@ -538,5 +570,343 @@ describe("context-tree IO snapshot summary is read-only", () => {
       .from(contextTreeIoEvents)
       .where(eq(contextTreeIoEvents.sourceSessionEventId, event.id));
     expect(ioRows).toHaveLength(1);
+  });
+
+  it("drains a single organization's default backlog on consecutive ticks", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    // 450 candidates = two full default ticks (2 batches x 100) plus a tail.
+    await app.db.insert(sessionEvents).values(
+      Array.from({ length: 450 }, (_, index) => ({
+        id: `ev-cursor-${crypto.randomUUID()}`,
+        agentId: seed.agent.uuid,
+        chatId: seed.chatId,
+        seq: index + 1,
+        kind: "tool_call",
+        payload: {
+          toolUseId: `tu-cursor-${index}`,
+          name: "Bash",
+          args: { command: "echo x > /tmp/context-tree/NODE.md" },
+          status: "ok",
+          toolFileRefs: [
+            {
+              origin: "tool_arg",
+              repoUrl: TREE_REPO,
+              repoBranch: "main",
+              repoRelativePath: "NODE.md",
+              pathKind: "file",
+            },
+          ],
+        },
+      })),
+    );
+
+    const first = await evaluateContextTreeIoSessionEvents(app.db, { windowDays: 7 });
+    expect(first).toMatchObject({ evaluatedEvents: 200, skippedEvents: 200, truncated: true });
+    // The single-org page is terminal; carrying its own id would make the next
+    // tick fetch an empty page and idle for a full 30s interval.
+    expect(first.nextOrganizationPageAfter).toBeNull();
+
+    const second = await evaluateContextTreeIoSessionEvents(app.db, {
+      windowDays: 7,
+      organizationPageAfter: first.nextOrganizationPageAfter,
+    });
+    expect(second).toMatchObject({ evaluatedEvents: 200, skippedEvents: 200, truncated: true });
+
+    const third = await evaluateContextTreeIoSessionEvents(app.db, {
+      windowDays: 7,
+      organizationPageAfter: second.nextOrganizationPageAfter,
+    });
+    expect(third).toMatchObject({
+      evaluatedEvents: 50,
+      skippedEvents: 50,
+      truncated: false,
+      nextOrganizationPageAfter: null,
+    });
+
+    const decided = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+    expect(decided).toHaveLength(450);
+  });
+
+  it("evaluates an undecided candidate before clearEvents deletes its session event", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    const event = await appendRecordableRead(app, seed);
+
+    await clearEvents(app.db, seed.agent.uuid, seed.chatId);
+
+    const ioRows = await app.db
+      .select({ source: contextTreeIoEvents.source })
+      .from(contextTreeIoEvents)
+      .where(eq(contextTreeIoEvents.sourceSessionEventId, event.id));
+    expect(ioRows).toEqual([{ source: "claude_read_tool" }]);
+    const remaining = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.id, event.id));
+    expect(remaining).toHaveLength(0);
+  });
+
+  it("defers clearEvents when the bounded evaluation cannot drain every candidate", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    await app.db.insert(sessionEvents).values(
+      Array.from({ length: 201 }, (_, index) => ({
+        id: `ev-clear-${crypto.randomUUID()}`,
+        agentId: seed.agent.uuid,
+        chatId: seed.chatId,
+        seq: index + 1,
+        kind: "tool_call",
+        payload: {
+          toolUseId: `tu-clear-${index}`,
+          name: "Bash",
+          args: { command: "echo x > /tmp/context-tree/NODE.md" },
+          status: "ok",
+          toolFileRefs: [
+            {
+              origin: "tool_arg",
+              repoUrl: TREE_REPO,
+              repoBranch: "main",
+              repoRelativePath: "NODE.md",
+              pathKind: "file",
+            },
+          ],
+        },
+      })),
+    );
+
+    await clearEvents(app.db, seed.agent.uuid, seed.chatId);
+
+    const decided = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+    expect(decided).toHaveLength(200);
+    const retained = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.agentId, seed.agent.uuid));
+    // Deferring keeps the rows (the 200 decided ones are not deleted half-way).
+    expect(retained).toHaveLength(201);
+
+    // The retained row is still evaluable: the next run drains it.
+    const next = await evaluateContextTreeIoSessionEvents(app.db, {
+      organizationId: seed.organizationId,
+      windowDays: 7,
+    });
+    expect(next).toMatchObject({ evaluatedEvents: 1, skippedEvents: 1 });
+    const allDecided = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+    expect(allDecided).toHaveLength(201);
+  });
+
+  it("evaluates undecided candidates before archiveAllSessionsForAgent deletes them", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    const event = await appendPermanentSkip(app, seed);
+
+    await archiveAllSessionsForAgent(app.db, seed.agent.uuid, seed.organizationId);
+
+    const skipped = await app.db
+      .select({ reason: contextTreeIoSkippedEvents.reason })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.sourceSessionEventId, event.id));
+    expect(skipped).toEqual([{ reason: "unsupported_shell_command" }]);
+    const remaining = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.agentId, seed.agent.uuid));
+    expect(remaining).toHaveLength(0);
+  });
+
+  it("drops skip rows decided against a binding that changed before the batch committed", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    // The event's ref points at TREE_REPO. Bind ALT_REPO first so evaluating
+    // under that (old) binding would decide it as `ref_repo_mismatch`.
+    await putOrgSetting(
+      app.db,
+      seed.organizationId,
+      "context_tree",
+      { repo: ALT_TREE_REPO, branch: "main" },
+      { updatedBy: seed.userId },
+    );
+    const event = await appendRecordableRead(app, seed);
+
+    const databaseUrl = process.env.DATABASE_URL ?? "";
+    if (!databaseUrl) throw new Error("DATABASE_URL is required for the binding race test");
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const evaluatorName = `ct_eval_${suffix}`;
+    const holder = postgres(databaseUrl, { max: 1, ...sslOptions(databaseUrl) });
+    const observer = postgres(databaseUrl, { max: 1, ...sslOptions(databaseUrl) });
+    const evaluator = connectDatabase(databaseUrlWithApplicationName(databaseUrl, evaluatorName));
+    let releaseHolder = (): void => undefined;
+    const holderRelease = new Promise<void>((resolve) => {
+      releaseHolder = resolve;
+    });
+    let reportHolderLocked = (): void => undefined;
+    const holderLocked = new Promise<void>((resolve) => {
+      reportHolderLocked = resolve;
+    });
+    let holderTransaction: Promise<unknown> | undefined;
+    let evaluation: Promise<unknown> | undefined;
+
+    try {
+      holderTransaction = holder.begin(async (tx) => {
+        await tx.unsafe("SELECT id FROM organizations WHERE id = $1 FOR UPDATE", [seed.organizationId]);
+        reportHolderLocked();
+        await holderRelease;
+        // The rebind commits while the evaluator is blocked on the org lock,
+        // after it already loaded the old ALT_REPO binding.
+        await tx.unsafe(
+          `UPDATE organization_settings
+              SET value = jsonb_build_object('provider', 'github', 'repo', $2::text, 'branch', 'main'),
+                  version = version + 1,
+                  updated_at = now()
+            WHERE organization_id = $1 AND namespace = 'context_tree'`,
+          [seed.organizationId, TREE_REPO],
+        );
+      });
+      const holderFailure = holderTransaction.catch((error: unknown) => {
+        throw error;
+      });
+      await Promise.race([holderLocked, holderFailure]);
+
+      evaluation = evaluateContextTreeIoSessionEvents(evaluator, {
+        organizationId: seed.organizationId,
+        windowDays: 7,
+      });
+      await waitForPostgresLockWait(observer, [evaluatorName]);
+      releaseHolder();
+      await Promise.all([holderTransaction, evaluation]);
+
+      // The batch re-read the binding under the org lock, saw TREE_REPO, and
+      // discarded its stale `ref_repo_mismatch` insert.
+      const staleSkips = await app.db
+        .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+        .from(contextTreeIoSkippedEvents)
+        .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+      expect(staleSkips).toEqual([]);
+
+      // Still undecided: a fresh run against the current binding records IO.
+      const retried = await evaluateContextTreeIoSessionEvents(app.db, {
+        organizationId: seed.organizationId,
+        windowDays: 7,
+      });
+      expect(retried).toMatchObject({ evaluatedEvents: 1, recordedEvents: 1, skippedEvents: 0 });
+      const ioRows = await app.db
+        .select({ id: contextTreeIoEvents.sourceSessionEventId })
+        .from(contextTreeIoEvents)
+        .where(eq(contextTreeIoEvents.sourceSessionEventId, event.id));
+      expect(ioRows).toHaveLength(1);
+    } finally {
+      releaseHolder();
+      await Promise.allSettled(
+        [holderTransaction, evaluation].filter((operation): operation is Promise<unknown> => operation !== undefined),
+      );
+      await Promise.allSettled([holder.end(), observer.end(), evaluator.end()]);
+    }
+  });
+
+  it("clears skip rows when initialization binds the tree so events are re-judged", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${crypto.randomUUID()}`;
+    await app.db.insert(chats).values({ id: chatId, organizationId: seed.organizationId, type: "direct", topic: "io" });
+    const event = await appendEvent(app.db, seed.agent.uuid, chatId, {
+      kind: "tool_call",
+      payload: {
+        toolUseId: `tu-init-${crypto.randomUUID()}`,
+        name: "Read",
+        args: {},
+        status: "ok",
+        toolFileRefs: [
+          {
+            origin: "tool_arg",
+            repoUrl: TREE_REPO,
+            repoBranch: "main",
+            repoRelativePath: "NODE.md",
+            pathKind: "file",
+          },
+        ],
+      },
+    });
+
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: seed.organizationId, windowDays: 7 });
+    const before = await app.db
+      .select({ reason: contextTreeIoSkippedEvents.reason })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+    expect(before).toEqual([{ reason: "no_org_context_tree_binding" }]);
+
+    await putInitializedOrgContextTreeBinding(
+      app.db,
+      seed.organizationId,
+      { repo: TREE_REPO, branch: "main" },
+      { expectedUnboundBranch: "main", updatedBy: seed.userId },
+    );
+
+    const cleared = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+    expect(cleared).toEqual([]);
+
+    const rejudged = await evaluateContextTreeIoSessionEvents(app.db, {
+      organizationId: seed.organizationId,
+      windowDays: 7,
+    });
+    expect(rejudged).toMatchObject({ evaluatedEvents: 1, recordedEvents: 1, skippedEvents: 0 });
+    const ioRows = await app.db
+      .select({ id: contextTreeIoEvents.sourceSessionEventId })
+      .from(contextTreeIoEvents)
+      .where(eq(contextTreeIoEvents.sourceSessionEventId, event.id));
+    expect(ioRows).toHaveLength(1);
+  });
+
+  it("clears skip rows when deleteOrgSetting removes the Context Tree binding", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    const event = await appendRecordableRead(app, seed);
+
+    // The event's ref points at TREE_REPO while this org is bound to
+    // ALT_TREE_REPO, so the first evaluation decides it as a repo mismatch.
+    await putOrgSetting(
+      app.db,
+      seed.organizationId,
+      "context_tree",
+      { repo: ALT_TREE_REPO, branch: "main" },
+      { updatedBy: seed.userId },
+    );
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: seed.organizationId, windowDays: 7 });
+    const before = await app.db
+      .select({ reason: contextTreeIoSkippedEvents.reason })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.sourceSessionEventId, event.id));
+    expect(before).toEqual([{ reason: "ref_repo_mismatch" }]);
+
+    await deleteOrgSetting(app.db, seed.organizationId, "context_tree");
+
+    const cleared = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+    expect(cleared).toEqual([]);
+
+    const rejudged = await evaluateContextTreeIoSessionEvents(app.db, {
+      organizationId: seed.organizationId,
+      windowDays: 7,
+    });
+    expect(rejudged).toMatchObject({ evaluatedEvents: 1, recordedEvents: 0, skippedEvents: 1 });
+    const after = await app.db
+      .select({ reason: contextTreeIoSkippedEvents.reason })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.sourceSessionEventId, event.id));
+    expect(after).toEqual([{ reason: "no_org_context_tree_binding" }]);
   });
 });

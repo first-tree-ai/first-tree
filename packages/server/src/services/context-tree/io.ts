@@ -31,6 +31,7 @@ import { sessionEvents } from "../../db/schema/session-events.js";
 import { BadRequestError } from "../../errors.js";
 import { createLogger } from "../../observability/index.js";
 import { type TimingSink, timeWithSink } from "../../observability/timing.js";
+import { lockOrganizationForSettingsMutation } from "../settings/store.js";
 import { getOrgContextTreeBinding } from "./settings.js";
 
 const CONTEXT_TREE_IO_FEED_LIMIT = 50;
@@ -824,6 +825,10 @@ export async function evaluateContextTreeIoSessionEvents(
      * read they are about to perform.
      */
     contextTreeBinding?: ContextTreeIoBinding;
+    /** Restrict candidate selection to one agent (session cleanup path). */
+    agentId?: string;
+    /** Restrict candidate selection to one chat (session cleanup path). */
+    chatId?: string;
     now?: Date;
     timing?: TimingSink;
   } = {},
@@ -856,16 +861,23 @@ export async function evaluateContextTreeIoSessionEvents(
         options.timing,
       );
   const pendingOrganizations = organizationPage.organizationIds;
-  // Resume after the last organization this run actually looked at, so a run
-  // cut short inside one org's backlog does not restart at the top of the list
-  // and leave the later organizations unvisited.
-  let resumeAfter: string | null = organizationPage.nextCursor;
+  const pageHasMoreOrganizations = organizationPage.nextCursor !== null;
+  // Resume after the last organization this run actually looked at while
+  // there are still later organizations (or a next page) to visit, so a run
+  // cut short inside one org's backlog does not starve them. When the last
+  // organization of a terminal page is cut short there is nothing later to
+  // visit: returning its own ID would make the next tick fetch an empty page
+  // and waste a full interval, so restart from the top instead.
+  let resumeAfter: string | null = null;
 
-  if (organizationPage.nextCursor !== null) {
+  if (pageHasMoreOrganizations) {
     // A full page means candidate organizations are left for the next tick.
     result.truncated = true;
   }
-  for (const organizationId of pendingOrganizations) {
+  for (let index = 0; index < pendingOrganizations.length; index++) {
+    const organizationId = pendingOrganizations[index];
+    if (!organizationId) continue;
+    const hasLaterOrganizations = index + 1 < pendingOrganizations.length || pageHasMoreOrganizations;
     result.organizationsVisited += 1;
     resumeAfter = organizationId;
     const binding: ContextTreeIoBinding =
@@ -874,27 +886,31 @@ export async function evaluateContextTreeIoSessionEvents(
       const remaining = maxEvents - result.evaluatedEvents;
       if (remaining <= 0) {
         result.truncated = true;
-        result.nextOrganizationPageAfter = resumeAfter;
+        result.nextOrganizationPageAfter = hasLaterOrganizations ? organizationId : null;
         return result;
       }
       const limit = Math.min(batchSize, remaining);
-      const candidates = await selectPendingCandidates(db, organizationId, since, limit, options.timing);
+      const candidates = await selectPendingCandidates(db, organizationId, since, limit, options.timing, {
+        ...(options.agentId ? { agentId: options.agentId } : {}),
+        ...(options.chatId ? { chatId: options.chatId } : {}),
+      });
       if (candidates.length === 0) break;
       // Yield before the writes so a backlog never monopolizes one tick.
       await yieldToEventLoop();
       const evaluated = await evaluateCandidateBatch(db, organizationId, binding, candidates, options.now);
+      if (evaluated.discarded) break;
       result.evaluatedEvents += candidates.length;
       result.recordedEvents += evaluated.recordedEvents;
       result.skippedEvents += evaluated.skippedEvents;
       if (candidates.length < limit) break;
       if (batch + 1 >= maxBatchesPerOrganization) {
         result.truncated = true;
-        result.nextOrganizationPageAfter = resumeAfter;
+        result.nextOrganizationPageAfter = hasLaterOrganizations ? organizationId : null;
         return result;
       }
     }
   }
-  result.nextOrganizationPageAfter = resumeAfter;
+  result.nextOrganizationPageAfter = pageHasMoreOrganizations ? resumeAfter : null;
   return result;
 }
 
@@ -943,7 +959,16 @@ async function selectPendingCandidates(
   since: Date,
   limit: number,
   timing: TimingSink | undefined,
+  scope: { agentId?: string; chatId?: string } = {},
 ): Promise<ContextTreeIoEvaluationCandidate[]> {
+  const filters = [
+    eq(agents.organizationId, organizationId),
+    gte(sessionEvents.createdAt, since),
+    contextTreeIoCandidateSql(),
+    pendingEvaluationSql(),
+  ];
+  if (scope.agentId) filters.push(eq(sessionEvents.agentId, scope.agentId));
+  if (scope.chatId) filters.push(eq(sessionEvents.chatId, scope.chatId));
   const run = () =>
     db
       .select({
@@ -957,14 +982,7 @@ async function selectPendingCandidates(
       })
       .from(sessionEvents)
       .innerJoin(agents, eq(agents.uuid, sessionEvents.agentId))
-      .where(
-        and(
-          eq(agents.organizationId, organizationId),
-          gte(sessionEvents.createdAt, since),
-          contextTreeIoCandidateSql(),
-          pendingEvaluationSql(),
-        ),
-      )
+      .where(and(...filters))
       // Oldest first so a long backlog drains forward instead of ping-ponging
       // between the newest events.
       .orderBy(sessionEvents.createdAt, sessionEvents.id)
@@ -990,7 +1008,7 @@ async function evaluateCandidateBatch(
   binding: ContextTreeIoBinding,
   candidates: ContextTreeIoEvaluationCandidate[],
   now: Date | undefined,
-): Promise<{ recordedEvents: number; skippedEvents: number }> {
+): Promise<{ recordedEvents: number; skippedEvents: number; discarded: boolean }> {
   const bindingBranch = binding.branch ?? "main";
   const chatIds = [...new Set(candidates.map((row) => row.chatId))];
   const existingChats = new Set(
@@ -1056,21 +1074,86 @@ async function evaluateCandidateBatch(
     );
   }
 
-  if (skippedRows.length > 0) {
-    await db
-      .insert(contextTreeIoSkippedEvents)
-      .values(skippedRows)
-      .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+  if (skippedRows.length === 0 && ioRows.length === 0) {
+    return { recordedEvents: 0, skippedEvents: 0, discarded: false };
   }
-  if (ioRows.length > 0) {
-    await db
-      .insert(contextTreeIoEvents)
-      .values(ioRows)
-      .onConflictDoNothing({
-        target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
-      });
+
+  return db.transaction(async (tx) => {
+    const txDb = tx as unknown as Database;
+    // Serialize with every settings mutation (putOrgSetting, initialize,
+    // delete) on the same organization lock. A rebind that committed after
+    // we loaded `binding` would have cleared the org's skip rows; letting this
+    // batch insert skips decided against the stale binding would mark those
+    // events decided forever. Re-read under the lock and drop the whole batch
+    // if the binding moved, so the events stay pending for the next tick.
+    await lockOrganizationForSettingsMutation(txDb, organizationId);
+    const currentBinding: ContextTreeIoBinding = (await getOrgContextTreeBinding(txDb, organizationId)) ?? {};
+    if (!sameContextTreeIoBinding(binding, currentBinding)) {
+      return { recordedEvents: 0, skippedEvents: 0, discarded: true };
+    }
+    if (skippedRows.length > 0) {
+      await tx
+        .insert(contextTreeIoSkippedEvents)
+        .values(skippedRows)
+        .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+    }
+    if (ioRows.length > 0) {
+      await tx
+        .insert(contextTreeIoEvents)
+        .values(ioRows)
+        .onConflictDoNothing({
+          target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
+        });
+    }
+    return { recordedEvents: ioRows.length, skippedEvents: skippedRows.length, discarded: false };
+  });
+}
+
+function sameContextTreeIoBinding(left: ContextTreeIoBinding, right: ContextTreeIoBinding): boolean {
+  const leftRepo = left.repo ? (canonicalGitRepoUrl(left.repo) ?? left.repo) : null;
+  const rightRepo = right.repo ? (canonicalGitRepoUrl(right.repo) ?? right.repo) : null;
+  return leftRepo === rightRepo && (left.branch ?? "main") === (right.branch ?? "main");
+}
+
+/**
+ * Decide pending Context Tree IO candidates for one agent (optionally one
+ * chat) before session cleanup deletes their `session_events` rows.
+ *
+ * The evaluation is bounded by the same per-run defaults as the background
+ * tick. Returns `true` when nothing in the cleanup scope is still undecided
+ * (the caller may delete); returns `false` when the bound ran out first, so
+ * the caller keeps the rows for the background evaluator instead of dropping
+ * undecided candidates.
+ */
+export async function evaluatePendingContextTreeIoBeforeCleanup(
+  db: Database,
+  input: { agentId: string; organizationId?: string; chatId?: string },
+): Promise<boolean> {
+  let organizationId = input.organizationId;
+  if (!organizationId) {
+    const [agent] = await db
+      .select({ organizationId: agents.organizationId })
+      .from(agents)
+      .where(eq(agents.uuid, input.agentId))
+      .limit(1);
+    if (!agent) return true;
+    organizationId = agent.organizationId;
   }
-  return { recordedEvents: ioRows.length, skippedEvents: skippedRows.length };
+  const now = new Date();
+  const since = new Date(now.getTime() - CONTEXT_TREE_IO_BACKFILL_WINDOW_DAYS * DAY_MS);
+  const scope = {
+    agentId: input.agentId,
+    ...(input.chatId ? { chatId: input.chatId } : {}),
+  };
+  const hasPending = async (target: Database) =>
+    (await selectPendingCandidates(target, organizationId, since, 1, undefined, scope)).length > 0;
+  if (!(await hasPending(db))) return true;
+  await evaluateContextTreeIoSessionEvents(db, {
+    organizationId,
+    ...scope,
+    now,
+  });
+  return !(await hasPending(db));
 }
 
 function allEventsSql(organizationId: string, sinceIso: string) {

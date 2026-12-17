@@ -154,6 +154,34 @@ Read IO telemetry is derived from successful runtime events that carry enough re
 
 Skipped IO diagnostics reuse the same server-side decision logic as event recording and backfill. They exist to quantify coverage gaps such as unsupported shell commands, missing file references, repo mismatches, or inaccessible chats without polluting `io.recentEvents` or changing the live feed into an audit log.
 
+### IO freshness contract
+
+Snapshot GETs are read-only over persisted IO rows: `io.summary`, `io.agents`,
+`io.recentEvents`, `io.skipped`, and the write-attribution telemetry are
+projections of `context_tree_io_events` and `context_tree_io_skipped_events` in
+the selected window. The GET never scans `session_events` and never writes a
+read/write or skip decision.
+
+A bounded background task runs every 30 seconds as the fallback that evaluates
+still-undecided session events — legacy `context_tree_usage` events from before
+the persisted rows existed, and events whose live write failed — and records
+their read/write rows or skip rows. One run is bounded per organization (2
+batches of 100 events), per organization page (5 organizations), and per event
+budget (500 events); it is idempotent across instances. Because evaluation is
+asynchronous and bounded, an event can be missing from a snapshot until a later
+tick: the first deployment after upgrading, a live write failure, or a backlog
+larger than one tick's budget can all leave a brief gap before the rows land.
+
+`io.skipped` is the aggregate of the persisted skip rows for the selected
+window. Its sources are the same bounded background evaluation and the live
+write path deciding IO candidates (such as `tool_call` and legacy
+`context_tree_usage`) that could not be recorded — unsupported tools or shell
+commands, failed status, missing or invalid file references, repository
+mismatches, or a chat outside the organization. Rebindings, binding
+initialization, and binding deletion clear the organization's skip rows in the
+same transaction so the next evaluation re-judges those events against the
+current binding.
+
 ---
 
 ## Snapshot Mirror Authority And Credentials

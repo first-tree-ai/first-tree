@@ -305,5 +305,11 @@ export async function deleteOrgSetting(db: Database, orgId: string, namespace: s
     await tx
       .delete(organizationSettings)
       .where(and(eq(organizationSettings.organizationId, orgId), eq(organizationSettings.namespace, namespace)));
+    // Removing the Context Tree binding re-opens every skip decision made
+    // against it; clear the org's skip rows in the same transaction so the
+    // background evaluator re-judges those events as `no_org_context_tree_binding`.
+    if (namespace === "context_tree") {
+      await tx.delete(contextTreeIoSkippedEvents).where(eq(contextTreeIoSkippedEvents.organizationId, orgId));
+    }
   });
 }

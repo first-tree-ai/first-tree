@@ -14,6 +14,7 @@ import { chatMembership } from "../../../db/schema/chat-membership.js";
 import { chats } from "../../../db/schema/chats.js";
 import { sessionEvents } from "../../../db/schema/session-events.js";
 import { uuidv7 } from "../../../uuid.js";
+import { evaluatePendingContextTreeIoBeforeCleanup } from "../../context-tree/io.js";
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 1000;
@@ -420,8 +421,17 @@ function toEventRow(row: SpeakerWindowRow): {
   };
 }
 
-/** Delete all events for a session — called on eviction / termination. */
+/**
+ * Delete all events for a session — called on eviction / termination.
+ *
+ * Undecided Context Tree IO candidates live only in these rows, so decide a
+ * bounded slice for this agent/chat first. If the bound runs out before the
+ * backlog drains, defer the delete: the background evaluator picks the rows
+ * up on a later tick instead of losing the events.
+ */
 export async function clearEvents(db: Database, agentId: string, chatId: string): Promise<void> {
+  const drained = await evaluatePendingContextTreeIoBeforeCleanup(db, { agentId, chatId });
+  if (!drained) return;
   await db.delete(sessionEvents).where(and(eq(sessionEvents.agentId, agentId), eq(sessionEvents.chatId, chatId)));
 }
 
