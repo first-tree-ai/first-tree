@@ -73,6 +73,9 @@ export function createBackgroundTasks(
   let attachmentRetentionTimer: ReturnType<typeof setInterval> | null = null;
   let githubPollTimer: ReturnType<typeof setInterval> | null = null;
   let contextTreeIoEvalTimer: ReturnType<typeof setInterval> | null = null;
+  // Fairness cursor for organization discovery; correctness never depends on
+  // it (see `evaluateContextTreeIoSessionEvents`).
+  let contextTreeIoOrganizationPageAfter: string | null = null;
   const attachmentRetentionRuns = new Set<Promise<void>>();
   const cronScheduler = options.cronSchedulerEnabled === false ? null : createCronScheduler(app);
 
@@ -218,7 +221,10 @@ export function createBackgroundTasks(
       contextTreeIoEvalTimer = setInterval(
         singleFlight(async () => {
           try {
-            const evaluated = await evaluateContextTreeIoSessionEvents(app.db);
+            const evaluated = await evaluateContextTreeIoSessionEvents(app.db, {
+              organizationPageAfter: contextTreeIoOrganizationPageAfter,
+            });
+            contextTreeIoOrganizationPageAfter = evaluated.nextOrganizationPageAfter;
             if (evaluated.evaluatedEvents > 0) {
               log.info({ evaluated }, "context tree IO evaluation drained session events");
             }

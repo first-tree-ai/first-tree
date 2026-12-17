@@ -20,7 +20,7 @@ import {
   type ToolFileRef,
   toolFileRefSchema,
 } from "@first-tree/shared";
-import { and, desc, eq, gte, inArray, lt, lte, or, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, lt, lte, or, type SQL, sql } from "drizzle-orm";
 import type { Database } from "../../db/connection.js";
 import { agents } from "../../db/schema/agents.js";
 import { chatMembership } from "../../db/schema/chat-membership.js";
@@ -41,6 +41,9 @@ const CONTEXT_TREE_IO_BACKFILL_BATCH_SIZE = 100;
 const CONTEXT_TREE_IO_BACKFILL_MAX_BATCHES_PER_ORGANIZATION = 2;
 const CONTEXT_TREE_IO_BACKFILL_MAX_ORGANIZATIONS_PER_RUN = 5;
 const CONTEXT_TREE_IO_BACKFILL_MAX_EVENTS_PER_RUN = 500;
+const PG_FOREIGN_KEY_VIOLATION = "23503";
+const SKIPPED_CHAT_FK = "context_tree_io_skipped_events_chat_id_chats_id_fk";
+
 // Grep/Glob count as reads at the granularity their refs carry: the client
 // emits one directory-level ref for the explicit search root, never one ref
 // per matched file (see the client's TREE_SEARCH_TOOL_NAMES).
@@ -322,6 +325,59 @@ function buildContextTreeIoSkippedRow(input: {
 
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+function postgresErrorField(error: unknown, field: "code" | "constraint" | "constraint_name"): string | undefined {
+  // postgres-js surfaces `code`/`constraint_name` on the error, but a driver
+  // or wrapper change could nest it under `cause`; walk the chain like the
+  // existing identity services do.
+  const visited = new Set<object>();
+  let current: unknown = error;
+  while (current && typeof current === "object" && !visited.has(current)) {
+    visited.add(current);
+    const value = Reflect.get(current, field);
+    if (typeof value === "string") return value;
+    current = Reflect.get(current, "cause");
+  }
+  return undefined;
+}
+
+/**
+ * True only for the skipped table's dangling `chat_id` FK violation. Other
+ * 23503s (e.g. a removed agent) must keep propagating.
+ */
+function isSkippedChatForeignKeyViolation(error: unknown): boolean {
+  if (postgresErrorField(error, "code") !== PG_FOREIGN_KEY_VIOLATION) return false;
+  return (postgresErrorField(error, "constraint_name") ?? postgresErrorField(error, "constraint")) === SKIPPED_CHAT_FK;
+}
+
+/**
+ * Persist one skipped decision on the live write path.
+ *
+ * The live hot path cannot pre-check the chat row: that would restore the
+ * per-event chat query PERF-031 removed, for every event, to serve a case that
+ * only occurs when a chat is deleted mid-session. Instead the insert is
+ * attempted optimistically and, if and only if it fails on the `chat_id`
+ * foreign key, retried once without the reference — mirroring what the
+ * background evaluator already does with `existingChats`. Any other error
+ * propagates to the caller's non-fatal warn path.
+ */
+async function insertSkippedRowDroppingMissingChat(
+  db: Database,
+  row: typeof contextTreeIoSkippedEvents.$inferInsert,
+): Promise<void> {
+  try {
+    await db
+      .insert(contextTreeIoSkippedEvents)
+      .values(row)
+      .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+  } catch (error) {
+    if (row.chatId === null || !isSkippedChatForeignKeyViolation(error)) throw error;
+    await db
+      .insert(contextTreeIoSkippedEvents)
+      .values({ ...row, chatId: null })
+      .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+  }
 }
 
 function deriveEventIo(event: SessionEvent, runtimeProvider: string): EventIoDerivation | ContextTreeIoSkipReason {
@@ -631,21 +687,19 @@ export async function recordFromSessionEvent(
     // never get a skipped row: persisting one would grow the table with every
     // event a session produces. The aggregator only counts candidates.
     if (!isContextTreeIoCandidate(input.sessionEvent.kind, input.sessionEvent.payload)) return;
-    await db
-      .insert(contextTreeIoSkippedEvents)
-      .values(
-        buildContextTreeIoSkippedRow({
-          organizationId: input.organizationId,
-          agentId: input.agentId,
-          chatId: input.chatId,
-          runtimeProvider: input.runtimeProvider,
-          sessionEventId: input.sessionEvent.id,
-          createdAt,
-          reason: decision.reason,
-          toolName,
-        }),
-      )
-      .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+    await insertSkippedRowDroppingMissingChat(
+      db,
+      buildContextTreeIoSkippedRow({
+        organizationId: input.organizationId,
+        agentId: input.agentId,
+        chatId: input.chatId,
+        runtimeProvider: input.runtimeProvider,
+        sessionEventId: input.sessionEvent.id,
+        createdAt,
+        reason: decision.reason,
+        toolName,
+      }),
+    );
     log.debug(
       {
         reason: decision.reason,
@@ -671,21 +725,19 @@ export async function recordFromSessionEvent(
     // The chat is gone or belongs to another organization. Persist the
     // decision without a chat reference so the event is decided once and
     // stops being re-evaluated; `io_events.chat_id` cannot hold it.
-    await db
-      .insert(contextTreeIoSkippedEvents)
-      .values(
-        buildContextTreeIoSkippedRow({
-          organizationId: input.organizationId,
-          agentId: input.agentId,
-          chatId: null,
-          runtimeProvider: input.runtimeProvider,
-          sessionEventId: input.sessionEvent.id,
-          createdAt,
-          reason: "chat_not_in_org",
-          toolName,
-        }),
-      )
-      .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+    await insertSkippedRowDroppingMissingChat(
+      db,
+      buildContextTreeIoSkippedRow({
+        organizationId: input.organizationId,
+        agentId: input.agentId,
+        chatId: null,
+        runtimeProvider: input.runtimeProvider,
+        sessionEventId: input.sessionEvent.id,
+        createdAt,
+        reason: "chat_not_in_org",
+        toolName,
+      }),
+    );
     return;
   }
 
@@ -715,6 +767,11 @@ export type ContextTreeIoEvaluationResult = {
   skippedEvents: number;
   /** True when a bound stopped the run before every visited org was drained. */
   truncated: boolean;
+  /**
+   * Where the next run should resume organization discovery; `null` means the
+   * candidate list was exhausted. Fairness only — never correctness.
+   */
+  nextOrganizationPageAfter: string | null;
 };
 
 type ContextTreeIoEvaluationCandidate = {
@@ -740,8 +797,9 @@ type ContextTreeIoEvaluationCandidate = {
  * the event loop between batches. Hitting a bound returns; the next tick
  * continues from whatever is still undecided in the database.
  *
- * The scan is always bounded by `windowDays` (default 30, the largest snapshot
- * window) and never walks the whole session_events table.
+ * Every session_events read is bounded: `windowDays` (default 30, the largest
+ * snapshot window) plus `LIMIT batchSize` per organization. Organization
+ * discovery never reads session_events at all.
  */
 export async function evaluateContextTreeIoSessionEvents(
   db: Database,
@@ -753,6 +811,13 @@ export async function evaluateContextTreeIoSessionEvents(
     windowDays?: number;
     /** Restrict the run to one organization (direct callers, tests). */
     organizationId?: string;
+    /**
+     * Resume candidate-organization discovery after this organization id (the
+     * previous run's `nextOrganizationPageAfter`). `null` starts from the
+     * beginning. Fairness only: pending work is always re-derived from the
+     * database, so a lost or duplicated cursor cannot lose a decision.
+     */
+    organizationPageAfter?: string | null;
     /**
      * Binding to decide against instead of re-reading settings. Direct
      * callers that already resolved a binding pass it so decisions match the
@@ -778,23 +843,38 @@ export async function evaluateContextTreeIoSessionEvents(
     recordedEvents: 0,
     skippedEvents: 0,
     truncated: false,
+    nextOrganizationPageAfter: null,
   };
   if (maxEvents <= 0 || maxOrganizations <= 0) return result;
 
-  const pendingOrganizations = options.organizationId
-    ? [options.organizationId]
-    : await (options.timing
-        ? timeWithSink(options.timing, "io_eval_orgs", () => selectOrganizationsWithPendingEvents(db, since))
-        : selectOrganizationsWithPendingEvents(db, since));
+  const organizationPage = options.organizationId
+    ? { organizationIds: [options.organizationId], nextCursor: null }
+    : await selectCandidateOrganizationPage(
+        db,
+        options.organizationPageAfter ?? null,
+        maxOrganizations,
+        options.timing,
+      );
+  const pendingOrganizations = organizationPage.organizationIds;
+  // Resume after the last organization this run actually looked at, so a run
+  // cut short inside one org's backlog does not restart at the top of the list
+  // and leave the later organizations unvisited.
+  let resumeAfter: string | null = organizationPage.nextCursor;
 
-  for (const organizationId of pendingOrganizations.slice(0, maxOrganizations)) {
+  if (organizationPage.nextCursor !== null) {
+    // A full page means candidate organizations are left for the next tick.
+    result.truncated = true;
+  }
+  for (const organizationId of pendingOrganizations) {
     result.organizationsVisited += 1;
+    resumeAfter = organizationId;
     const binding: ContextTreeIoBinding =
       options.contextTreeBinding ?? (await getOrgContextTreeBinding(db, organizationId)) ?? {};
     for (let batch = 0; batch < maxBatchesPerOrganization; batch++) {
       const remaining = maxEvents - result.evaluatedEvents;
       if (remaining <= 0) {
         result.truncated = true;
+        result.nextOrganizationPageAfter = resumeAfter;
         return result;
       }
       const limit = Math.min(batchSize, remaining);
@@ -809,21 +889,66 @@ export async function evaluateContextTreeIoSessionEvents(
       if (candidates.length < limit) break;
       if (batch + 1 >= maxBatchesPerOrganization) {
         result.truncated = true;
+        result.nextOrganizationPageAfter = resumeAfter;
         return result;
       }
     }
   }
-  if (pendingOrganizations.length > maxOrganizations) result.truncated = true;
+  result.nextOrganizationPageAfter = resumeAfter;
   return result;
 }
 
-async function selectOrganizationsWithPendingEvents(db: Database, since: Date): Promise<string[]> {
-  const rows = await db
-    .selectDistinct({ organizationId: agents.organizationId })
-    .from(sessionEvents)
-    .innerJoin(agents, eq(agents.uuid, sessionEvents.agentId))
-    .where(and(gte(sessionEvents.createdAt, since), contextTreeIoCandidateSql(), pendingEvaluationSql()));
-  return rows.map((row) => row.organizationId);
+/**
+ * Candidate organizations for a tick, without touching session_events.
+ *
+ * Discovery deliberately reads `agents` (one small, org-indexed table) instead
+ * of scanning session_events for a whole-window `DISTINCT organization_id`.
+ * The old shape made every 30s tick scan all IO candidates of the last 30
+ * days, i.e. exactly the unbounded long run PERF-031 exists to remove. Whether
+ * an organization actually has pending work is decided by the per-organization
+ * bounded candidate query (`LIMIT batchSize`), so an org with nothing pending
+ * costs one indexed LIMIT query and no writes.
+ *
+ * The rotation offset is memory-only and affects fairness, never correctness:
+ * pending work is always re-derived from the database.
+ */
+/**
+ * One page of candidate organizations, discovered without reading
+ * session_events.
+ *
+ * Discovery reads `agents` (one small, org-indexed table) with keyset
+ * pagination on `organization_id`, instead of running a whole-window
+ * `SELECT DISTINCT organization_id FROM session_events` join. The old shape
+ * made every 30s tick scan all IO candidates of the last 30 days — exactly the
+ * unbounded long run PERF-031 exists to remove. Whether an organization
+ * actually has pending work is decided afterwards by the per-organization
+ * bounded candidate query (`LIMIT batchSize`), so an org with nothing pending
+ * costs one indexed LIMIT query and no writes.
+ *
+ * The returned cursor is page-local: it only decides where the next tick
+ * starts. Correctness never depends on it (pending work is always re-derived
+ * from the database), so a restart or several instances only affect fairness.
+ */
+async function selectCandidateOrganizationPage(
+  db: Database,
+  afterOrganizationId: string | null,
+  limit: number,
+  timing: TimingSink | undefined,
+): Promise<{ organizationIds: string[]; nextCursor: string | null }> {
+  const run = () =>
+    db
+      .select({ organizationId: agents.organizationId })
+      .from(agents)
+      .where(afterOrganizationId === null ? undefined : gt(agents.organizationId, afterOrganizationId))
+      .groupBy(agents.organizationId)
+      .orderBy(agents.organizationId)
+      .limit(limit);
+  const rows = await timeWithSink(timing, "io_eval_orgs", run);
+  const organizationIds = rows.map((row) => row.organizationId);
+  return {
+    organizationIds,
+    nextCursor: organizationIds.length === limit ? (organizationIds.at(-1) ?? null) : null,
+  };
 }
 
 async function selectPendingCandidates(

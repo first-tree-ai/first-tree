@@ -1,13 +1,17 @@
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
+import { agents } from "../db/schema/agents.js";
 import { chats } from "../db/schema/chats.js";
 import { contextTreeIoEvents } from "../db/schema/context-tree-io-events.js";
 import { contextTreeIoSkippedEvents } from "../db/schema/context-tree-io-skipped-events.js";
+
+import { organizations } from "../db/schema/organizations.js";
 import { sessionEvents } from "../db/schema/session-events.js";
 import { appendEvent } from "../services/chat/sessions/events.js";
 import {
   buildContextTreeIoSummary,
   evaluateContextTreeIoSessionEvents,
+  recordFromSessionEvent,
   summarizeContextTreeIoSkippedEvents,
 } from "../services/context-tree/io.js";
 import { putOrgSetting } from "../services/settings/organization.js";
@@ -152,6 +156,155 @@ describe("context-tree IO snapshot summary is read-only", () => {
     expect(skipped.reasons.map((row) => ({ reason: row.reason, eventCount: row.eventCount }))).toEqual([
       { reason: "unsupported_shell_command", eventCount: 1 },
     ]);
+  });
+
+  it("discovers organizations from agents, resumes its page, and never starves an org", async () => {
+    const app = getApp();
+    // `seedContextTreeChat` reuses the default organization, so create two
+    // extra organizations with their own agents to exercise page resume.
+    const base = await seedContextTreeChat();
+    const extra: Array<{ organizationId: string; agentUuid: string; chatId: string; repo: string }> = [];
+    for (let index = 0; index < 2; index++) {
+      const organizationId = crypto.randomUUID();
+      await app.db.insert(organizations).values({
+        id: organizationId,
+        name: `rot-${crypto.randomUUID().slice(0, 8)}`,
+        displayName: "Rotation Org",
+      });
+      const [agent] = await app.db
+        .insert(agents)
+        .values({
+          uuid: `agent-${crypto.randomUUID()}`,
+          name: `rot-${crypto.randomUUID().slice(0, 8)}`,
+          displayName: "Rotation Agent",
+          type: "agent",
+          organizationId,
+          // The manager only needs to exist (the FK is on id); the extra
+          // organizations exist to exercise organization discovery, not
+          // membership modelling.
+          managerId: base.memberId,
+          inboxId: `inbox-${crypto.randomUUID()}`,
+        })
+        .returning({ uuid: agents.uuid });
+      const chatId = `chat-${crypto.randomUUID()}`;
+      await app.db.insert(chats).values({ id: chatId, organizationId, type: "direct", topic: "io" });
+      extra.push({
+        organizationId,
+        agentUuid: agent?.uuid ?? "",
+        chatId,
+        // A repository may belong to one team only, so each organization binds
+        // its own tree.
+        repo: `https://github.com/acme/rotation-context-${index}.git`,
+      });
+    }
+    for (const org of extra) {
+      await putOrgSetting(
+        app.db,
+        org.organizationId,
+        "context_tree",
+        { repo: org.repo, branch: "main" },
+        { updatedBy: base.userId },
+      );
+    }
+
+    const appendSkip = (agentUuid: string, chatId: string, repo: string) =>
+      appendEvent(app.db, agentUuid, chatId, {
+        kind: "tool_call",
+        payload: {
+          toolUseId: `tu-rot-${crypto.randomUUID()}`,
+          name: "Bash",
+          args: { command: "echo x > /tmp/context-tree/NODE.md" },
+          status: "ok",
+          toolFileRefs: [
+            {
+              origin: "tool_arg",
+              repoUrl: repo,
+              repoBranch: "main",
+              repoRelativePath: "NODE.md",
+              pathKind: "file",
+            },
+          ],
+        },
+      });
+    await appendSkip(base.agent.uuid, base.chatId, TREE_REPO);
+    for (const org of extra) await appendSkip(org.agentUuid, org.chatId, org.repo);
+
+    // One org per tick: the resume cursor must walk the whole list instead of
+    // re-visiting the first org forever.
+    const organizationCount = 1 + extra.length;
+    let cursor: string | null = null;
+    const visitedPerTick: string[][] = [];
+    for (let tick = 0; tick < organizationCount; tick++) {
+      const run = await evaluateContextTreeIoSessionEvents(app.db, {
+        windowDays: 7,
+        maxOrganizations: 1,
+        organizationPageAfter: cursor,
+      });
+      expect(run.organizationsVisited).toBe(1);
+      cursor = run.nextOrganizationPageAfter;
+      const decidedNow = await app.db
+        .select({ organizationId: contextTreeIoSkippedEvents.organizationId })
+        .from(contextTreeIoSkippedEvents);
+      visitedPerTick.push(decidedNow.map((row) => row.organizationId));
+    }
+
+    // Every tick decided a different organization's event: no org starved.
+    expect(visitedPerTick.map((rows) => rows.length)).toEqual([1, 2, 3]);
+    expect(new Set(visitedPerTick[2]).size).toBe(3);
+
+    const decided = await app.db
+      .select({ organizationId: contextTreeIoSkippedEvents.organizationId })
+      .from(contextTreeIoSkippedEvents);
+    expect(new Set(decided.map((row) => row.organizationId)).size).toBe(organizationCount);
+    expect(decided).toHaveLength(organizationCount);
+  });
+
+  it("persists a live skip exactly once when the chat row is missing, without throwing", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    const event = await appendEvent(app.db, seed.agent.uuid, seed.chatId, {
+      kind: "tool_call",
+      payload: {
+        toolUseId: "tu-live-missing-chat",
+        name: "Bash",
+        args: { command: "echo x > /tmp/context-tree/NODE.md" },
+        status: "ok",
+        toolFileRefs: [
+          {
+            origin: "tool_arg",
+            repoUrl: TREE_REPO,
+            repoBranch: "main",
+            repoRelativePath: "NODE.md",
+            pathKind: "file",
+          },
+        ],
+      },
+    });
+
+    // The live path passes the session's chat id, but the chat row is gone
+    // (deleted chat / another org). The FK must not abort the decision.
+    await expect(
+      recordFromSessionEvent(app.db, {
+        organizationId: seed.organizationId,
+        agentId: seed.agent.uuid,
+        chatId: `missing-${crypto.randomUUID()}`,
+        runtimeProvider: "claude-code",
+        sessionEvent: event,
+      }),
+    ).resolves.toBeUndefined();
+
+    const rows = await app.db
+      .select({ chatId: contextTreeIoSkippedEvents.chatId, reason: contextTreeIoSkippedEvents.reason })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.sourceSessionEventId, event.id));
+    expect(rows).toEqual([{ chatId: null, reason: "unsupported_shell_command" }]);
+
+    // Decided once: the background evaluator has nothing left to do.
+    const evaluated = await evaluateContextTreeIoSessionEvents(app.db, {
+      organizationId: seed.organizationId,
+      windowDays: 7,
+    });
+    expect(evaluated.evaluatedEvents).toBe(0);
   });
 
   it("does not evaluate events outside the snapshot window", async () => {
