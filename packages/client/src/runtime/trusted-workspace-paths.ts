@@ -64,14 +64,16 @@ function trustedAnchor(): string {
  * e.g. the OS alias `/tmp` while the home leaf `<FIRST_TREE_HOME>` itself does
  * not exist yet on first use. Undefined in every other case (a link inside
  * the anchor, a directory below the home, non-directories, canonical escapes),
- * so the strict predicate at or below the anchor stays exactly as before.
+ * so the strict predicate at or below the anchor stays exactly as before. The
+ * filesystem root has no spelling of its own and counts as above every
+ * non-root anchor, matching `canonicalAboveAnchor`.
  */
 function verifiedCanonicalAncestorAboveAnchor(existing: string, home: string, anchor: string): string | undefined {
   if (existing !== home && !home.startsWith(existing + sep)) return undefined;
   try {
     const canonical = realpathSync(existing);
     if (!statSync(canonical).isDirectory()) return undefined;
-    return anchor.startsWith(canonical + sep) ? canonical : undefined;
+    return canonicalAboveAnchor(canonical, anchor) ? canonical : undefined;
   } catch {
     return undefined;
   }

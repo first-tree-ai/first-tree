@@ -282,3 +282,43 @@ describe("planted symlink above the home", () => {
 
   anchorSuite("symlinked parent", link, real);
 });
+
+/**
+ * A link whose target is the filesystem root has no canonical spelling of its
+ * own above the anchor: `canonical + sep` becomes `"//"`, which never prefixes
+ * a real anchor, so the root has to count as "above" explicitly — the same way
+ * `canonicalAboveAnchor` already treats it (#2485 round 4).
+ */
+describe("planted symlink to the filesystem root", () => {
+  // Running as root would actually create the tree under "/", so the failure
+  // this case pins (an OS error instead of a trust refusal) cannot be
+  // exercised safely there.
+  it.skipIf(process.getuid?.() === 0)("does not refuse a root alias above the home", () => {
+    const rootAlias = join(scratch, `ft-anchor-root-alias-${randomBytes(4).toString("hex")}`);
+    symlinkSync("/", rootAlias);
+    const freshHome = join(rootAlias, `ft-anchor-root-home-${randomBytes(4).toString("hex")}`);
+    vi.stubEnv("FIRST_TREE_HOME", freshHome);
+    try {
+      expect(realpathSync(rootAlias)).toBe("/");
+      const workspace = join(freshHome, "data", "workspaces", "agent-root");
+
+      let message = "";
+      let code: unknown;
+      try {
+        ensureTrustedWorkspaceRoot(workspace);
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+        code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+      }
+
+      // The spelling is trusted, so creation proceeds to mkdir and fails only
+      // because the OS does not let this process write under "/" (EROFS on
+      // macOS, EACCES on Linux CI) — never as a trust rejection.
+      expect(message).not.toMatch(UNTRUSTED);
+      expect(String(code)).toMatch(/^(EACCES|EPERM|EROFS)$/);
+    } finally {
+      vi.unstubAllEnvs();
+      unlinkSync(rootAlias);
+    }
+  });
+});
