@@ -1,5 +1,6 @@
 import {
   AGENT_VISIBILITY,
+  canonicalGitRepoIdentity,
   contextTreeActiveBindingSchema,
   contextTreeBranchSchema,
   isOrgSettingNamespace,
@@ -14,6 +15,7 @@ import {
 import { and, eq, ne, sql } from "drizzle-orm";
 import type { Database } from "../../db/connection.js";
 import { agents } from "../../db/schema/agents.js";
+import { contextTreeIoSkippedEvents } from "../../db/schema/context-tree-io-skipped-events.js";
 import { organizationSettings } from "../../db/schema/organization-settings.js";
 import { BadRequestError } from "../../errors.js";
 import {
@@ -54,6 +56,21 @@ function emptyStorage<K extends OrgSettingNamespace>(namespace: K): OrgSettingSt
 
 function isCompleteContextTreeReplacement(input: OrgSettingInput<"context_tree">): boolean {
   return input.repo !== undefined && input.branch !== undefined;
+}
+
+/**
+ * Whether a Context Tree settings write keeps the same binding *for skip
+ * decisions*. Only the provider and repository matter: none of the skip
+ * reasons depends on the branch (a branch change only alters the `treeBranch`
+ * stamped on newly recorded IO). Rewording the same repo — or editing an
+ * unrelated field — must not re-open already decided events.
+ */
+function sameBinding(left: OrgContextTreeStorage | undefined, right: OrgContextTreeStorage | undefined): boolean {
+  if (!left || !right) return left === right;
+  return (
+    (left.provider ?? null) === (right.provider ?? null) &&
+    canonicalGitRepoIdentity(left.repo ?? null)?.canonical === canonicalGitRepoIdentity(right.repo ?? null)?.canonical
+  );
 }
 
 function applyInputDelta<K extends OrgSettingNamespace>(
@@ -261,6 +278,20 @@ export async function putOrgSetting<K extends OrgSettingNamespace>(
           updatedAt: new Date(),
         },
       });
+
+    // A Context Tree binding change invalidates every skip decision made
+    // against the previous binding (`ref_repo_mismatch`,
+    // `no_org_context_tree_binding`, ...). Drop the org's skip rows in the
+    // same transaction so the background evaluator re-judges those events.
+    // Only a real binding change invalidates decisions; saving the same
+    // binding again (e.g. an unrelated settings write) must not re-open every
+    // already decided event.
+    if (
+      namespace === "context_tree" &&
+      !sameBinding(current as OrgContextTreeStorage | undefined, validated as OrgContextTreeStorage)
+    ) {
+      await tx.delete(contextTreeIoSkippedEvents).where(eq(contextTreeIoSkippedEvents.organizationId, orgId));
+    }
 
     return toOutput(txDb, orgId, namespace, validated);
   });

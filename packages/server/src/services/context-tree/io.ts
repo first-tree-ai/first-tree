@@ -13,6 +13,7 @@ import {
   type ContextTreeWriteEvent,
   canonicalGitRepoUrl,
   classifyShellCommandIo,
+  contextTreeIoSkipReasonSchema,
   contextTreeIoSourceSchema,
   type SessionEvent,
   sessionEventSchema,
@@ -25,13 +26,21 @@ import { agents } from "../../db/schema/agents.js";
 import { chatMembership } from "../../db/schema/chat-membership.js";
 import { chats } from "../../db/schema/chats.js";
 import { contextTreeIoEvents } from "../../db/schema/context-tree-io-events.js";
+import { contextTreeIoSkippedEvents } from "../../db/schema/context-tree-io-skipped-events.js";
 import { sessionEvents } from "../../db/schema/session-events.js";
 import { BadRequestError } from "../../errors.js";
 import { createLogger } from "../../observability/index.js";
-import { type TimingSink, timeSyncWithSink, timeWithSink } from "../../observability/timing.js";
+import { type TimingSink, timeWithSink } from "../../observability/timing.js";
 import { getOrgContextTreeBinding } from "./settings.js";
 
 const CONTEXT_TREE_IO_FEED_LIMIT = 50;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Max snapshot window; background evaluation never looks further back. */
+const CONTEXT_TREE_IO_BACKFILL_WINDOW_DAYS = 30;
+const CONTEXT_TREE_IO_BACKFILL_BATCH_SIZE = 100;
+const CONTEXT_TREE_IO_BACKFILL_MAX_BATCHES_PER_ORGANIZATION = 2;
+const CONTEXT_TREE_IO_BACKFILL_MAX_ORGANIZATIONS_PER_RUN = 5;
+const CONTEXT_TREE_IO_BACKFILL_MAX_EVENTS_PER_RUN = 500;
 // Grep/Glob count as reads at the granularity their refs carry: the client
 // emits one directory-level ref for the explicit search root, never one ref
 // per matched file (see the client's TREE_SEARCH_TOOL_NAMES).
@@ -91,6 +100,11 @@ type ContextTreeIoBinding = {
 
 export type ContextTreeIoSummaryOptions = {
   timing?: TimingSink;
+  /**
+   * Evaluate undecided events in this window before reading (direct callers
+   * and tests). Snapshot GETs pass `false` and rely on the background task
+   * instead, so their read path stays side-effect free.
+   */
   backfillSessionEvents?: boolean;
   contextTreeBinding?: ContextTreeIoBinding;
 };
@@ -132,11 +146,6 @@ type NormalizedFileRefRecord = {
   derivation: EventIoDerivation;
 };
 
-type ContextTreeIoCandidateAgent = {
-  agentId: string;
-  runtimeProvider: string;
-};
-
 export type ContextTreeIoDecision =
   | {
       recordable: true;
@@ -166,16 +175,6 @@ type InternalContextTreeIoDecision =
   | {
       recordable: false;
       reason: ContextTreeIoSkipReason;
-    };
-
-type SkippedDecisionFastPath =
-  | {
-      handled: true;
-      decision: ContextTreeIoDecision;
-      toolName: string | null;
-    }
-  | {
-      handled: false;
     };
 
 function normalizeTargetPath(rawPath: string, targetKind: ContextTreeIoTargetKind): string | null {
@@ -225,58 +224,104 @@ function recordFromUnknown(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-function skippedDecisionFastPathForNoRefs(
-  kind: string,
-  payload: unknown,
-  runtimeProvider: string,
-  bindingRepo: string | null | undefined,
-): SkippedDecisionFastPath {
-  if (!bindingRepo) return { handled: false };
-  if (kind !== "tool_call") return { handled: false };
-
+/**
+ * JS mirror of the SQL candidate predicate below. Context Tree IO only ever
+ * evaluates `context_tree_usage` rows and completed tool calls that either
+ * name a known IO tool or carry file refs. Live writes use this so they don't
+ * persist skip rows for unrelated events (`assistant_text`, `TodoWrite`, ...).
+ */
+function isContextTreeIoCandidate(kind: string, payload: unknown): boolean {
+  if (kind === "context_tree_usage") return true;
+  if (kind !== "tool_call") return false;
   const record = recordFromUnknown(payload);
-  if (!record) return { handled: false };
-  const toolName = typeof record.name === "string" ? record.name : null;
-  if (typeof record.toolUseId !== "string" || !toolName) return { handled: false };
-  if (record.status !== "ok") {
-    return { handled: true, decision: { recordable: false, reason: "status_not_ok" }, toolName };
-  }
-  if ("toolFileRefs" in record) {
-    if (!Array.isArray(record.toolFileRefs)) return { handled: false };
-    if (record.toolFileRefs.length > 0) return { handled: false };
-  }
+  if (!record || record.status !== "ok") return false;
+  if (typeof record.name === "string" && CONTEXT_TREE_IO_TOOL_NAMES.includes(record.name)) return true;
+  return Array.isArray(record.toolFileRefs) && record.toolFileRefs.length > 0;
+}
 
-  if (runtimeProvider === "codex" && toolName === "file_change") {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (runtimeProvider === "cursor" && (CURSOR_READ_TOOLS.has(toolName) || CURSOR_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (runtimeProvider === "grok" && (GROK_READ_TOOLS.has(toolName) || GROK_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (runtimeProvider === "kimi-code" && (KIMI_READ_TOOLS.has(toolName) || KIMI_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (runtimeProvider === "opencode" && (OPENCODE_READ_TOOLS.has(toolName) || OPENCODE_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (runtimeProvider === "pi" && (PI_READ_TOOLS.has(toolName) || PI_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (isClaudeRuntime(runtimeProvider) && (CLAUDE_READ_TOOLS.has(toolName) || CLAUDE_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (isShellTool(runtimeProvider, toolName)) {
-    const args = recordFromUnknown(record.args);
-    const command = typeof args?.command === "string" ? args.command : null;
-    const classification = command ? classifyShellCommandIo(command) : null;
-    const reason =
-      classification?.supported && classification.action === "read" ? "no_tool_file_refs" : "unsupported_shell_command";
-    return { handled: true, decision: { recordable: false, reason }, toolName };
-  }
+function contextTreeIoCandidateSql(): SQL {
+  return sql`(
+    ${sessionEvents.kind} = 'context_tree_usage'
+    OR (
+      ${sessionEvents.kind} = 'tool_call'
+      AND ${sessionEvents.payload}->>'status' = 'ok'
+      AND (
+        ${inArray(sql<string>`${sessionEvents.payload}->>'name'`, CONTEXT_TREE_IO_TOOL_NAMES)}
+        OR CASE
+          WHEN jsonb_typeof(${sessionEvents.payload}->'toolFileRefs') = 'array'
+          THEN jsonb_array_length(${sessionEvents.payload}->'toolFileRefs')
+          ELSE 0
+        END > 0
+      )
+    )
+  )`;
+}
 
-  return { handled: true, decision: { recordable: false, reason: "unsupported_tool" }, toolName };
+/** An event is decided once: it has an `io_events` row or a skipped row. */
+function pendingEvaluationSql(): SQL {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM context_tree_io_events existing
+    WHERE existing.source_session_event_id = ${sessionEvents.id}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM context_tree_io_skipped_events skipped
+    WHERE skipped.source_session_event_id = ${sessionEvents.id}
+  )`;
+}
+
+function buildContextTreeIoEventRows(input: {
+  organizationId: string;
+  agentId: string;
+  chatId: string;
+  runtimeProvider: string;
+  sessionEventId: string;
+  createdAt: Date;
+  decision: Extract<InternalContextTreeIoDecision, { recordable: true }>;
+}): Array<typeof contextTreeIoEvents.$inferInsert> {
+  return input.decision.refs.map(({ normalized, sourceIndex, derivation }) => ({
+    id: `${input.sessionEventId}:${sourceIndex}`,
+    organizationId: input.organizationId,
+    agentId: input.agentId,
+    chatId: input.chatId,
+    sourceSessionEventId: input.sessionEventId,
+    sourceIndex,
+    runtimeProvider: input.runtimeProvider,
+    action: derivation.action,
+    source: derivation.source,
+    treeRepoUrl: normalized.treeRepoUrl,
+    treeBranch: normalized.treeBranch,
+    targetKind: normalized.targetKind,
+    targetPath: normalized.targetPath,
+    metadata: normalized.metadata,
+    createdAt: input.createdAt,
+  }));
+}
+
+function buildContextTreeIoSkippedRow(input: {
+  organizationId: string;
+  agentId: string;
+  chatId: string | null;
+  runtimeProvider: string;
+  sessionEventId: string;
+  createdAt: Date;
+  reason: ContextTreeIoSkipReason;
+  toolName: string | null;
+  decidedAt?: Date;
+}): typeof contextTreeIoSkippedEvents.$inferInsert {
+  return {
+    sourceSessionEventId: input.sessionEventId,
+    organizationId: input.organizationId,
+    agentId: input.agentId,
+    chatId: input.chatId,
+    runtimeProvider: input.runtimeProvider,
+    toolName: input.toolName,
+    reason: input.reason,
+    eventCreatedAt: input.createdAt,
+    ...(input.decidedAt ? { decidedAt: input.decidedAt } : {}),
+  };
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 function deriveEventIo(event: SessionEvent, runtimeProvider: string): EventIoDerivation | ContextTreeIoSkipReason {
@@ -448,29 +493,6 @@ function incrementCount(map: Map<string, number>, key: string): void {
   map.set(key, (map.get(key) ?? 0) + 1);
 }
 
-async function listContextTreeIoCandidateAgents(
-  db: Database,
-  organizationId: string,
-  timing: TimingSink | undefined,
-  stage: string,
-): Promise<ContextTreeIoCandidateAgent[]> {
-  const rows = await timeWithSink(
-    timing,
-    `${stage}_agents`,
-    () =>
-      db
-        .select({
-          agentId: agents.uuid,
-          runtimeProvider: agents.runtimeProvider,
-        })
-        .from(agents)
-        .where(eq(agents.organizationId, organizationId)),
-    { organizationId },
-  );
-  timing?.(`${stage}_agents_rows`, 0, { agentCount: rows.length });
-  return rows;
-}
-
 function sortedCountEntries(
   map: Map<string, number>,
   keyName: "runtimeProvider" | "toolName",
@@ -505,59 +527,22 @@ export async function summarizeContextTreeIoSkippedEvents(
   windowDays: number,
   options: ContextTreeIoSummaryOptions = {},
 ): Promise<ContextTreeIoSkipSummary> {
+  // Read-only: skipped decisions are persisted by the background evaluator
+  // (`evaluateContextTreeIoSessionEvents`). This never scans session_events.
   const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
-  const binding =
-    options.contextTreeBinding ??
-    (await timeWithSink(options.timing, "io_skipped_binding", () => getOrgContextTreeBinding(db, organizationId), {
-      organizationId,
-    })) ??
-    {};
-  const bindingBranch = binding.branch ?? "main";
-  const candidateAgents = await listContextTreeIoCandidateAgents(db, organizationId, options.timing, "io_skipped");
-  const runtimeProviderByAgent = new Map(candidateAgents.map((agent) => [agent.agentId, agent.runtimeProvider]));
-  if (candidateAgents.length === 0) {
-    options.timing?.("io_skipped_rows", 0, { rowCount: 0 });
-    return { windowDays, totalEventCount: 0, reasons: [] };
-  }
-  const rows = await timeWithSink(options.timing, "io_skipped_scan", () =>
+  const rows = await timeWithSink(options.timing, "io_skipped_rows_query", () =>
     db
       .select({
-        id: sessionEvents.id,
-        agentId: sessionEvents.agentId,
-        chatId: sessionEvents.chatId,
-        kind: sessionEvents.kind,
-        payload: sessionEvents.payload,
-        chatOrganizationId: chats.organizationId,
+        reason: contextTreeIoSkippedEvents.reason,
+        agentId: contextTreeIoSkippedEvents.agentId,
+        runtimeProvider: contextTreeIoSkippedEvents.runtimeProvider,
+        toolName: contextTreeIoSkippedEvents.toolName,
       })
-      .from(sessionEvents)
-      .leftJoin(chats, eq(chats.id, sessionEvents.chatId))
+      .from(contextTreeIoSkippedEvents)
       .where(
         and(
-          inArray(
-            sessionEvents.agentId,
-            candidateAgents.map((agent) => agent.agentId),
-          ),
-          gte(sessionEvents.createdAt, since),
-          or(
-            eq(sessionEvents.kind, "context_tree_usage"),
-            and(
-              eq(sessionEvents.kind, "tool_call"),
-              sql`${sessionEvents.payload}->>'status' = 'ok'`,
-              or(
-                inArray(sql<string>`${sessionEvents.payload}->>'name'`, CONTEXT_TREE_IO_TOOL_NAMES),
-                sql`CASE
-                  WHEN jsonb_typeof(${sessionEvents.payload}->'toolFileRefs') = 'array'
-                  THEN jsonb_array_length(${sessionEvents.payload}->'toolFileRefs')
-                  ELSE 0
-                END > 0`,
-              ),
-            ),
-          ),
-          sql`NOT EXISTS (
-            SELECT 1
-            FROM context_tree_io_events existing
-            WHERE existing.source_session_event_id = ${sessionEvents.id}
-          )`,
+          eq(contextTreeIoSkippedEvents.organizationId, organizationId),
+          gte(contextTreeIoSkippedEvents.eventCreatedAt, since),
         ),
       ),
   );
@@ -572,15 +557,9 @@ export async function summarizeContextTreeIoSkippedEvents(
       toolNames: Map<string, number>;
     }
   >();
-
-  const recordSkippedDecision = (
-    decision: ContextTreeIoDecision,
-    row: (typeof rows)[number],
-    toolName: string | null,
-  ): void => {
-    if (decision.recordable) return;
-
-    const bucket = byReason.get(decision.reason) ?? {
+  for (const row of rows) {
+    const reason = contextTreeIoSkipReasonSchema.parse(row.reason);
+    const bucket = byReason.get(reason) ?? {
       eventCount: 0,
       agentIds: new Set<string>(),
       runtimeProviders: new Map<string, number>(),
@@ -588,44 +567,10 @@ export async function summarizeContextTreeIoSkippedEvents(
     };
     bucket.eventCount += 1;
     bucket.agentIds.add(row.agentId);
-    incrementCount(bucket.runtimeProviders, runtimeProviderByAgent.get(row.agentId) ?? "unknown");
-    if (toolName) incrementCount(bucket.toolNames, toolName);
-    byReason.set(decision.reason, bucket);
-  };
-
-  let fastPathRows = 0;
-  let slowPathRows = 0;
-  timeSyncWithSink(
-    options.timing,
-    "io_skipped_decide",
-    () => {
-      for (const row of rows) {
-        const runtimeProvider = runtimeProviderByAgent.get(row.agentId) ?? "unknown";
-        const fastPath = skippedDecisionFastPathForNoRefs(row.kind, row.payload, runtimeProvider, binding.repo);
-        if (fastPath.handled) {
-          fastPathRows += 1;
-          recordSkippedDecision(fastPath.decision, row, fastPath.toolName);
-          continue;
-        }
-        slowPathRows += 1;
-        const parsed = sessionEventSchema.safeParse({ kind: row.kind, payload: row.payload });
-        const event = parsed.success ? parsed.data : null;
-        const decision = event
-          ? buildContextTreeIoDecision({
-              event,
-              runtimeProvider,
-              bindingRepo: binding.repo,
-              bindingBranch,
-              chatInOrg: row.chatOrganizationId === organizationId,
-            })
-          : ({ recordable: false, reason: "event_kind_not_io" } as const);
-        recordSkippedDecision(decision, row, event ? toolNameOf(event) : null);
-      }
-    },
-    { rowCount: rows.length },
-  );
-  options.timing?.("io_skipped_decide_fast_rows", 0, { rowCount: fastPathRows });
-  options.timing?.("io_skipped_decide_slow_rows", 0, { rowCount: slowPathRows });
+    incrementCount(bucket.runtimeProviders, row.runtimeProvider);
+    if (row.toolName) incrementCount(bucket.toolNames, row.toolName);
+    byReason.set(reason, bucket);
+  }
 
   const reasons = [...byReason.entries()]
     .sort(
@@ -652,18 +597,55 @@ export async function summarizeContextTreeIoSkippedEvents(
   };
 }
 
-export async function recordFromSessionEvent(db: Database, input: RecordContextTreeIoInput): Promise<void> {
-  const binding: ContextTreeIoBinding = (await getOrgContextTreeBinding(db, input.organizationId)) ?? {};
+/**
+ * Evaluate one session event for Context Tree IO and persist the decision:
+ * `context_tree_io_events` rows when recordable, one skipped row otherwise.
+ *
+ * `contextTreeBinding` lets callers reuse a binding they already read (the
+ * live path and the background evaluator both do) instead of paying a settings
+ * query per event. The binding is re-read only when the caller has none.
+ */
+export async function recordFromSessionEvent(
+  db: Database,
+  input: RecordContextTreeIoInput & { contextTreeBinding?: ContextTreeIoBinding },
+): Promise<void> {
+  const binding: ContextTreeIoBinding =
+    input.contextTreeBinding ?? (await getOrgContextTreeBinding(db, input.organizationId)) ?? {};
   const bindingBranch = binding.branch ?? "main";
 
-  const event = sessionEventSchema.parse({ kind: input.sessionEvent.kind, payload: input.sessionEvent.payload });
-  const decision = buildContextTreeIoDecision({
-    event,
-    runtimeProvider: input.runtimeProvider,
-    bindingRepo: binding.repo,
-    bindingBranch,
-  });
+  const parsed = sessionEventSchema.safeParse({ kind: input.sessionEvent.kind, payload: input.sessionEvent.payload });
+  const event = parsed.success ? parsed.data : null;
+  const decision: InternalContextTreeIoDecision = event
+    ? buildContextTreeIoDecision({
+        event,
+        runtimeProvider: input.runtimeProvider,
+        bindingRepo: binding.repo,
+        bindingBranch,
+      })
+    : { recordable: false, reason: "event_kind_not_io" };
+  const toolName = event ? toolNameOf(event) : null;
+  const createdAt = new Date(input.sessionEvent.createdAt);
+
   if (!decision.recordable) {
+    // Non-candidates (chat text, unrelated tools) are not Context Tree IO and
+    // never get a skipped row: persisting one would grow the table with every
+    // event a session produces. The aggregator only counts candidates.
+    if (!isContextTreeIoCandidate(input.sessionEvent.kind, input.sessionEvent.payload)) return;
+    await db
+      .insert(contextTreeIoSkippedEvents)
+      .values(
+        buildContextTreeIoSkippedRow({
+          organizationId: input.organizationId,
+          agentId: input.agentId,
+          chatId: input.chatId,
+          runtimeProvider: input.runtimeProvider,
+          sessionEventId: input.sessionEvent.id,
+          createdAt,
+          reason: decision.reason,
+          toolName,
+        }),
+      )
+      .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
     log.debug(
       {
         reason: decision.reason,
@@ -672,8 +654,8 @@ export async function recordFromSessionEvent(db: Database, input: RecordContextT
         chatId: input.chatId,
         sessionEventId: input.sessionEvent.id,
         runtimeProvider: input.runtimeProvider,
-        eventKind: event.kind,
-        toolName: toolNameOf(event),
+        eventKind: input.sessionEvent.kind,
+        toolName,
       },
       "context tree io event skipped",
     );
@@ -686,44 +668,36 @@ export async function recordFromSessionEvent(db: Database, input: RecordContextT
     .where(and(eq(chats.id, input.chatId), eq(chats.organizationId, input.organizationId)))
     .limit(1);
   if (!chat) {
-    log.debug(
-      {
-        reason: "chat_not_in_org",
-        organizationId: input.organizationId,
-        agentId: input.agentId,
-        chatId: input.chatId,
-        sessionEventId: input.sessionEvent.id,
-        runtimeProvider: input.runtimeProvider,
-        eventKind: event.kind,
-        toolName: toolNameOf(event),
-      },
-      "context tree io event skipped",
-    );
+    // The chat is gone or belongs to another organization. Persist the
+    // decision without a chat reference so the event is decided once and
+    // stops being re-evaluated; `io_events.chat_id` cannot hold it.
+    await db
+      .insert(contextTreeIoSkippedEvents)
+      .values(
+        buildContextTreeIoSkippedRow({
+          organizationId: input.organizationId,
+          agentId: input.agentId,
+          chatId: null,
+          runtimeProvider: input.runtimeProvider,
+          sessionEventId: input.sessionEvent.id,
+          createdAt,
+          reason: "chat_not_in_org",
+          toolName,
+        }),
+      )
+      .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
     return;
   }
 
-  const createdAt = new Date(input.sessionEvent.createdAt);
-  const rows = [];
-  for (const { normalized, sourceIndex, derivation } of decision.refs) {
-    rows.push({
-      id: `${input.sessionEvent.id}:${sourceIndex}`,
-      organizationId: input.organizationId,
-      agentId: input.agentId,
-      chatId: input.chatId,
-      sourceSessionEventId: input.sessionEvent.id,
-      sourceIndex,
-      runtimeProvider: input.runtimeProvider,
-      action: derivation.action,
-      source: derivation.source,
-      treeRepoUrl: normalized.treeRepoUrl,
-      treeBranch: normalized.treeBranch,
-      targetKind: normalized.targetKind,
-      targetPath: normalized.targetPath,
-      metadata: normalized.metadata,
-      createdAt,
-    });
-  }
-
+  const rows = buildContextTreeIoEventRows({
+    organizationId: input.organizationId,
+    agentId: input.agentId,
+    chatId: input.chatId,
+    runtimeProvider: input.runtimeProvider,
+    sessionEventId: input.sessionEvent.id,
+    createdAt,
+    decision,
+  });
   if (rows.length === 0) return;
   await db
     .insert(contextTreeIoEvents)
@@ -733,19 +707,133 @@ export async function recordFromSessionEvent(db: Database, input: RecordContextT
     });
 }
 
-async function backfillContextTreeIoSessionEvents(
+export type ContextTreeIoEvaluationResult = {
+  /** Organizations the run visited (bounded by `maxOrganizations`). */
+  organizationsVisited: number;
+  evaluatedEvents: number;
+  recordedEvents: number;
+  skippedEvents: number;
+  /** True when a bound stopped the run before every visited org was drained. */
+  truncated: boolean;
+};
+
+type ContextTreeIoEvaluationCandidate = {
+  id: string;
+  agentId: string;
+  chatId: string;
+  createdAt: Date;
+  runtimeProvider: string;
+  /** Parsed row; null when the stored payload violates sessionEventSchema. */
+  event: SessionEvent | null;
+};
+
+/**
+ * Bounded, resumable Context Tree IO evaluation — replaces the per-GET
+ * backfill. Every tick starts from durable, undecided state (events that have
+ * neither an `io_events` row nor a skipped row), so it needs no cursor and is
+ * safe to run on every server instance: `ON CONFLICT DO NOTHING` on both
+ * inserts makes a duplicate evaluation across instances a no-op.
+ *
+ * Bounds: at most `maxOrganizations` (default 5) organizations, `maxEvents`
+ * (default 500) events per run, and `maxBatchesPerOrganization` (default 2)
+ * batches of `batchSize` (default 100) inside one organization, yielding to
+ * the event loop between batches. Hitting a bound returns; the next tick
+ * continues from whatever is still undecided in the database.
+ *
+ * The scan is always bounded by `windowDays` (default 30, the largest snapshot
+ * window) and never walks the whole session_events table.
+ */
+export async function evaluateContextTreeIoSessionEvents(
+  db: Database,
+  options: {
+    batchSize?: number;
+    maxBatchesPerOrganization?: number;
+    maxOrganizations?: number;
+    maxEvents?: number;
+    windowDays?: number;
+    /** Restrict the run to one organization (direct callers, tests). */
+    organizationId?: string;
+    /**
+     * Binding to decide against instead of re-reading settings. Direct
+     * callers that already resolved a binding pass it so decisions match the
+     * read they are about to perform.
+     */
+    contextTreeBinding?: ContextTreeIoBinding;
+    now?: Date;
+    timing?: TimingSink;
+  } = {},
+): Promise<ContextTreeIoEvaluationResult> {
+  const batchSize = Math.max(1, options.batchSize ?? CONTEXT_TREE_IO_BACKFILL_BATCH_SIZE);
+  const maxBatchesPerOrganization = Math.max(
+    1,
+    options.maxBatchesPerOrganization ?? CONTEXT_TREE_IO_BACKFILL_MAX_BATCHES_PER_ORGANIZATION,
+  );
+  const maxOrganizations = Math.max(0, options.maxOrganizations ?? CONTEXT_TREE_IO_BACKFILL_MAX_ORGANIZATIONS_PER_RUN);
+  const maxEvents = Math.max(0, options.maxEvents ?? CONTEXT_TREE_IO_BACKFILL_MAX_EVENTS_PER_RUN);
+  const windowDays = options.windowDays ?? CONTEXT_TREE_IO_BACKFILL_WINDOW_DAYS;
+  const since = new Date((options.now ?? new Date()).getTime() - windowDays * DAY_MS);
+  const result: ContextTreeIoEvaluationResult = {
+    organizationsVisited: 0,
+    evaluatedEvents: 0,
+    recordedEvents: 0,
+    skippedEvents: 0,
+    truncated: false,
+  };
+  if (maxEvents <= 0 || maxOrganizations <= 0) return result;
+
+  const pendingOrganizations = options.organizationId
+    ? [options.organizationId]
+    : await (options.timing
+        ? timeWithSink(options.timing, "io_eval_orgs", () => selectOrganizationsWithPendingEvents(db, since))
+        : selectOrganizationsWithPendingEvents(db, since));
+
+  for (const organizationId of pendingOrganizations.slice(0, maxOrganizations)) {
+    result.organizationsVisited += 1;
+    const binding: ContextTreeIoBinding =
+      options.contextTreeBinding ?? (await getOrgContextTreeBinding(db, organizationId)) ?? {};
+    for (let batch = 0; batch < maxBatchesPerOrganization; batch++) {
+      const remaining = maxEvents - result.evaluatedEvents;
+      if (remaining <= 0) {
+        result.truncated = true;
+        return result;
+      }
+      const limit = Math.min(batchSize, remaining);
+      const candidates = await selectPendingCandidates(db, organizationId, since, limit, options.timing);
+      if (candidates.length === 0) break;
+      // Yield before the writes so a backlog never monopolizes one tick.
+      await yieldToEventLoop();
+      const evaluated = await evaluateCandidateBatch(db, organizationId, binding, candidates, options.now);
+      result.evaluatedEvents += candidates.length;
+      result.recordedEvents += evaluated.recordedEvents;
+      result.skippedEvents += evaluated.skippedEvents;
+      if (candidates.length < limit) break;
+      if (batch + 1 >= maxBatchesPerOrganization) {
+        result.truncated = true;
+        return result;
+      }
+    }
+  }
+  if (pendingOrganizations.length > maxOrganizations) result.truncated = true;
+  return result;
+}
+
+async function selectOrganizationsWithPendingEvents(db: Database, since: Date): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ organizationId: agents.organizationId })
+    .from(sessionEvents)
+    .innerJoin(agents, eq(agents.uuid, sessionEvents.agentId))
+    .where(and(gte(sessionEvents.createdAt, since), contextTreeIoCandidateSql(), pendingEvaluationSql()));
+  return rows.map((row) => row.organizationId);
+}
+
+async function selectPendingCandidates(
   db: Database,
   organizationId: string,
   since: Date,
-  options: ContextTreeIoSummaryOptions = {},
-): Promise<void> {
-  const candidateAgents = await listContextTreeIoCandidateAgents(db, organizationId, options.timing, "io_backfill");
-  const runtimeProviderByAgent = new Map(candidateAgents.map((agent) => [agent.agentId, agent.runtimeProvider]));
-  if (candidateAgents.length === 0) {
-    options.timing?.("io_backfill_rows", 0, { rowCount: 0 });
-    return;
-  }
-  const rows = await timeWithSink(options.timing, "io_backfill_scan", () =>
+  limit: number,
+  timing: TimingSink | undefined,
+): Promise<ContextTreeIoEvaluationCandidate[]> {
+  const run = () =>
     db
       .select({
         id: sessionEvents.id,
@@ -754,64 +842,124 @@ async function backfillContextTreeIoSessionEvents(
         kind: sessionEvents.kind,
         payload: sessionEvents.payload,
         createdAt: sessionEvents.createdAt,
+        runtimeProvider: agents.runtimeProvider,
       })
       .from(sessionEvents)
+      .innerJoin(agents, eq(agents.uuid, sessionEvents.agentId))
       .where(
         and(
-          inArray(
-            sessionEvents.agentId,
-            candidateAgents.map((agent) => agent.agentId),
-          ),
-          or(
-            eq(sessionEvents.kind, "context_tree_usage"),
-            and(
-              eq(sessionEvents.kind, "tool_call"),
-              sql`${sessionEvents.payload}->>'status' = 'ok'`,
-              sql`EXISTS (
-                SELECT 1
-                FROM jsonb_array_elements(
-                  CASE
-                    WHEN jsonb_typeof(${sessionEvents.payload}->'toolFileRefs') = 'array'
-                    THEN ${sessionEvents.payload}->'toolFileRefs'
-                    ELSE '[]'::jsonb
-                  END
-                ) AS ref
-                WHERE ref ? 'repoUrl' AND ref ? 'repoRelativePath'
-              )`,
-            ),
-          ),
+          eq(agents.organizationId, organizationId),
           gte(sessionEvents.createdAt, since),
-          sql`NOT EXISTS (
-            SELECT 1
-            FROM context_tree_io_events existing
-            WHERE existing.source_session_event_id = ${sessionEvents.id}
-          )`,
+          contextTreeIoCandidateSql(),
+          pendingEvaluationSql(),
         ),
-      ),
-  );
-  options.timing?.("io_backfill_rows", 0, { rowCount: rows.length });
+      )
+      // Oldest first so a long backlog drains forward instead of ping-ponging
+      // between the newest events.
+      .orderBy(sessionEvents.createdAt, sessionEvents.id)
+      .limit(limit);
+  const rows = await timeWithSink(timing, "io_eval_scan", run, { organizationId });
+  timing?.("io_eval_rows", 0, { rowCount: rows.length, organizationId });
+  return rows.map((row) => {
+    const parsed = sessionEventSchema.safeParse({ kind: row.kind, payload: row.payload });
+    return {
+      id: row.id,
+      agentId: row.agentId,
+      chatId: row.chatId,
+      createdAt: row.createdAt,
+      runtimeProvider: row.runtimeProvider,
+      event: parsed.success ? parsed.data : null,
+    };
+  });
+}
 
-  await timeWithSink(
-    options.timing,
-    "io_backfill_record",
-    async () => {
-      for (const row of rows) {
-        await recordFromSessionEvent(db, {
+async function evaluateCandidateBatch(
+  db: Database,
+  organizationId: string,
+  binding: ContextTreeIoBinding,
+  candidates: ContextTreeIoEvaluationCandidate[],
+  now: Date | undefined,
+): Promise<{ recordedEvents: number; skippedEvents: number }> {
+  const bindingBranch = binding.branch ?? "main";
+  const chatIds = [...new Set(candidates.map((row) => row.chatId))];
+  const existingChats = new Set(
+    (await db.select({ id: chats.id }).from(chats).where(inArray(chats.id, chatIds))).map((row) => row.id),
+  );
+  const inOrgChats = new Set(
+    (
+      await db
+        .select({ id: chats.id })
+        .from(chats)
+        .where(and(eq(chats.organizationId, organizationId), inArray(chats.id, chatIds)))
+    ).map((row) => row.id),
+  );
+
+  const ioRows: Array<typeof contextTreeIoEvents.$inferInsert> = [];
+  const skippedRows: Array<typeof contextTreeIoSkippedEvents.$inferInsert> = [];
+  const decidedAt = now;
+  for (const row of candidates) {
+    const event = row.event;
+    const toolName = event ? toolNameOf(event) : null;
+    let reason: ContextTreeIoSkipReason | null = null;
+    let decision: InternalContextTreeIoDecision;
+    if (!event) {
+      decision = { recordable: false, reason: "event_kind_not_io" };
+    } else {
+      decision = buildContextTreeIoDecision({
+        event,
+        runtimeProvider: row.runtimeProvider,
+        bindingRepo: binding.repo,
+        bindingBranch,
+        chatInOrg: inOrgChats.has(row.chatId),
+      });
+    }
+    if (!decision.recordable) {
+      reason = decision.reason;
+      skippedRows.push(
+        buildContextTreeIoSkippedRow({
           organizationId,
           agentId: row.agentId,
-          chatId: row.chatId,
-          runtimeProvider: runtimeProviderByAgent.get(row.agentId) ?? "unknown",
-          sessionEvent: {
-            id: row.id,
-            kind: row.kind,
-            payload: row.payload,
-            createdAt: isoOrNull(row.createdAt) ?? new Date().toISOString(),
-          },
-        });
-      }
-    },
-    { rowCount: rows.length },
-  );
+          // A vanished chat has no row to reference; the decision is still
+          // persisted so the event never comes back for re-evaluation.
+          chatId: existingChats.has(row.chatId) ? row.chatId : null,
+          runtimeProvider: row.runtimeProvider,
+          sessionEventId: row.id,
+          createdAt: row.createdAt,
+          reason,
+          toolName,
+          decidedAt,
+        }),
+      );
+      continue;
+    }
+    ioRows.push(
+      ...buildContextTreeIoEventRows({
+        organizationId,
+        agentId: row.agentId,
+        chatId: row.chatId,
+        runtimeProvider: row.runtimeProvider,
+        sessionEventId: row.id,
+        createdAt: row.createdAt,
+        decision,
+      }),
+    );
+  }
+
+  if (skippedRows.length > 0) {
+    await db
+      .insert(contextTreeIoSkippedEvents)
+      .values(skippedRows)
+      .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+  }
+  if (ioRows.length > 0) {
+    await db
+      .insert(contextTreeIoEvents)
+      .values(ioRows)
+      .onConflictDoNothing({
+        target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
+      });
+  }
+  return { recordedEvents: ioRows.length, skippedEvents: skippedRows.length };
 }
 
 function allEventsSql(organizationId: string, sinceIso: string) {
@@ -962,9 +1110,12 @@ export async function reconcileContextTreeWrites(
   const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
   const sinceIso = since.toISOString();
   if (options.backfillSessionEvents !== false) {
-    await timeWithSink(options.timing, "write_reconcile_backfill", () =>
-      backfillContextTreeIoSessionEvents(db, organizationId, since, options),
-    );
+    await evaluateContextTreeIoSessionEvents(db, {
+      organizationId,
+      windowDays,
+      timing: options.timing,
+      ...(options.contextTreeBinding ? { contextTreeBinding: options.contextTreeBinding } : {}),
+    });
   }
 
   const writeRows = await timeWithSink(options.timing, "write_reconcile_query", () =>
@@ -1074,9 +1225,12 @@ export async function summarizeContextTreeIo(
   const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
   const sinceIso = since.toISOString();
   if (options.backfillSessionEvents !== false) {
-    await timeWithSink(options.timing, "io_backfill", () =>
-      backfillContextTreeIoSessionEvents(db, organizationId, since, options),
-    );
+    await evaluateContextTreeIoSessionEvents(db, {
+      organizationId,
+      windowDays,
+      timing: options.timing,
+      ...(options.contextTreeBinding ? { contextTreeBinding: options.contextTreeBinding } : {}),
+    });
   }
 
   const countRows = await timeWithSink(options.timing, "io_counts", () =>
@@ -1250,11 +1404,9 @@ export async function buildContextTreeIoSummary(
   viewer?: ContextTreeIoViewer,
   options: ContextTreeIoSummaryOptions = {},
 ): Promise<ContextTreeIoSummary> {
-  const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
-  await timeWithSink(options.timing, "io_backfill", () =>
-    backfillContextTreeIoSessionEvents(db, organizationId, since, options),
-  );
-  const downstreamOptions = { ...options, backfillSessionEvents: false };
+  // Read-only by contract: evaluation runs in the background task, never on
+  // a snapshot GET. See `evaluateContextTreeIoSessionEvents`.
+  const downstreamOptions: ContextTreeIoSummaryOptions = { ...options, backfillSessionEvents: false };
   const io = await summarizeContextTreeIo(db, organizationId, windowDays, viewer, downstreamOptions);
   const writes = await timeWithSink(options.timing, "write_reconcile", () =>
     reconcileContextTreeWrites(db, organizationId, windowDays, gitWrites, downstreamOptions),

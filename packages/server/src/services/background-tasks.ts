@@ -8,6 +8,7 @@ import {
 import * as inboxService from "./chat/inbox.js";
 import { createCronScheduler } from "./chat/scheduled-jobs/scheduler.js";
 import * as chatArchiveService from "./chat/workspace/archive.js";
+import { evaluateContextTreeIoSessionEvents } from "./context-tree/io.js";
 import * as notificationService from "./notification.js";
 import * as clientService from "./runtime/client.js";
 import * as presenceService from "./runtime/presence.js";
@@ -25,6 +26,12 @@ const log = createLogger("BackgroundTasks");
 
 /** The 14-day message-attachment retention sweep runs once at startup and then every 24 hours — deliberately separate from the hourly orphan-sweep timer. */
 const ATTACHMENT_RETENTION_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1_000;
+/**
+ * Context Tree IO evaluation (PERF-031). Each tick drains a bounded slice of
+ * undecided session events; the interval is short enough that a snapshot GET
+ * sees a recent decision without ever doing the work itself.
+ */
+const CONTEXT_TREE_IO_EVALUATION_INTERVAL_MS = 30_000;
 
 /**
  * Skip an interval firing while the previous run of the same tick is still in
@@ -65,6 +72,7 @@ export function createBackgroundTasks(
   let attachmentSweepTimer: ReturnType<typeof setInterval> | null = null;
   let attachmentRetentionTimer: ReturnType<typeof setInterval> | null = null;
   let githubPollTimer: ReturnType<typeof setInterval> | null = null;
+  let contextTreeIoEvalTimer: ReturnType<typeof setInterval> | null = null;
   const attachmentRetentionRuns = new Set<Promise<void>>();
   const cronScheduler = options.cronSchedulerEnabled === false ? null : createCronScheduler(app);
 
@@ -203,6 +211,24 @@ export function createBackgroundTasks(
 
       cronScheduler?.start();
 
+      // PERF-031: snapshot GETs are read-only, so Context Tree IO decisions
+      // (including permanent skips) land here instead. Bounded per tick:
+      // `evaluateContextTreeIoSessionEvents` returns at its row/org/batch
+      // limits and the next tick resumes from the same durable state.
+      contextTreeIoEvalTimer = setInterval(
+        singleFlight(async () => {
+          try {
+            const evaluated = await evaluateContextTreeIoSessionEvents(app.db);
+            if (evaluated.evaluatedEvents > 0) {
+              log.info({ evaluated }, "context tree IO evaluation drained session events");
+            }
+          } catch (err) {
+            log.error({ err }, "context tree IO evaluation failed");
+          }
+        }),
+        CONTEXT_TREE_IO_EVALUATION_INTERVAL_MS,
+      );
+
       presenceService.heartbeatInstance(app.db, instanceId).catch((err) => {
         log.error({ err }, "failed initial heartbeat");
       });
@@ -236,6 +262,10 @@ export function createBackgroundTasks(
       if (githubPollTimer) {
         clearInterval(githubPollTimer);
         githubPollTimer = null;
+      }
+      if (contextTreeIoEvalTimer) {
+        clearInterval(contextTreeIoEvalTimer);
+        contextTreeIoEvalTimer = null;
       }
       await Promise.allSettled([...attachmentRetentionRuns]);
     },
