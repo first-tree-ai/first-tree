@@ -1,2 +1,27 @@
-CREATE INDEX "idx_inbox_silent_acked" ON "inbox_entries" USING btree ("notify","status") WHERE notify = false AND status = 'acked';--> statement-breakpoint
-CREATE INDEX "idx_inbox_silent_stale_pending" ON "inbox_entries" USING btree ("notify","status","created_at") WHERE notify = false AND status = 'pending';
+-- Bounded silent-inbox-row GC indexes.
+--
+-- Operator note:
+-- Drizzle migrator executes migration files inside a transaction, so this file
+-- cannot use CREATE INDEX CONCURRENTLY (PostgreSQL rejects it inside a
+-- transaction block). A plain CREATE INDEX takes a SHARE lock on the table,
+-- which blocks writes on a large inbox_entries table for the duration of the
+-- build. Before applying this migration to a production database with a big
+-- inbox_entries table, create both indexes outside a transaction:
+--
+--   CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_inbox_silent_acked"
+--     ON "inbox_entries" USING btree ("notify","status")
+--     WHERE notify = false AND status = 'acked';
+--
+--   CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_inbox_silent_stale_pending"
+--     ON "inbox_entries" USING btree ("notify","status","created_at")
+--     WHERE notify = false AND status = 'pending';
+--
+-- Then verify the definitions before running the migration:
+--
+--   SELECT indexname, indexdef FROM pg_indexes
+--    WHERE indexname LIKE 'idx_inbox_silent%';
+--
+-- The IF NOT EXISTS clauses below make the transactional migration skip both
+-- indexes once that online pre-deploy step has created them.
+CREATE INDEX IF NOT EXISTS "idx_inbox_silent_acked" ON "inbox_entries" USING btree ("notify","status") WHERE notify = false AND status = 'acked';--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_inbox_silent_stale_pending" ON "inbox_entries" USING btree ("notify","status","created_at") WHERE notify = false AND status = 'pending';
