@@ -170,7 +170,10 @@ batches of 100 events), per organization page (5 organizations), and per event
 budget (500 events); it is idempotent across instances. Because evaluation is
 asynchronous and bounded, an event can be missing from a snapshot until a later
 tick: the first deployment after upgrading, a live write failure, or a backlog
-larger than one tick's budget can all leave a brief gap before the rows land.
+larger than one tick's budget can all leave a gap before the rows land, and the
+delay grows with the backlog — each organization drains at most 2×100 rows per
+tick and a whole run is capped at 500 rows, so a 10,000-row backlog takes at
+least 50 ticks (about 25 minutes at the 30-second interval).
 
 `io.skipped` is the aggregate of the persisted skip rows for the selected
 window. Its sources are the same bounded background evaluation and the live

@@ -44,6 +44,17 @@ const CONTEXT_TREE_IO_BACKFILL_MAX_ORGANIZATIONS_PER_RUN = 5;
 const CONTEXT_TREE_IO_BACKFILL_MAX_EVENTS_PER_RUN = 500;
 const PG_FOREIGN_KEY_VIOLATION = "23503";
 const SKIPPED_CHAT_FK = "context_tree_io_skipped_events_chat_id_chats_id_fk";
+/**
+ * Skip reasons a later Context Tree binding change can overturn. Cleanup
+ * retains these source session events so a rebind's skip-row invalidation can
+ * re-evaluate them; other skip reasons are final and their sources can be
+ * deleted with the session.
+ */
+const BINDING_DEPENDENT_SKIP_REASONS: ContextTreeIoSkipReason[] = [
+  "no_org_context_tree_binding",
+  "ref_repo_mismatch",
+  "chat_not_in_org",
+];
 
 // Grep/Glob count as reads at the granularity their refs carry: the client
 // emits one directory-level ref for the explicit search root, never one ref
@@ -367,13 +378,25 @@ async function insertSkippedRowDroppingMissingChat(
   db: Database,
   row: typeof contextTreeIoSkippedEvents.$inferInsert,
 ): Promise<void> {
-  try {
+  if (row.chatId === null) {
     await db
       .insert(contextTreeIoSkippedEvents)
       .values(row)
       .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+    return;
+  }
+  try {
+    // A nested transaction is a savepoint when `db` is already a transaction:
+    // a dangling-chat FK violation rolls back only this insert so the
+    // enclosing binding-lock transaction stays usable.
+    await db.transaction(async (savepoint) => {
+      await savepoint
+        .insert(contextTreeIoSkippedEvents)
+        .values(row)
+        .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+    });
   } catch (error) {
-    if (row.chatId === null || !isSkippedChatForeignKeyViolation(error)) throw error;
+    if (!isSkippedChatForeignKeyViolation(error)) throw error;
     await db
       .insert(contextTreeIoSkippedEvents)
       .values({ ...row, chatId: null })
@@ -655,6 +678,28 @@ export async function summarizeContextTreeIoSkippedEvents(
 }
 
 /**
+ * Persist Context Tree IO decisions under the organization settings lock.
+ * Binding mutations take the same lock and clear the org's skip rows, so
+ * re-reading the binding inside the lock lets us drop a decision computed
+ * against a binding that changed before the write committed.
+ */
+async function writeUnderContextTreeBindingLock(
+  db: Database,
+  organizationId: string,
+  binding: ContextTreeIoBinding,
+  write: (txDb: Database) => Promise<void>,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const txDb = tx as unknown as Database;
+    await lockOrganizationForSettingsMutation(txDb, organizationId);
+    const currentBinding: ContextTreeIoBinding = (await getOrgContextTreeBinding(txDb, organizationId)) ?? {};
+    if (!sameContextTreeIoBinding(binding, currentBinding)) return false;
+    await write(txDb);
+    return true;
+  });
+}
+
+/**
  * Evaluate one session event for Context Tree IO and persist the decision:
  * `context_tree_io_events` rows when recordable, one skipped row otherwise.
  *
@@ -688,19 +733,22 @@ export async function recordFromSessionEvent(
     // never get a skipped row: persisting one would grow the table with every
     // event a session produces. The aggregator only counts candidates.
     if (!isContextTreeIoCandidate(input.sessionEvent.kind, input.sessionEvent.payload)) return;
-    await insertSkippedRowDroppingMissingChat(
-      db,
-      buildContextTreeIoSkippedRow({
-        organizationId: input.organizationId,
-        agentId: input.agentId,
-        chatId: input.chatId,
-        runtimeProvider: input.runtimeProvider,
-        sessionEventId: input.sessionEvent.id,
-        createdAt,
-        reason: decision.reason,
-        toolName,
-      }),
-    );
+    const persisted = await writeUnderContextTreeBindingLock(db, input.organizationId, binding, async (txDb) => {
+      await insertSkippedRowDroppingMissingChat(
+        txDb,
+        buildContextTreeIoSkippedRow({
+          organizationId: input.organizationId,
+          agentId: input.agentId,
+          chatId: input.chatId,
+          runtimeProvider: input.runtimeProvider,
+          sessionEventId: input.sessionEvent.id,
+          createdAt,
+          reason: decision.reason,
+          toolName,
+        }),
+      );
+    });
+    if (!persisted) return;
     log.debug(
       {
         reason: decision.reason,
@@ -726,19 +774,21 @@ export async function recordFromSessionEvent(
     // The chat is gone or belongs to another organization. Persist the
     // decision without a chat reference so the event is decided once and
     // stops being re-evaluated; `io_events.chat_id` cannot hold it.
-    await insertSkippedRowDroppingMissingChat(
-      db,
-      buildContextTreeIoSkippedRow({
-        organizationId: input.organizationId,
-        agentId: input.agentId,
-        chatId: null,
-        runtimeProvider: input.runtimeProvider,
-        sessionEventId: input.sessionEvent.id,
-        createdAt,
-        reason: "chat_not_in_org",
-        toolName,
-      }),
-    );
+    await writeUnderContextTreeBindingLock(db, input.organizationId, binding, async (txDb) => {
+      await insertSkippedRowDroppingMissingChat(
+        txDb,
+        buildContextTreeIoSkippedRow({
+          organizationId: input.organizationId,
+          agentId: input.agentId,
+          chatId: null,
+          runtimeProvider: input.runtimeProvider,
+          sessionEventId: input.sessionEvent.id,
+          createdAt,
+          reason: "chat_not_in_org",
+          toolName,
+        }),
+      );
+    });
     return;
   }
 
@@ -752,12 +802,14 @@ export async function recordFromSessionEvent(
     decision,
   });
   if (rows.length === 0) return;
-  await db
-    .insert(contextTreeIoEvents)
-    .values(rows)
-    .onConflictDoNothing({
-      target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
-    });
+  await writeUnderContextTreeBindingLock(db, input.organizationId, binding, async (txDb) => {
+    await txDb
+      .insert(contextTreeIoEvents)
+      .values(rows)
+      .onConflictDoNothing({
+        target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
+      });
+  });
 }
 
 export type ContextTreeIoEvaluationResult = {
@@ -829,6 +881,12 @@ export async function evaluateContextTreeIoSessionEvents(
     agentId?: string;
     /** Restrict candidate selection to one chat (session cleanup path). */
     chatId?: string;
+    /**
+     * Classify candidates with this provider instead of
+     * `agents.runtime_provider` (runtime-switch cleanup evaluates events
+     * emitted by the old provider after the agent row already switched).
+     */
+    runtimeProvider?: string;
     now?: Date;
     timing?: TimingSink;
   } = {},
@@ -893,6 +951,7 @@ export async function evaluateContextTreeIoSessionEvents(
       const candidates = await selectPendingCandidates(db, organizationId, since, limit, options.timing, {
         ...(options.agentId ? { agentId: options.agentId } : {}),
         ...(options.chatId ? { chatId: options.chatId } : {}),
+        ...(options.runtimeProvider ? { runtimeProvider: options.runtimeProvider } : {}),
       });
       if (candidates.length === 0) break;
       // Yield before the writes so a backlog never monopolizes one tick.
@@ -944,12 +1003,13 @@ async function selectCandidateOrganizationPage(
       .where(afterOrganizationId === null ? undefined : gt(agents.organizationId, afterOrganizationId))
       .groupBy(agents.organizationId)
       .orderBy(agents.organizationId)
-      .limit(limit);
+      .limit(limit + 1);
   const rows = await timeWithSink(timing, "io_eval_orgs", run);
-  const organizationIds = rows.map((row) => row.organizationId);
+  const hasMore = rows.length > limit;
+  const organizationIds = rows.slice(0, limit).map((row) => row.organizationId);
   return {
     organizationIds,
-    nextCursor: organizationIds.length === limit ? (organizationIds.at(-1) ?? null) : null,
+    nextCursor: hasMore ? (organizationIds.at(-1) ?? null) : null,
   };
 }
 
@@ -959,7 +1019,7 @@ async function selectPendingCandidates(
   since: Date,
   limit: number,
   timing: TimingSink | undefined,
-  scope: { agentId?: string; chatId?: string } = {},
+  scope: { agentId?: string; chatId?: string; runtimeProvider?: string } = {},
 ): Promise<ContextTreeIoEvaluationCandidate[]> {
   const filters = [
     eq(agents.organizationId, organizationId),
@@ -996,7 +1056,7 @@ async function selectPendingCandidates(
       agentId: row.agentId,
       chatId: row.chatId,
       createdAt: row.createdAt,
-      runtimeProvider: row.runtimeProvider,
+      runtimeProvider: scope.runtimeProvider ?? row.runtimeProvider,
       event: parsed.success ? parsed.data : null,
     };
   });
@@ -1078,35 +1138,32 @@ async function evaluateCandidateBatch(
     return { recordedEvents: 0, skippedEvents: 0, discarded: false };
   }
 
-  return db.transaction(async (tx) => {
-    const txDb = tx as unknown as Database;
-    // Serialize with every settings mutation (putOrgSetting, initialize,
-    // delete) on the same organization lock. A rebind that committed after
-    // we loaded `binding` would have cleared the org's skip rows; letting this
-    // batch insert skips decided against the stale binding would mark those
-    // events decided forever. Re-read under the lock and drop the whole batch
-    // if the binding moved, so the events stay pending for the next tick.
-    await lockOrganizationForSettingsMutation(txDb, organizationId);
-    const currentBinding: ContextTreeIoBinding = (await getOrgContextTreeBinding(txDb, organizationId)) ?? {};
-    if (!sameContextTreeIoBinding(binding, currentBinding)) {
-      return { recordedEvents: 0, skippedEvents: 0, discarded: true };
-    }
+  // Serialize with every settings mutation (putOrgSetting, initialize,
+  // delete) on the same organization lock. A rebind that committed after
+  // we loaded `binding` would have cleared the org's skip rows; letting this
+  // batch insert skips decided against the stale binding would mark those
+  // events decided forever. Re-read under the lock and drop the whole batch
+  // if the binding moved, so the events stay pending for the next tick.
+  const persisted = await writeUnderContextTreeBindingLock(db, organizationId, binding, async (txDb) => {
     if (skippedRows.length > 0) {
-      await tx
+      await txDb
         .insert(contextTreeIoSkippedEvents)
         .values(skippedRows)
         .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
     }
     if (ioRows.length > 0) {
-      await tx
+      await txDb
         .insert(contextTreeIoEvents)
         .values(ioRows)
         .onConflictDoNothing({
           target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
         });
     }
-    return { recordedEvents: ioRows.length, skippedEvents: skippedRows.length, discarded: false };
   });
+  if (!persisted) {
+    return { recordedEvents: 0, skippedEvents: 0, discarded: true };
+  }
+  return { recordedEvents: ioRows.length, skippedEvents: skippedRows.length, discarded: false };
 }
 
 function sameContextTreeIoBinding(left: ContextTreeIoBinding, right: ContextTreeIoBinding): boolean {
@@ -1127,7 +1184,7 @@ function sameContextTreeIoBinding(left: ContextTreeIoBinding, right: ContextTree
  */
 export async function evaluatePendingContextTreeIoBeforeCleanup(
   db: Database,
-  input: { agentId: string; organizationId?: string; chatId?: string },
+  input: { agentId: string; organizationId?: string; chatId?: string; runtimeProvider?: string },
 ): Promise<boolean> {
   let organizationId = input.organizationId;
   if (!organizationId) {
@@ -1147,13 +1204,29 @@ export async function evaluatePendingContextTreeIoBeforeCleanup(
   };
   const hasPending = async (target: Database) =>
     (await selectPendingCandidates(target, organizationId, since, 1, undefined, scope)).length > 0;
-  if (!(await hasPending(db))) return true;
+  const hasBindingDependentSkip = async (target: Database) =>
+    (
+      await target
+        .select({ sourceSessionEventId: contextTreeIoSkippedEvents.sourceSessionEventId })
+        .from(contextTreeIoSkippedEvents)
+        .where(
+          and(
+            eq(contextTreeIoSkippedEvents.organizationId, organizationId),
+            eq(contextTreeIoSkippedEvents.agentId, input.agentId),
+            ...(input.chatId ? [eq(contextTreeIoSkippedEvents.chatId, input.chatId)] : []),
+            inArray(contextTreeIoSkippedEvents.reason, BINDING_DEPENDENT_SKIP_REASONS),
+          ),
+        )
+        .limit(1)
+    ).length > 0;
+  if (!(await hasPending(db))) return !(await hasBindingDependentSkip(db));
   await evaluateContextTreeIoSessionEvents(db, {
     organizationId,
     ...scope,
     now,
+    ...(input.runtimeProvider ? { runtimeProvider: input.runtimeProvider } : {}),
   });
-  return !(await hasPending(db));
+  return !(await hasPending(db)) && !(await hasBindingDependentSkip(db));
 }
 
 function allEventsSql(organizationId: string, sinceIso: string) {

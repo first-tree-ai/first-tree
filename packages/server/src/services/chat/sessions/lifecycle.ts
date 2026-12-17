@@ -515,9 +515,15 @@ export async function archiveAllSessionsForAgent(
 ): Promise<ArchiveAgentSessionsResult> {
   const now = new Date();
   const rows = await db.transaction(async (tx) => {
+    let runtimeProvider: string | undefined;
     if (options.runtimeSwitchClaimId) {
       const [claim] = await tx
-        .select({ uuid: agents.uuid })
+        .select({
+          uuid: agents.uuid,
+          // The switch already wrote the new provider to `agents`, but pending
+          // events were emitted by the old provider.
+          oldRuntimeProvider: sql<string | null>`${agents.metadata}->'runtimeSwitch'->>'oldRuntimeProvider'`,
+        })
         .from(agents)
         .where(
           and(
@@ -531,6 +537,7 @@ export async function archiveAllSessionsForAgent(
       if (!claim) {
         throw new ConflictError("Runtime switch claim is no longer committed for session archive");
       }
+      runtimeProvider = claim.oldRuntimeProvider ?? undefined;
     }
 
     const transitioned = await tx
@@ -545,6 +552,7 @@ export async function archiveAllSessionsForAgent(
     const drained = await evaluatePendingContextTreeIoBeforeCleanup(tx as unknown as Database, {
       agentId,
       organizationId,
+      ...(runtimeProvider ? { runtimeProvider } : {}),
     });
     if (drained) {
       await tx.delete(sessionEvents).where(eq(sessionEvents.agentId, agentId));
