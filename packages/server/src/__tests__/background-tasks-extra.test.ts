@@ -235,11 +235,16 @@ describe("createBackgroundTasks", () => {
     const { createBackgroundTasks } = await import("../services/background-tasks.js");
     const tasks = createBackgroundTasks(makeApp(), "srv_ct_io_default", { cronSchedulerEnabled: false });
 
+    // Compare the call count across this test's own window: the assertion
+    // must not depend on whether an earlier test in this file already
+    // triggered the tick.
+    const callsBefore = serviceMocks.evaluateContextTreeIoSessionEvents.mock.calls.length;
+
     tasks.start();
     await vi.advanceTimersByTimeAsync(30_000);
     await tasks.stop();
 
-    expect(serviceMocks.evaluateContextTreeIoSessionEvents).toHaveBeenCalled();
+    expect(serviceMocks.evaluateContextTreeIoSessionEvents.mock.calls.length).toBeGreaterThan(callsBefore);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -250,11 +255,16 @@ describe("createBackgroundTasks", () => {
       contextTreeIoEvaluationEnabled: false,
     });
 
+    // Compare the call count across this test's own window: the assertion
+    // must not depend on whether an earlier test in this file already
+    // triggered the tick.
+    const callsBefore = serviceMocks.evaluateContextTreeIoSessionEvents.mock.calls.length;
+
     tasks.start();
     await vi.advanceTimersByTimeAsync(120_000);
     await tasks.stop();
 
-    expect(serviceMocks.evaluateContextTreeIoSessionEvents).not.toHaveBeenCalled();
+    expect(serviceMocks.evaluateContextTreeIoSessionEvents.mock.calls.length).toBe(callsBefore);
     expect(vi.getTimerCount()).toBe(0);
   });
 
