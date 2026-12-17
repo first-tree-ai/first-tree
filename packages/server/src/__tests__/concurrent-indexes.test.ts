@@ -141,6 +141,24 @@ describe("concurrent index migration lane", () => {
     return rows[0]?.indexDef;
   }
 
+  async function queryIndexOnTable(
+    name: string,
+    schema: string,
+    table: string,
+  ): Promise<{ indisvalid: boolean; indisready: boolean } | undefined> {
+    const rows = await admin.unsafe<Array<{ indisvalid: boolean; indisready: boolean }>>(
+      `SELECT i.indisvalid, i.indisready
+       FROM pg_index i
+       JOIN pg_class ic ON ic.oid = i.indexrelid
+       JOIN pg_namespace n ON n.oid = ic.relnamespace
+       JOIN pg_class tc ON tc.oid = i.indrelid
+       JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+       WHERE ic.relname = $1 AND n.nspname = $2 AND tc.relname = $3 AND tn.nspname = $4`,
+      [name, schema, table, schema],
+    );
+    return rows[0];
+  }
+
   beforeEach(async () => {
     const databaseUrl = requireDatabaseUrl();
     admin = postgres(databaseUrl, { max: 1, onnotice: () => {}, ...sslOptions(databaseUrl) });
@@ -148,6 +166,7 @@ describe("concurrent index migration lane", () => {
     await admin.unsafe(`DROP TABLE IF EXISTS ${TABLE} CASCADE`);
     await admin.unsafe(`DROP TABLE IF EXISTS ${OTHER_TABLE} CASCADE`);
     await admin.unsafe(`DROP TABLE IF EXISTS ${VIEW_ONLY_TABLE} CASCADE`);
+    await admin.unsafe(`DROP VIEW IF EXISTS public."idx_concurrent_occupied_by_view"`);
     await admin.unsafe(`DROP SCHEMA IF EXISTS ${OTHER_SCHEMA} CASCADE`);
     await admin.unsafe(`CREATE TABLE ${TABLE} (id serial PRIMARY KEY, a int, b int, c text)`);
     await admin.unsafe(`CREATE TABLE ${OTHER_TABLE} (id serial PRIMARY KEY, a int, b int)`);
@@ -160,6 +179,7 @@ describe("concurrent index migration lane", () => {
     await admin?.unsafe(`DROP TABLE IF EXISTS ${TABLE} CASCADE`);
     await admin?.unsafe(`DROP TABLE IF EXISTS ${OTHER_TABLE} CASCADE`);
     await admin?.unsafe(`DROP TABLE IF EXISTS ${VIEW_ONLY_TABLE} CASCADE`);
+    await admin?.unsafe(`DROP VIEW IF EXISTS public."idx_concurrent_occupied_by_view"`);
     await admin?.unsafe(`DROP SCHEMA IF EXISTS ${OTHER_SCHEMA} CASCADE`);
     await admin?.unsafe("DROP TABLE IF EXISTS drizzle.__concurrent_index_migrations");
     await admin?.end();
@@ -294,7 +314,7 @@ describe("concurrent index migration lane", () => {
     ]);
 
     await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
-      /Concurrent index migration "0001_other_invalid\.sql".*index "idx_concurrent_other_invalid".*missing on table "public\.concurrent_indexes_test"/,
+      /Concurrent index migration "0001_other_invalid\.sql" failed: index name "idx_concurrent_other_invalid" is already occupied in schema "public" by index "public\.concurrent_indexes_other_test"/,
     );
     expect(await queryIndex("idx_concurrent_other_invalid")).toMatchObject({ indisvalid: false });
     const ledger = await admin.unsafe<Array<{ name: string }>>(
@@ -311,7 +331,7 @@ describe("concurrent index migration lane", () => {
     ]);
 
     await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
-      /Concurrent index migration "0001_other_valid\.sql".*index "idx_concurrent_other_valid".*missing on table "public\.concurrent_indexes_test"/,
+      /Concurrent index migration "0001_other_valid\.sql" failed: index name "idx_concurrent_other_valid" is already occupied in schema "public" by index "public\.concurrent_indexes_other_test"/,
     );
     expect(await queryIndex("idx_concurrent_other_valid")).toMatchObject({ indisvalid: true, indisready: true });
     const ledger = await admin.unsafe<Array<{ name: string }>>(
@@ -505,6 +525,114 @@ describe("concurrent index migration lane", () => {
       "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_runbook_replacement.sql'",
     );
     expect(ledger).toHaveLength(0);
+  });
+
+  it("rejects the runbook replacement before any DDL when another table's index holds the new name", async () => {
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_collision_old" ON public.${TABLE} ("c")`);
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_collision_new" ON public.${OTHER_TABLE} ("a")`);
+    writeMigration(directory, "0001_collision.sql", [
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_collision_new"',
+      `  ON public.${TABLE} ("a");`,
+      "--> statement-breakpoint",
+      'DROP INDEX CONCURRENTLY IF EXISTS public."idx_concurrent_collision_old";',
+      "-- rollback",
+      'DROP INDEX CONCURRENTLY IF EXISTS public."idx_concurrent_collision_new";',
+    ]);
+
+    const statements: string[] = [];
+    vi.resetModules();
+    vi.doMock("postgres", () => ({
+      default: postgresRecordingUnsafe(statements, postgres),
+    }));
+    const { runConcurrentIndexMigrations: runRecordingStatements } = await import("../db/concurrent-indexes.js");
+
+    try {
+      await expect(runRecordingStatements(requireDatabaseUrl(), { directory })).rejects.toThrow(
+        /Concurrent index migration "0001_collision\.sql" failed: index name "idx_concurrent_collision_new" is already occupied in schema "public" by index "public\.concurrent_indexes_other_test";.*before any forward DDL/,
+      );
+    } finally {
+      vi.doUnmock("postgres");
+      vi.resetModules();
+    }
+
+    const publicIndexStatements = statements.filter(
+      (statement) =>
+        /^\s*(?:CREATE\s+(?:UNIQUE\s+)?INDEX|DROP\s+INDEX)\b/i.test(statement) && /\bpublic\./i.test(statement),
+    );
+    expect(publicIndexStatements).toHaveLength(0);
+
+    expect(await queryIndexOnTable("idx_concurrent_collision_old", "public", TABLE)).toMatchObject({
+      indisvalid: true,
+      indisready: true,
+    });
+    expect(await queryIndexOnTable("idx_concurrent_collision_new", "public", TABLE)).toBeUndefined();
+    expect(await queryIndexOnTable("idx_concurrent_collision_new", "public", OTHER_TABLE)).toMatchObject({
+      indisvalid: true,
+      indisready: true,
+    });
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_collision.sql'",
+    );
+    expect(ledger).toHaveLength(0);
+  });
+
+  it("rejects an index name occupied by a non-index relation in the same schema", async () => {
+    await admin.unsafe(`CREATE VIEW public."idx_concurrent_occupied_by_view" AS SELECT 1 AS "a"`);
+    writeMigration(directory, "0001_relation_occupied.sql", [
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_occupied_by_view" ON public.${TABLE} ("a");`,
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).rejects.toThrow(
+      /index name "idx_concurrent_occupied_by_view" is already occupied in schema "public" by view \(relkind "v"\)/,
+    );
+    expect(await queryIndexOnTable("idx_concurrent_occupied_by_view", "public", TABLE)).toBeUndefined();
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations WHERE name = '0001_relation_occupied.sql'",
+    );
+    expect(ledger).toHaveLength(0);
+  });
+
+  it("accepts a same-named same-definition index already on the target table", async () => {
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_self_owned" ON public.${TABLE} ("a")`);
+    writeMigration(directory, "0001_self_owned.sql", [
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_self_owned" ON public.${TABLE} ("a");`,
+      "--> statement-breakpoint",
+      `DROP INDEX CONCURRENTLY IF EXISTS public."idx_concurrent_self_owned_old";`,
+    ]);
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_self_owned_old" ON public.${TABLE} ("c")`);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).resolves.toEqual({
+      applied: ["0001_self_owned.sql"],
+      skipped: 0,
+    });
+    expect(await queryIndexOnTable("idx_concurrent_self_owned", "public", TABLE)).toMatchObject({
+      indisvalid: true,
+      indisready: true,
+    });
+    expect(await queryIndexOnTable("idx_concurrent_self_owned_old", "public", TABLE)).toBeUndefined();
+  });
+
+  it("runs a replacement whose new name is unused, then records it", async () => {
+    await admin.unsafe(`CREATE INDEX CONCURRENTLY "idx_concurrent_free_old" ON public.${TABLE} ("c")`);
+    writeMigration(directory, "0001_free_name.sql", [
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_concurrent_free_new" ON public.${TABLE} ("a");`,
+      "--> statement-breakpoint",
+      'DROP INDEX CONCURRENTLY IF EXISTS public."idx_concurrent_free_old";',
+    ]);
+
+    await expect(runConcurrentIndexMigrations(requireDatabaseUrl(), { directory })).resolves.toEqual({
+      applied: ["0001_free_name.sql"],
+      skipped: 0,
+    });
+    expect(await queryIndexOnTable("idx_concurrent_free_new", "public", TABLE)).toMatchObject({
+      indisvalid: true,
+      indisready: true,
+    });
+    expect(await queryIndexOnTable("idx_concurrent_free_old", "public", TABLE)).toBeUndefined();
+    const ledger = await admin.unsafe<Array<{ name: string }>>(
+      "SELECT name FROM drizzle.__concurrent_index_migrations",
+    );
+    expect(ledger.map((row) => row.name)).toEqual(["0001_free_name.sql"]);
   });
 
   it("proves a definition mismatch sends no public CREATE or DROP INDEX statements", async () => {

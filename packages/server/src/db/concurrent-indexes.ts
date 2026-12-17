@@ -428,6 +428,71 @@ function indexKey(target: IndexTarget): string {
   return `${target.name}\u0000${target.table.schema}\u0000${target.table.name}`;
 }
 
+type NameOccupantRow = {
+  relkind: string;
+  occupantSchema: string | null;
+  occupantTable: string | null;
+};
+
+const RELKIND_LABELS: Record<string, string> = {
+  i: "index",
+  I: "partitioned index",
+  r: "table",
+  p: "partitioned table",
+  v: "view",
+  m: "materialized view",
+  S: "sequence",
+  f: "foreign table",
+  c: "composite type",
+  t: "toast table",
+};
+
+/**
+ * Index and table names share one per-schema namespace, and
+ * `CREATE INDEX ... IF NOT EXISTS` is a no-op when any relation already holds
+ * that name — including an index on a different table. The post-run validity
+ * check cannot see that no-op until the rest of the file (for example a
+ * replacement `DROP`) has already run, so refuse the name up front.
+ */
+async function assertIndexNamesAvailable(
+  client: PostgresClient,
+  fileName: string,
+  targets: QualifiedIndexTarget[],
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const target of targets) {
+    const key = indexKey(target);
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const rows = await client.unsafe<NameOccupantRow[]>(
+      `SELECT oc.relkind AS "relkind",
+              tn.nspname AS "occupantSchema",
+              tc.relname AS "occupantTable"
+       FROM pg_class oc
+       JOIN pg_namespace n ON n.oid = oc.relnamespace
+       LEFT JOIN pg_index oi ON oi.indexrelid = oc.oid
+       LEFT JOIN pg_class tc ON tc.oid = oi.indrelid
+       LEFT JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+       WHERE n.nspname = $1 AND oc.relname = $2
+         AND (tc.relname IS DISTINCT FROM $3 OR tn.nspname IS DISTINCT FROM $1)`,
+      [target.table.schema, target.name, target.table.name],
+    );
+    const occupant = rows[0];
+    if (!occupant) continue;
+
+    const label = RELKIND_LABELS[occupant.relkind] ?? "relation";
+    const occupantDetail = occupant.occupantTable
+      ? `${label} "${occupant.occupantSchema}.${occupant.occupantTable}"`
+      : `${label} (relkind "${occupant.relkind}")`;
+    throw new Error(
+      `index name "${target.name}" is already occupied in schema "${target.table.schema}" by ${occupantDetail}; ` +
+        `PostgreSQL would skip the CREATE on "${target.table.schema}.${target.table.name}", so file "${fileName}" ` +
+        `was not recorded before any forward DDL`,
+    );
+  }
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -452,6 +517,11 @@ async function applyConcurrentIndexFile(client: PostgresClient, fileName: string
     }
   }
   try {
+    await assertIndexNamesAvailable(
+      client,
+      fileName,
+      targets.map((target) => target.qualified),
+    );
     await assertPreexistingDefinitions(client, fileName, targets, preexisting);
   } catch (error) {
     throw new Error(`Concurrent index migration "${fileName}" failed: ${errorMessage(error)}`, { cause: error });

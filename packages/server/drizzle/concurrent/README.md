@@ -64,6 +64,15 @@ DROP INDEX CONCURRENTLY IF EXISTS public."idx_example";
   with `DROP INDEX CONCURRENTLY IF EXISTS` so the create actually runs. The
   table is resolved through `pg_index.indrelid`; a same-named index on another
   table is never treated as the target.
+- Index and table names share one per-schema namespace, so **before any forward
+  or cleanup DDL**, the runner checks that each target index name is free in its
+  schema (any relation kind counts, not just indexes). If another relation —
+  typically an index on a different table — already holds that name,
+  `CREATE INDEX IF NOT EXISTS` would silently no-op while the rest of the file
+  (including a replacement `DROP`) still ran, so the run fails closed naming the
+  index, schema, and occupant. Known trade-off: a file that first DROPs a
+  same-named index on another table in the same schema and then creates it here
+  is rejected too; that shape is pathological and failing closed is acceptable.
 - `CREATE INDEX IF NOT EXISTS` silently skips an existing index without
   comparing its definition, so a **valid** same-named index on the target table
   is a second false-success path. **Before running any forward DDL in the file**
