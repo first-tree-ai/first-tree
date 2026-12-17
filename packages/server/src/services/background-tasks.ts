@@ -57,6 +57,13 @@ export type BackgroundTasks = {
 export type BackgroundTaskOptions = {
   cronSchedulerEnabled?: boolean;
   attachmentRetentionSweepEnabled?: boolean;
+  /**
+   * Enable the periodic Context Tree IO evaluation tick. Enabled by default
+   * (production evaluates skips in the background). Test apps turn it off
+   * because the tick writes to the database and would otherwise race
+   * concurrency-sensitive tests for connections and lock order.
+   */
+  contextTreeIoEvaluationEnabled?: boolean;
   /** Observe-only GitHub polling; delivers nothing, logs what it would deliver. */
   githubPollDryRun?: GithubPollDryRunOptions;
 };
@@ -218,22 +225,24 @@ export function createBackgroundTasks(
       // (including permanent skips) land here instead. Bounded per tick:
       // `evaluateContextTreeIoSessionEvents` returns at its row/org/batch
       // limits and the next tick resumes from the same durable state.
-      contextTreeIoEvalTimer = setInterval(
-        singleFlight(async () => {
-          try {
-            const evaluated = await evaluateContextTreeIoSessionEvents(app.db, {
-              organizationPageAfter: contextTreeIoOrganizationPageAfter,
-            });
-            contextTreeIoOrganizationPageAfter = evaluated.nextOrganizationPageAfter;
-            if (evaluated.evaluatedEvents > 0) {
-              log.info({ evaluated }, "context tree IO evaluation drained session events");
+      if (options.contextTreeIoEvaluationEnabled !== false) {
+        contextTreeIoEvalTimer = setInterval(
+          singleFlight(async () => {
+            try {
+              const evaluated = await evaluateContextTreeIoSessionEvents(app.db, {
+                organizationPageAfter: contextTreeIoOrganizationPageAfter,
+              });
+              contextTreeIoOrganizationPageAfter = evaluated.nextOrganizationPageAfter;
+              if (evaluated.evaluatedEvents > 0) {
+                log.info({ evaluated }, "context tree IO evaluation drained session events");
+              }
+            } catch (err) {
+              log.error({ err }, "context tree IO evaluation failed");
             }
-          } catch (err) {
-            log.error({ err }, "context tree IO evaluation failed");
-          }
-        }),
-        CONTEXT_TREE_IO_EVALUATION_INTERVAL_MS,
-      );
+          }),
+          CONTEXT_TREE_IO_EVALUATION_INTERVAL_MS,
+        );
+      }
 
       presenceService.heartbeatInstance(app.db, instanceId).catch((err) => {
         log.error({ err }, "failed initial heartbeat");

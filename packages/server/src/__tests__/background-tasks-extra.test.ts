@@ -12,6 +12,7 @@ const serviceMocks = {
   cleanupStalePresence: vi.fn(),
   cronStart: vi.fn(),
   cronStop: vi.fn(),
+  evaluateContextTreeIoSessionEvents: vi.fn(),
   heartbeatInstance: vi.fn(),
   markStaleAgents: vi.fn(),
   notifyAgentEvent: vi.fn(),
@@ -27,6 +28,7 @@ const mockedModules = [
   "../services/runtime/client.js",
   "../services/chat/scheduled-jobs/scheduler.js",
   "../services/chat/inbox.js",
+  "../services/context-tree/io.js",
   "../services/notification.js",
   "../services/runtime/presence.js",
 ];
@@ -54,6 +56,9 @@ function mockBackgroundTaskDependencies(): void {
   }));
   vi.doMock("../services/chat/inbox.js", () => ({
     pruneStaleSilentEntries: serviceMocks.pruneStaleSilentEntries,
+  }));
+  vi.doMock("../services/context-tree/io.js", () => ({
+    evaluateContextTreeIoSessionEvents: serviceMocks.evaluateContextTreeIoSessionEvents,
   }));
   vi.doMock("../services/notification.js", () => ({
     notifyAgentEvent: serviceMocks.notifyAgentEvent,
@@ -91,6 +96,10 @@ beforeEach(() => {
   serviceMocks.cleanupStaleClients.mockResolvedValue(undefined);
   serviceMocks.cleanupStalePresence.mockResolvedValue(undefined);
   serviceMocks.cronStop.mockResolvedValue(undefined);
+  serviceMocks.evaluateContextTreeIoSessionEvents.mockResolvedValue({
+    evaluatedEvents: 0,
+    nextOrganizationPageAfter: null,
+  });
   serviceMocks.heartbeatInstance.mockResolvedValue(undefined);
   serviceMocks.markStaleAgents.mockResolvedValue([]);
   serviceMocks.notifyAgentEvent.mockResolvedValue(undefined);
@@ -219,6 +228,33 @@ describe("createBackgroundTasks", () => {
     await tasks.stop();
 
     expect(serviceMocks.sweepExpiredMessageAttachments).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("runs the Context Tree IO evaluation tick by default", async () => {
+    const { createBackgroundTasks } = await import("../services/background-tasks.js");
+    const tasks = createBackgroundTasks(makeApp(), "srv_ct_io_default", { cronSchedulerEnabled: false });
+
+    tasks.start();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await tasks.stop();
+
+    expect(serviceMocks.evaluateContextTreeIoSessionEvents).toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("allows callers to disable the Context Tree IO evaluation tick", async () => {
+    const { createBackgroundTasks } = await import("../services/background-tasks.js");
+    const tasks = createBackgroundTasks(makeApp(), "srv_ct_io_disabled", {
+      cronSchedulerEnabled: false,
+      contextTreeIoEvaluationEnabled: false,
+    });
+
+    tasks.start();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await tasks.stop();
+
+    expect(serviceMocks.evaluateContextTreeIoSessionEvents).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 

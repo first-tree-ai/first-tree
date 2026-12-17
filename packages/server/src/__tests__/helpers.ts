@@ -98,6 +98,14 @@ export type CreateTestAppOptions = {
   cronSchedulerEnabled?: boolean;
   /** Enable the startup and daily attachment-retention sweep. Disabled by default so database cleanup cannot race it. */
   attachmentRetentionSweepEnabled?: boolean;
+  /**
+   * Enable the periodic Context Tree IO evaluation tick. Disabled by default
+   * because it is a new periodic write loop against `session_events`,
+   * `context_tree_io_events` and `context_tree_io_skipped_events`; letting it
+   * run in test apps would add background writes and lock contention that the
+   * tests never asked for.
+   */
+  contextTreeIoEvaluationEnabled?: boolean;
   allowedOrganizationId?: string;
   /** Official Agent Template publisher org (FIRST_TREE_AGENT_TEMPLATE_PUBLISHER_ORG_ID). */
   agentTemplatePublisherOrgId?: string;
@@ -286,6 +294,7 @@ export async function createTestApp(opts: CreateTestAppOptions = {}): Promise<Fa
     backgroundTasks: {
       cronSchedulerEnabled: opts.cronSchedulerEnabled ?? false,
       attachmentRetentionSweepEnabled: opts.attachmentRetentionSweepEnabled ?? false,
+      contextTreeIoEvaluationEnabled: opts.contextTreeIoEvaluationEnabled ?? false,
     },
   });
   await app.ready();
