@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type FirstTreeHubSDK, type RegisterResult, SdkError } from "../cloud/sdk.js";
 import type { AgentSlotConfig } from "../runtime/agent-slot.js";
-import type { ClientConnection, SessionReconcileResult } from "../runtime/client-connection.js";
+import type { BoundAgent, ClientConnection, SessionReconcileResult } from "../runtime/client-connection.js";
 import type { HandlerConfig } from "../runtime/handler.js";
 import { RuntimeSessionTokenFile } from "../runtime/runtime-session-token-file.js";
 import type { ResetFenceReleaseVerdict } from "../runtime/session-runtime.js";
@@ -1542,6 +1542,55 @@ describe("AgentSlot", () => {
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
+  });
+
+  it("aborts startup when a pending bind resolves while the slot is stopping", async () => {
+    const { slot, connection, sdk } = await makeSlot();
+    const bind = deferred<BoundAgent>();
+    connection.bindAgent.mockImplementationOnce(() => bind.promise);
+
+    const startPromise = slot.start();
+    await vi.waitFor(() => expect(connection.bindAgent).toHaveBeenCalledTimes(1));
+    const stopPromise = slot.stop("startup timed out");
+    bind.resolve({
+      agentId: "agent-1",
+      displayName: "Agent One",
+      agentType: "agent",
+      sdk: sdk as unknown as BoundAgent["sdk"],
+    });
+
+    await expect(startPromise).rejects.toThrow(/aborted/);
+    await stopPromise;
+    expect(vi.mocked(sdk.register)).not.toHaveBeenCalled();
+  });
+
+  it("does not construct a SessionRuntime or restart timers when context resolution settles after stop()", async () => {
+    vi.useFakeTimers();
+    const { slot, state } = await makeSlot({ omitReconcileInterval: true });
+    const contextSource = await import("../runtime/context-source.js");
+    const startedResolving = deferred<void>();
+    const pendingSource = deferred<Awaited<ReturnType<typeof contextSource.resolveAgentContextSource>>>();
+    vi.mocked(contextSource.resolveAgentContextSource).mockImplementationOnce(async () => {
+      startedResolving.resolve();
+      return pendingSource.promise;
+    });
+
+    const startOutcome = slot.start().then(
+      () => ({ ok: true }) as const,
+      (err: unknown) => ({ ok: false, err }) as const,
+    );
+    await startedResolving.promise;
+    expect(state.sessions).toHaveLength(0);
+
+    await slot.stop("startup timed out");
+    expect(vi.getTimerCount()).toBe(0);
+    pendingSource.resolve({ kind: "none", reason: "unknown" });
+
+    const settled = await startOutcome;
+    expect(settled.ok).toBe(false);
+    if (!settled.ok) expect((settled.err as Error).message).toMatch(/aborted/);
+    expect(state.sessions).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("stops a healthy slot and preserves the file when reconnect persistence cannot lock", async () => {

@@ -9,6 +9,8 @@ import { CLI_USER_AGENT } from "./version.js";
 
 type LogFn = (level: "info" | "warn", msg: string) => void;
 
+const STARTUP_FETCH_TIMEOUT_MS = 15_000;
+
 type AuthoritativePinnedAgent = {
   agentId: string;
   clientId: string;
@@ -26,6 +28,9 @@ export async function listPinnedAgents(opts: {
   // a credential minted for another origin never leaves the process (SEC-023).
   assertBoundCredentialOrigin(opts.serverUrl, opts.credential);
   const res = await cliFetch(`${opts.serverUrl}/api/v1/me/pinned-agents`, {
+    // PERF-046: startup is on the user's boot path — never let a stalled hub
+    // hang the daemon instead of falling back to local YAML.
+    signal: AbortSignal.timeout(STARTUP_FETCH_TIMEOUT_MS),
     headers: { Authorization: `Bearer ${opts.credential.token}` },
   });
   if (!res.ok) {
@@ -129,6 +134,7 @@ export async function uploadAgentSkills(opts: {
   assertBoundCredentialOrigin(opts.serverUrl, opts.credential);
   const res = await cliFetch(`${opts.serverUrl}/api/v1/agents/${encodeURIComponent(opts.agentId)}/skills`, {
     method: "PATCH",
+    signal: AbortSignal.timeout(STARTUP_FETCH_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${opts.credential.token}`,
       "Content-Type": "application/json",

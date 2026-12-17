@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { canonicalResourceRepoKeySchema } from "./context-activation.js";
 
-export const CONTEXT_INTEGRATION_PROVIDERS = ["claude-code", "codex"] as const;
+export const CONTEXT_INTEGRATION_PROVIDERS = ["claude-code", "codex", "opencode"] as const;
 export const contextIntegrationProviderSchema = z.enum(CONTEXT_INTEGRATION_PROVIDERS);
 export type ContextIntegrationProvider = z.infer<typeof contextIntegrationProviderSchema>;
 

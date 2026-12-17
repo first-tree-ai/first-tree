@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ProviderCommandRunner } from "../core/context-integration/provider-driver.js";
+import { createContextIntegrationProviderDriver } from "../core/context-integration/provider-factory.js";
 import { ClaudeCodeContextIntegrationDriver } from "../core/context-integration/providers/claude-code.js";
 import { CodexContextIntegrationDriver } from "../core/context-integration/providers/codex.js";
+import { OpenCodeContextIntegrationDriver } from "../core/context-integration/providers/opencode.js";
 
 const temporaryRoots: string[] = [];
 const originalCodexHome = process.env.CODEX_HOME;
@@ -297,5 +299,146 @@ describe("Context provider drivers", () => {
         pluginName: "first-tree-context",
       }),
     ).toThrow("Claude Code is unavailable");
+  });
+
+  it("dispatches opencode through the provider factory to its own driver", () => {
+    const driver = createContextIntegrationProviderDriver("opencode");
+    expect(driver).toBeInstanceOf(OpenCodeContextIntegrationDriver);
+    expect(driver.provider).toBe("opencode");
+    expect(driver.executable).toBe("opencode");
+    expect(driver.minimumVersion).toBe("1.18.7");
+  });
+
+  it("probes OpenCode through --version and the global config plugin entry", () => {
+    const configRoot = mkdtempSync(join(tmpdir(), "first-tree-opencode-config-"));
+    temporaryRoots.push(configRoot);
+    const pluginDir = join(configRoot, "marketplace", "plugins", "first-tree-context");
+    mkdirSync(join(pluginDir, "skills"), { recursive: true });
+    const run: ProviderCommandRunner = (_executable, args) => {
+      if (args[0] === "--version") return { stdout: "opencode 1.18.9\n", stderr: "" };
+      return { stdout: "{}\n", stderr: "" };
+    };
+    const driver = new OpenCodeContextIntegrationDriver(run, { configDir: configRoot });
+
+    const probe = driver.probe("first-tree-dev", "first-tree-context");
+    expect(probe).toMatchObject({
+      provider: "opencode",
+      binaryAvailable: true,
+      version: "1.18.9",
+      compatible: true,
+      installed: false,
+      enabled: false,
+    });
+
+    // OpenCode 1.18.7 loads the singular `plugin` field; `plugins` registers nothing.
+    writeFileSync(join(configRoot, "opencode.json"), JSON.stringify({ plugin: [pluginDir] }, null, 2), "utf8");
+    const installed = new OpenCodeContextIntegrationDriver(run, { configDir: configRoot }).probe(
+      "first-tree-dev",
+      "first-tree-context",
+    );
+    expect(installed).toMatchObject({
+      installed: true,
+      enabled: true,
+      installedPath: pluginDir,
+    });
+  });
+
+  it("reports an incompatible OpenCode version before any mutation", () => {
+    const configRoot = mkdtempSync(join(tmpdir(), "first-tree-opencode-old-"));
+    temporaryRoots.push(configRoot);
+    const run: ProviderCommandRunner = (_executable, args) => {
+      if (args[0] === "--version") return { stdout: "opencode 1.17.0\n", stderr: "" };
+      return { stdout: "{}\n", stderr: "" };
+    };
+
+    const probe = new OpenCodeContextIntegrationDriver(run, { configDir: configRoot }).probe(
+      "first-tree-dev",
+      "first-tree-context",
+    );
+    expect(probe.compatible).toBe(false);
+    expect(probe.issues.join(" ")).toContain("older than the required 1.18.7");
+  });
+
+  it("inspects OpenCode hooks as provider-managed without inventing consent", async () => {
+    const driver = new OpenCodeContextIntegrationDriver(fakeRunner("codex").run);
+    await expect(
+      driver.inspectHook({
+        marketplaceName: "first-tree-dev",
+        pluginName: "first-tree-context",
+        cwd: "/work/repo",
+        plugin: { installed: false, enabled: false },
+      }),
+    ).resolves.toEqual({ trust: "unknown", enabled: null, source: "unavailable", issues: [] });
+    await expect(
+      driver.inspectHook({
+        marketplaceName: "first-tree-dev",
+        pluginName: "first-tree-context",
+        cwd: "/work/repo",
+        plugin: { installed: true, enabled: true },
+      }),
+    ).resolves.toEqual({ trust: "provider_managed", enabled: null, source: "provider_managed", issues: [] });
+  });
+
+  it("installs the local plugin directory and OpenCode-native skills, then uninstalls both", () => {
+    const configRoot = mkdtempSync(join(tmpdir(), "first-tree-opencode-home-"));
+    const marketplaceRoot = mkdtempSync(join(tmpdir(), "first-tree-opencode-marketplace-"));
+    temporaryRoots.push(configRoot, marketplaceRoot);
+    for (const skill of ["first-tree", "first-tree-read", "first-tree-write"]) {
+      mkdirSync(join(marketplaceRoot, "plugins", "first-tree-context", "skills", skill), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(marketplaceRoot, "plugins", "first-tree-context", "skills", skill, "SKILL.md"),
+        `---\nname: ${skill}\ndescription: ${skill} loader\n---\n`,
+        "utf8",
+      );
+    }
+    mkdirSync(join(marketplaceRoot, "plugins", "first-tree-context", "bin"), { recursive: true });
+    writeFileSync(
+      join(marketplaceRoot, "plugins", "first-tree-context", "bin", "context-session-start"),
+      "#!/bin/sh\nexit 0\n",
+      "utf8",
+    );
+    const calls: Array<{ executable: string; args: readonly string[] }> = [];
+    const run: ProviderCommandRunner = (executable, args) => {
+      calls.push({ executable, args });
+      if (args[0] === "--version") return { stdout: "opencode 1.18.9\n", stderr: "" };
+      return { stdout: "{}\n", stderr: "" };
+    };
+    const driver = new OpenCodeContextIntegrationDriver(run, { configDir: configRoot });
+
+    const probe = driver.install({
+      marketplaceRoot,
+      marketplaceName: "first-tree-dev",
+      pluginName: "first-tree-context",
+    });
+    expect(probe).toMatchObject({ installed: true, enabled: true, compatible: true });
+    expect(calls.map((call) => call.args)).not.toContainEqual(["plugin", "add", expect.anything()]);
+    expect(JSON.parse(readFileSync(join(configRoot, "opencode.json"), "utf8")).plugin).toContain(
+      join(marketplaceRoot, "plugins", "first-tree-context"),
+    );
+    expect(readFileSync(join(configRoot, "skills", "first-tree-read", "SKILL.md"), "utf8")).toContain(
+      "first-tree-read",
+    );
+
+    driver.uninstall({ marketplaceName: "first-tree-dev", pluginName: "first-tree-context" });
+    // Install created the config file, so uninstall takes it away again rather
+    // than leaving an empty object behind.
+    expect(existsSync(join(configRoot, "opencode.json"))).toBe(false);
+    expect(existsSync(join(configRoot, "skills", "first-tree-read", "SKILL.md"))).toBe(false);
+    expect(existsSync(join(configRoot, "skills", "first-tree", "SKILL.md"))).toBe(false);
+  });
+
+  it("fails closed like the other drivers when the OpenCode executable cannot be inspected", () => {
+    const unavailable: ProviderCommandRunner = () => {
+      throw new Error("provider unavailable");
+    };
+
+    expect(() =>
+      new OpenCodeContextIntegrationDriver(unavailable).uninstall({
+        marketplaceName: "first-tree-dev",
+        pluginName: "first-tree-context",
+      }),
+    ).toThrow("OpenCode is unavailable");
   });
 });

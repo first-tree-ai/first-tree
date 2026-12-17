@@ -306,6 +306,12 @@ export class AgentSlot {
       const runtimeType = this.config.runtimeType ?? this.config.type;
       const bound = await this.clientConnection.bindAgent(this.config.agentId, runtimeType, this.config.runtimeVersion);
       bindSucceeded = true;
+      // stop() aborts bringupAbort before unbinding; if the bind still resolved
+      // (late reply or a race with stop), bail out before sdk.register()/provider
+      // bring-up instead of resuming startup for a stopped slot.
+      if (this.bringupAbort?.signal.aborted) {
+        throw new Error("agent bind aborted — slot stopping");
+      }
       this.throwIfRuntimeSessionTokenMutationFailed();
       const sdk = bound.sdk;
       if (bound.runtimeSessionToken && !this.persistedBoundAgents.has(bound)) {
@@ -340,6 +346,9 @@ export class AgentSlot {
       // Pure config resolution — no git. The agent itself materialises and
       // refreshes a remote clone per the protocol injected into its briefing.
       const contextSource = await resolveAgentContextSource(sdk, workspaceRoot, (msg) => this.logger.info(msg));
+      if (this.bringupAbort?.signal.aborted) {
+        throw new Error("agent context resolution aborted — slot stopping");
+      }
       if (contextSource.kind === "none") {
         this.logger.info(
           { reason: contextSource.reason },
@@ -604,6 +613,9 @@ export class AgentSlot {
       });
 
       await this.refreshActiveRuntimeChatIds("startup");
+      if (this.bringupAbort?.signal.aborted) {
+        throw new Error("agent startup aborted — slot stopping");
+      }
       // Initial-startup fullStateSync. The `on("agent:bound", onBound)`
       // listener above also fires here now that it's attached pre-bind,
       // but `sessionRuntime` was null inside its callback — so its

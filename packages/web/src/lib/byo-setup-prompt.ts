@@ -1,4 +1,8 @@
-import type { ContextEnablementHandoff, ContextIntegrationProvider } from "@first-tree/shared";
+import {
+  CONTEXT_INTEGRATION_PROVIDERS,
+  type ContextEnablementHandoff,
+  type ContextIntegrationProvider,
+} from "@first-tree/shared";
 
 export type ByoSetupPromptIntent = "onboarding" | "settings";
 
@@ -10,16 +14,17 @@ type ByoSetupPromptBase = {
 export type BuildByoSetupPromptOptions =
   | (ByoSetupPromptBase & {
       intent: "onboarding";
-      handoffs: readonly [ContextEnablementHandoff] | readonly [ContextEnablementHandoff, ContextEnablementHandoff];
+      handoffs: readonly ContextEnablementHandoff[];
     })
   | (ByoSetupPromptBase & {
       intent: "settings";
-      handoffs: readonly [ContextEnablementHandoff, ContextEnablementHandoff];
+      handoffs: readonly ContextEnablementHandoff[];
     });
 
 const PROVIDER_LABELS: Record<ContextIntegrationProvider, string> = {
   "claude-code": "Claude Code",
   codex: "Codex",
+  opencode: "OpenCode",
 };
 
 /**
@@ -37,6 +42,9 @@ export function buildByoSetupPrompt({
   if (!bootstrapCommand.trim()) {
     throw new Error("BYO setup requires a server-authored bootstrap command");
   }
+  if (handoffs.length === 0) {
+    throw new Error("BYO setup requires at least one server-authored handoff");
+  }
   const providers = new Set<ContextIntegrationProvider>();
   for (const handoff of handoffs) {
     if (handoff.organizationId !== organizationId || !handoff.command.trim()) {
@@ -47,7 +55,7 @@ export function buildByoSetupPrompt({
     }
     providers.add(handoff.provider);
   }
-  if (intent === "settings" && (!providers.has("claude-code") || !providers.has("codex"))) {
+  if (intent === "settings" && CONTEXT_INTEGRATION_PROVIDERS.some((provider) => !providers.has(provider))) {
     throw new Error("Settings BYO setup requires one handoff for each supported provider");
   }
 
@@ -77,7 +85,7 @@ export function buildByoSetupPrompt({
     "",
     bootstrapCommand,
     "",
-    "2. You know which host you are running in. Run only your own host's command, unchanged — do not infer the host from installed binaries, and never run both:",
+    "2. You know which host you are running in. Run only your own host's command, unchanged — do not infer the host from installed binaries, and never run a different provider's command:",
     "",
     ...commandInstructions,
     "",

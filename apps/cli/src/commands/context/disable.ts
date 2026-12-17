@@ -18,7 +18,7 @@ type DisableOptions = {
 
 function configure(command: Command): void {
   command
-    .requiredOption("--provider <provider>", "claude-code or codex")
+    .requiredOption("--provider <provider>", "claude-code, codex, or opencode")
     .requiredOption("--team <team-id>", "exact Team grant to remove")
     .requiredOption("--scope <scope>", "global or directory")
     .option("--directory-root <directory>", "exact canonical directory grant root")

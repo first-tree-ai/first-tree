@@ -26,6 +26,22 @@ const log = createLogger("BackgroundTasks");
 /** The 14-day message-attachment retention sweep runs once at startup and then every 24 hours — deliberately separate from the hourly orphan-sweep timer. */
 const ATTACHMENT_RETENTION_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 
+/**
+ * Skip an interval firing while the previous run of the same tick is still in
+ * flight: when a dependency degrades and one run outlives the interval, the
+ * next tick must not start a second overlapping run (PERF-035).
+ */
+function singleFlight(run: () => Promise<void>): () => void {
+  let inFlight = false;
+  return () => {
+    if (inFlight) return;
+    inFlight = true;
+    void run().finally(() => {
+      inFlight = false;
+    });
+  };
+}
+
 export type BackgroundTasks = {
   start(): void;
   stop(): Promise<void>;
@@ -64,6 +80,7 @@ export function createBackgroundTasks(
   }
 
   function startAttachmentRetentionSweep(): void {
+    if (attachmentRetentionRuns.size > 0) return;
     const run = sweepExpiredMessageAttachments(app.db, app.attachmentBlobStore, {
       deleteEnabled: app.config.attachments.retention?.deleteEnabled ?? false,
     })
@@ -79,27 +96,39 @@ export function createBackgroundTasks(
 
   return {
     start() {
-      inboxTimer = setInterval(async () => {
-        try {
-          const pruned = await inboxService.pruneStaleSilentEntries(app.db);
-          if (pruned.batches > 0) {
-            log.debug(
-              {
-                ackedDeleted: pruned.ackedDeleted,
-                stalePendingDeleted: pruned.stalePendingDeleted,
-                batches: pruned.batches,
-              },
-              "pruned silent inbox rows",
-            );
+      inboxTimer = setInterval(
+        singleFlight(async () => {
+          try {
+            const pruned = await inboxService.pruneStaleSilentEntries(app.db);
+            if (pruned.batches > 0) {
+              log.debug(
+                {
+                  ackedDeleted: pruned.ackedDeleted,
+                  stalePendingDeleted: pruned.stalePendingDeleted,
+                  batches: pruned.batches,
+                },
+                "pruned silent inbox rows",
+              );
+            }
+          } catch (err) {
+            log.error({ err }, "failed to prune silent inbox rows");
           }
-        } catch (err) {
-          log.error({ err }, "failed to prune silent inbox rows");
-        }
-      }, 60_000);
+        }),
+        60_000,
+      );
 
-      heartbeatTimer = setInterval(async () => {
+      // Liveness and maintenance keep separate single-flight slots: peers read
+      // last_heartbeat to decide whether this instance still owns live routes,
+      // so a stalled cleanup must never suppress a later heartbeat (PERF-035).
+      const heartbeatTick = singleFlight(async () => {
         try {
           await presenceService.heartbeatInstance(app.db, instanceId);
+        } catch (err) {
+          log.error({ err }, "failed to heartbeat presence");
+        }
+      });
+      const maintenanceTick = singleFlight(async () => {
+        try {
           const staleSeconds = app.config.runtime.presenceCleanupSeconds;
           await presenceService.cleanupStalePresence(app.db, staleSeconds);
           await clientService.cleanupStaleClients(app.db, staleSeconds);
@@ -111,34 +140,41 @@ export function createBackgroundTasks(
             }
           }
         } catch (err) {
-          log.error({ err }, "failed to heartbeat / cleanup presence");
+          log.error({ err }, "failed to cleanup stale presence");
         }
+      });
+      heartbeatTimer = setInterval(() => {
+        heartbeatTick();
+        maintenanceTick();
       }, 30_000);
 
       const archiveSweepSeconds = app.config.runtime.archiveSweepIntervalSeconds;
       if (archiveSweepSeconds > 0) {
-        archiveSweepTimer = setInterval(async () => {
-          try {
-            const stats = await chatArchiveService.sweepChatArchive(app.db, {
-              mappedIdleSeconds: app.config.runtime.archiveMappedIdleSeconds,
-            });
-            if (stats.mappedRowsArchived > 0 || stats.unmappedRowsArchived > 0) {
-              log.info(stats, "chat auto-archive sweep flipped rows to archived");
+        archiveSweepTimer = setInterval(
+          singleFlight(async () => {
+            try {
+              const stats = await chatArchiveService.sweepChatArchive(app.db, {
+                mappedIdleSeconds: app.config.runtime.archiveMappedIdleSeconds,
+              });
+              if (stats.mappedRowsArchived > 0 || stats.unmappedRowsArchived > 0) {
+                log.info(stats, "chat auto-archive sweep flipped rows to archived");
+              }
+            } catch (err) {
+              log.error({ err }, "chat auto-archive sweep failed");
             }
-          } catch (err) {
-            log.error({ err }, "chat auto-archive sweep failed");
-          }
-        }, archiveSweepSeconds * 1000);
+          }),
+          archiveSweepSeconds * 1000,
+        );
       }
 
       attachmentSweepTimer = setInterval(
-        async () => {
+        singleFlight(async () => {
           try {
             await maintainAttachments();
           } catch (err) {
             log.error({ err }, "attachment maintenance failed");
           }
-        },
+        }),
         60 * 60 * 1000,
       );
 
@@ -156,14 +192,17 @@ export function createBackgroundTasks(
         );
         const pollFetch = pollDryRun.fetch ?? (globalThis.fetch as unknown as GithubPollFetch);
         log.info({ repositories: pollDryRun.targets.length, intervalMs }, "github poll dry run enabled");
-        githubPollTimer = setInterval(() => {
-          void runGithubPollDryRunOnce({
-            targets: pollDryRun.targets,
-            state,
-            fetch: pollFetch,
-            token: pollDryRun.token ?? null,
-          });
-        }, intervalMs);
+        githubPollTimer = setInterval(
+          singleFlight(() =>
+            runGithubPollDryRunOnce({
+              targets: pollDryRun.targets,
+              state,
+              fetch: pollFetch,
+              token: pollDryRun.token ?? null,
+            }).then(() => undefined),
+          ),
+          intervalMs,
+        );
       }
 
       cronScheduler?.start();

@@ -29,6 +29,7 @@ import type { Command } from "commander";
 import { CLIENT_SENTRY_DSN, GIT_SHA } from "../../build-info.js";
 import { fail } from "../../cli/output.js";
 import { channelConfig } from "../../core/channel.js";
+import { mapWithConcurrency } from "../../core/concurrency.js";
 import {
   accessTokenForOrigin,
   acquireDaemonRuntimeOwnership,
@@ -64,6 +65,8 @@ import {
 } from "../../core/index.js";
 import { print } from "../../core/output.js";
 import { isWslDbusOvermount } from "./_shared/wsl-dbus.js";
+
+const SKILL_UPLOAD_CONCURRENCY = 4;
 
 export function registerDaemonStartCommand(daemon: Command): void {
   daemon
@@ -568,36 +571,36 @@ export function registerDaemonStartCommand(daemon: Command): void {
               const msg = err instanceof Error ? err.message : String(err);
               writeStatus("⚠️", `skills upload pin check skipped: ${msg}`);
             }
-            await Promise.all(
-              claudeAgents.map(async ([name, c]) => {
-                try {
-                  const pinned = pinnedByAgentId?.get(c.agentId);
-                  if (pinnedByAgentId && !pinned) {
-                    writeStatus(
-                      "⚠️",
-                      `skills upload for ${name} skipped: local agent ${c.agentId} is not pinned to this user; run \`${binName} agent prune --dry-run\` to inspect stale aliases.`,
-                    );
-                    return;
-                  }
-                  if (pinned && pinned.clientId !== config.client.id) {
-                    writeStatus(
-                      "⚠️",
-                      `skills upload for ${name} skipped: local agent ${c.agentId} is pinned to another client (${pinned.clientId}); run \`${binName} agent prune --dry-run\` to inspect stale aliases.`,
-                    );
-                    return;
-                  }
-                  await uploadAgentSkills({
-                    serverUrl: config.server.url,
-                    credential,
-                    agentId: c.agentId,
-                    skills,
-                  });
-                } catch (err) {
-                  const msg = err instanceof Error ? err.message : String(err);
-                  writeStatus("⚠️", `skills upload for ${name} skipped: ${msg}`);
+            // PERF-046: bound the per-agent upload fan-out; per-agent failures
+            // are logged inline, so partial progress stays visible.
+            await mapWithConcurrency(claudeAgents, SKILL_UPLOAD_CONCURRENCY, async ([name, c]) => {
+              try {
+                const pinned = pinnedByAgentId?.get(c.agentId);
+                if (pinnedByAgentId && !pinned) {
+                  writeStatus(
+                    "⚠️",
+                    `skills upload for ${name} skipped: local agent ${c.agentId} is not pinned to this user; run \`${binName} agent prune --dry-run\` to inspect stale aliases.`,
+                  );
+                  return;
                 }
-              }),
-            );
+                if (pinned && pinned.clientId !== config.client.id) {
+                  writeStatus(
+                    "⚠️",
+                    `skills upload for ${name} skipped: local agent ${c.agentId} is pinned to another client (${pinned.clientId}); run \`${binName} agent prune --dry-run\` to inspect stale aliases.`,
+                  );
+                  return;
+                }
+                await uploadAgentSkills({
+                  serverUrl: config.server.url,
+                  credential,
+                  agentId: c.agentId,
+                  skills,
+                });
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                writeStatus("⚠️", `skills upload for ${name} skipped: ${msg}`);
+              }
+            });
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);

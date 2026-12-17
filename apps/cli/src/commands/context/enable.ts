@@ -62,7 +62,7 @@ type SetupPlanToken = {
 
 function configure(command: Command): void {
   command
-    .requiredOption("--provider <provider>", "claude-code or codex")
+    .requiredOption("--provider <provider>", "claude-code, codex, or opencode")
     .requiredOption("--team <team-id>", "Team from the server-authored Setup handoff")
     .option(
       "--plan",

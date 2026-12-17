@@ -51,7 +51,7 @@ describe("get-started progressive copy", () => {
     expect(g.continueWithout).toBe("Continue without my own agent");
     expect(g.runBy("Zhang Wei")).toBe("Run by Zhang Wei");
     expect(g.teamAgentExecution("Zhang Wei")).toContain("Zhang Wei's connected computer");
-    expect(g.byo.cta).toBe("Use the Context Tree in Claude Code or Codex");
+    expect(g.byo.cta).toBe("Use the Context Tree in Claude Code, Codex, or OpenCode");
     expect(g.byo.description).toContain("one local project");
     expect(g.byoBoundary).toContain("does not create a First Tree agent");
     expect(g.byoBoundary).toContain("outside First Tree Chat");
