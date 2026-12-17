@@ -887,9 +887,19 @@ export async function pruneStaleSilentEntries(
       const deleted = await tx
         .delete(inboxEntries)
         .where(
-          inArray(
-            inboxEntries.id,
-            candidates.map((row) => row.id),
+          and(
+            inArray(
+              inboxEntries.id,
+              candidates.map((row) => row.id),
+            ),
+            // Re-check eligibility inside the DELETE: a concurrent transaction
+            // (e.g. onboarding kickoff promoting a pending row to notify=true)
+            // may flip the row between the candidate SELECT and this DELETE.
+            // PostgreSQL re-evaluates the WHERE clause for rows that were
+            // concurrently updated (EvalPlanQual), so a row that no longer
+            // qualifies is skipped instead of being deleted.
+            eq(inboxEntries.notify, false),
+            eq(inboxEntries.status, "acked"),
           ),
         )
         .returning({ id: inboxEntries.id });
@@ -914,9 +924,16 @@ export async function pruneStaleSilentEntries(
       const deleted = await tx
         .delete(inboxEntries)
         .where(
-          inArray(
-            inboxEntries.id,
-            candidates.map((row) => row.id),
+          and(
+            inArray(
+              inboxEntries.id,
+              candidates.map((row) => row.id),
+            ),
+            // Same re-check as the acked path: a pending row promoted to
+            // notify=true by a concurrent transaction must survive the sweep.
+            eq(inboxEntries.notify, false),
+            eq(inboxEntries.status, "pending"),
+            sql`${inboxEntries.createdAt} < NOW() - make_interval(secs => ${maxAgeSeconds})`,
           ),
         )
         .returning({ id: inboxEntries.id });
