@@ -481,6 +481,171 @@ describe("inbox same-socket chat recovery", () => {
     expect(remaining).toHaveLength(2);
   });
 
+  it("alternates acked and stale-pending batches so stale pending rows are not starved", async () => {
+    const app = getApp();
+    const uid = crypto.randomUUID().slice(0, 6);
+    const human = await createTestAgent(app, { type: "human", name: `gcstarve-h-${uid}` });
+    const observer = await createTestAgent(app, { type: "agent", name: `gcstarve-a-${uid}` });
+    const chat = await createChat(app.db, human.agent.uuid, {
+      type: "group",
+      participantIds: [observer.agent.uuid],
+    });
+
+    for (let i = 0; i < 6; i += 1) {
+      await sendMessage(
+        app.db,
+        chat.id,
+        human.agent.uuid,
+        { source: "api", format: "text", content: `gc starve acked ${i}` },
+        { allowRecipientlessSend: true },
+      );
+    }
+    const ackedRows = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(and(eq(inboxEntries.inboxId, observer.agent.inboxId), eq(inboxEntries.notify, false)));
+    expect(ackedRows).toHaveLength(6);
+    await app.db
+      .update(inboxEntries)
+      .set({ status: "acked" })
+      .where(
+        inArray(
+          inboxEntries.id,
+          ackedRows.map((row) => row.id),
+        ),
+      );
+
+    for (let i = 0; i < 2; i += 1) {
+      await sendMessage(
+        app.db,
+        chat.id,
+        human.agent.uuid,
+        { source: "api", format: "text", content: `gc starve pending ${i}` },
+        { allowRecipientlessSend: true },
+      );
+    }
+    const staleRows = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(
+        and(
+          eq(inboxEntries.inboxId, observer.agent.inboxId),
+          eq(inboxEntries.notify, false),
+          eq(inboxEntries.status, "pending"),
+        ),
+      );
+    expect(staleRows).toHaveLength(2);
+    await app.db
+      .update(inboxEntries)
+      .set({ createdAt: new Date(Date.now() - 120_000) })
+      .where(
+        inArray(
+          inboxEntries.id,
+          staleRows.map((row) => row.id),
+        ),
+      );
+
+    await expect(inboxService.pruneStaleSilentEntries(app.db, 60, 2, 2)).resolves.toEqual({
+      ackedDeleted: 2,
+      stalePendingDeleted: 2,
+      batches: 2,
+    });
+
+    const remainingStale = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(
+        inArray(
+          inboxEntries.id,
+          staleRows.map((row) => row.id),
+        ),
+      );
+    expect(remainingStale).toHaveLength(0);
+  });
+
+  it("hands leftover batch budget to stale pending rows once acked rows run out", async () => {
+    const app = getApp();
+    const uid = crypto.randomUUID().slice(0, 6);
+    const human = await createTestAgent(app, { type: "human", name: `gcleftover-h-${uid}` });
+    const observer = await createTestAgent(app, { type: "agent", name: `gcleftover-a-${uid}` });
+    const chat = await createChat(app.db, human.agent.uuid, {
+      type: "group",
+      participantIds: [observer.agent.uuid],
+    });
+
+    for (let i = 0; i < 2; i += 1) {
+      await sendMessage(
+        app.db,
+        chat.id,
+        human.agent.uuid,
+        { source: "api", format: "text", content: `gc leftover acked ${i}` },
+        { allowRecipientlessSend: true },
+      );
+    }
+    const ackedRows = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(and(eq(inboxEntries.inboxId, observer.agent.inboxId), eq(inboxEntries.notify, false)));
+    expect(ackedRows).toHaveLength(2);
+    await app.db
+      .update(inboxEntries)
+      .set({ status: "acked" })
+      .where(
+        inArray(
+          inboxEntries.id,
+          ackedRows.map((row) => row.id),
+        ),
+      );
+
+    for (let i = 0; i < 7; i += 1) {
+      await sendMessage(
+        app.db,
+        chat.id,
+        human.agent.uuid,
+        { source: "api", format: "text", content: `gc leftover pending ${i}` },
+        { allowRecipientlessSend: true },
+      );
+    }
+    const staleRows = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(
+        and(
+          eq(inboxEntries.inboxId, observer.agent.inboxId),
+          eq(inboxEntries.notify, false),
+          eq(inboxEntries.status, "pending"),
+        ),
+      );
+    expect(staleRows).toHaveLength(7);
+    await app.db
+      .update(inboxEntries)
+      .set({ createdAt: new Date(Date.now() - 120_000) })
+      .where(
+        inArray(
+          inboxEntries.id,
+          staleRows.map((row) => row.id),
+        ),
+      );
+
+    await expect(inboxService.pruneStaleSilentEntries(app.db, 60, 2, 4)).resolves.toEqual({
+      ackedDeleted: 2,
+      stalePendingDeleted: 6,
+      batches: 4,
+    });
+
+    const remainingStale = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(
+        and(
+          eq(inboxEntries.inboxId, observer.agent.inboxId),
+          eq(inboxEntries.notify, false),
+          eq(inboxEntries.status, "pending"),
+        ),
+      );
+    expect(remainingStale).toHaveLength(1);
+  });
+
   it("skips silent-row GC while another caller holds the lock, then sweeps after unlock", async () => {
     const app = getApp();
     const uid = crypto.randomUUID().slice(0, 6);

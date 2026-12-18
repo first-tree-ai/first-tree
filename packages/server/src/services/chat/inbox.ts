@@ -882,70 +882,81 @@ export async function pruneStaleSilentEntries(
     let ackedDeleted = 0;
     let stalePendingDeleted = 0;
     let batches = 0;
+    let ackedExhausted = false;
+    let stalePendingExhausted = false;
 
-    while (batches < maxBatches) {
-      const candidates = await tx
-        .select({ id: inboxEntries.id })
-        .from(inboxEntries)
-        .where(and(eq(inboxEntries.notify, false), eq(inboxEntries.status, "acked")))
-        .orderBy(asc(inboxEntries.id))
-        .limit(batchSize);
-      if (candidates.length === 0) break;
-      const deleted = await tx
-        .delete(inboxEntries)
-        .where(
-          and(
-            inArray(
-              inboxEntries.id,
-              candidates.map((row) => row.id),
-            ),
-            // Re-check eligibility inside the DELETE: a concurrent transaction
-            // (e.g. onboarding kickoff promoting a pending row to notify=true)
-            // may flip the row between the candidate SELECT and this DELETE.
-            // PostgreSQL re-evaluates the WHERE clause for rows that were
-            // concurrently updated (EvalPlanQual), so a row that no longer
-            // qualifies is skipped instead of being deleted.
-            eq(inboxEntries.notify, false),
-            eq(inboxEntries.status, "acked"),
-          ),
-        )
-        .returning({ id: inboxEntries.id });
-      ackedDeleted += deleted.length;
-      batches += 1;
-    }
+    while (batches < maxBatches && !(ackedExhausted && stalePendingExhausted)) {
+      if (!ackedExhausted) {
+        const candidates = await tx
+          .select({ id: inboxEntries.id })
+          .from(inboxEntries)
+          .where(and(eq(inboxEntries.notify, false), eq(inboxEntries.status, "acked")))
+          .limit(batchSize);
+        if (candidates.length === 0) {
+          ackedExhausted = true;
+        } else {
+          const deleted = await tx
+            .delete(inboxEntries)
+            .where(
+              and(
+                inArray(
+                  inboxEntries.id,
+                  candidates.map((row) => row.id),
+                ),
+                // Re-check eligibility inside the DELETE: a concurrent transaction
+                // (e.g. onboarding kickoff promoting a pending row to notify=true)
+                // may flip the row between the candidate SELECT and this DELETE.
+                // PostgreSQL re-evaluates the WHERE clause for rows that were
+                // concurrently updated (EvalPlanQual), so a row that no longer
+                // qualifies is skipped instead of being deleted.
+                eq(inboxEntries.notify, false),
+                eq(inboxEntries.status, "acked"),
+              ),
+            )
+            .returning({ id: inboxEntries.id });
+          ackedDeleted += deleted.length;
+          batches += 1;
+        }
+      }
 
-    while (batches < maxBatches) {
-      const candidates = await tx
-        .select({ id: inboxEntries.id })
-        .from(inboxEntries)
-        .where(
-          and(
-            eq(inboxEntries.notify, false),
-            eq(inboxEntries.status, "pending"),
-            sql`${inboxEntries.createdAt} < NOW() - make_interval(secs => ${maxAgeSeconds})`,
-          ),
-        )
-        .orderBy(asc(inboxEntries.id))
-        .limit(batchSize);
-      if (candidates.length === 0) break;
-      const deleted = await tx
-        .delete(inboxEntries)
-        .where(
-          and(
-            inArray(
-              inboxEntries.id,
-              candidates.map((row) => row.id),
+      if (batches >= maxBatches) break;
+
+      if (!stalePendingExhausted) {
+        const candidates = await tx
+          .select({ id: inboxEntries.id })
+          .from(inboxEntries)
+          .where(
+            and(
+              eq(inboxEntries.notify, false),
+              eq(inboxEntries.status, "pending"),
+              sql`${inboxEntries.createdAt} < NOW() - make_interval(secs => ${maxAgeSeconds})`,
             ),
-            // Same re-check as the acked path: a pending row promoted to
-            // notify=true by a concurrent transaction must survive the sweep.
-            eq(inboxEntries.notify, false),
-            eq(inboxEntries.status, "pending"),
-            sql`${inboxEntries.createdAt} < NOW() - make_interval(secs => ${maxAgeSeconds})`,
-          ),
-        )
-        .returning({ id: inboxEntries.id });
-      stalePendingDeleted += deleted.length;
-      batches += 1;
+          )
+          .orderBy(asc(inboxEntries.createdAt))
+          .limit(batchSize);
+        if (candidates.length === 0) {
+          stalePendingExhausted = true;
+        } else {
+          const deleted = await tx
+            .delete(inboxEntries)
+            .where(
+              and(
+                inArray(
+                  inboxEntries.id,
+                  candidates.map((row) => row.id),
+                ),
+                // Same re-check as the acked path: a pending row promoted to
+                // notify=true by a concurrent transaction must survive the sweep.
+                eq(inboxEntries.notify, false),
+                eq(inboxEntries.status, "pending"),
+                sql`${inboxEntries.createdAt} < NOW() - make_interval(secs => ${maxAgeSeconds})`,
+              ),
+            )
+            .returning({ id: inboxEntries.id });
+          stalePendingDeleted += deleted.length;
+          batches += 1;
+        }
+      }
     }
 
     return { ackedDeleted, stalePendingDeleted, batches };
