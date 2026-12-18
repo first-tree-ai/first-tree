@@ -10,7 +10,6 @@ import { inboxEntries } from "../../../db/schema/inbox-entries.js";
 import { messages } from "../../../db/schema/messages.js";
 import { sessionEvents } from "../../../db/schema/session-events.js";
 import { BadRequestError, ConflictError, NotFoundError } from "../../../errors.js";
-import { evaluatePendingContextTreeIoBeforeCleanup } from "../../context-tree/io.js";
 import type { Notifier } from "../../notifier.js";
 import { agentRouteGuardSql } from "../../runtime/rpc/session-command.js";
 import { extractChatSummary } from "../read-model.js";
@@ -518,25 +517,69 @@ export type ArchiveAgentSessionsResult = {
  * Terminally evict every non-evicted session for an agent. Runtime switches use
  * this after the agent has moved to a new client/runtime so stale local session
  * state from the old handler cannot be resumed under the new provider.
+ *
+ * Pending Context Tree IO is drained BEFORE the transaction, on `db`: the
+ * evaluation writes its IO/skip decisions under the organization settings lock,
+ * and waiting for that lock while holding the agent row `FOR UPDATE` deadlocks
+ * against `recordFromSessionEvent` (which takes the org lock first, then the
+ * agent key-share its FK insert needs). The drain loops over bounded slices
+ * until the agent's candidates are decided or the budget runs out.
+ *
+ * The transaction then re-confirms the runtime-switch claim is still
+ * `committed`, evicts the sessions, resets presence, and deletes the agent's
+ * `session_events` only when the drain completed. A drain that cannot finish
+ * (budget exhausted, no progress, or a binding-dependent skip) keeps the rows
+ * and still archives: it is the documented deferred-delete case, not a 503.
  */
 export async function archiveAllSessionsForAgent(
   db: Database,
   agentId: string,
   organizationId: string,
   notifier?: Notifier,
-  options: { runtimeSwitchClaimId?: string } = {},
+  options: { runtimeSwitchClaimId?: string; drainBudgetMs?: number } = {},
 ): Promise<ArchiveAgentSessionsResult> {
   const now = new Date();
+
+  let runtimeProvider: string | undefined;
+  if (options.runtimeSwitchClaimId) {
+    // Read the claim outside the transaction: the drain below needs the old
+    // provider of the events it is about to classify. The transaction re-check
+    // below still requires the claim to be committed under the row lock.
+    const [claim] = await db
+      .select({
+        // The switch already wrote the new provider to `agents`, but pending
+        // events were emitted by the old provider.
+        oldRuntimeProvider: sql<string | null>`${agents.metadata}->'runtimeSwitch'->>'oldRuntimeProvider'`,
+      })
+      .from(agents)
+      .where(
+        and(
+          eq(agents.uuid, agentId),
+          sql`${agents.metadata}->'runtimeSwitch'->>'claimId' = ${options.runtimeSwitchClaimId}`,
+          sql`${agents.metadata}->'runtimeSwitch'->>'phase' = 'committed'`,
+        ),
+      )
+      .limit(1);
+    if (!claim) {
+      throw new ConflictError("Runtime switch claim is no longer committed for session archive");
+    }
+    runtimeProvider = claim.oldRuntimeProvider ?? undefined;
+  }
+
+  const drain = await sessionEventService.drainPendingContextTreeIo(
+    db,
+    {
+      agentId,
+      organizationId,
+      ...(runtimeProvider ? { runtimeProvider } : {}),
+    },
+    options.drainBudgetMs,
+  );
+
   const rows = await db.transaction(async (tx) => {
-    let runtimeProvider: string | undefined;
     if (options.runtimeSwitchClaimId) {
       const [claim] = await tx
-        .select({
-          uuid: agents.uuid,
-          // The switch already wrote the new provider to `agents`, but pending
-          // events were emitted by the old provider.
-          oldRuntimeProvider: sql<string | null>`${agents.metadata}->'runtimeSwitch'->>'oldRuntimeProvider'`,
-        })
+        .select({ uuid: agents.uuid })
         .from(agents)
         .where(
           and(
@@ -550,7 +593,6 @@ export async function archiveAllSessionsForAgent(
       if (!claim) {
         throw new ConflictError("Runtime switch claim is no longer committed for session archive");
       }
-      runtimeProvider = claim.oldRuntimeProvider ?? undefined;
     }
 
     const transitioned = await tx
@@ -559,15 +601,11 @@ export async function archiveAllSessionsForAgent(
       .where(and(eq(agentChatSessions.agentId, agentId), ne(agentChatSessions.state, "evicted")))
       .returning({ chatId: agentChatSessions.chatId });
 
-    // Decide a bounded slice of this agent's undecided Context Tree IO
-    // candidates before dropping their only source rows. If the bound runs
-    // out, keep the rows so the background evaluator can finish later.
-    const { drained } = await evaluatePendingContextTreeIoBeforeCleanup(tx as unknown as Database, {
-      agentId,
-      organizationId,
-      ...(runtimeProvider ? { runtimeProvider } : {}),
-    });
-    if (drained) {
+    // The drain already ran outside this transaction. A completed drain means
+    // every candidate is decided, so the source rows can go in the same
+    // transaction as the eviction; a failed drain keeps them for the
+    // background evaluator and the archive still completes.
+    if (drain.drained) {
       await tx.delete(sessionEvents).where(eq(sessionEvents.agentId, agentId));
     }
 
