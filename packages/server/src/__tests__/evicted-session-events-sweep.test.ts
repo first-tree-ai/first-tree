@@ -7,7 +7,7 @@ import { chats } from "../db/schema/chats.js";
 import { contextTreeIoEvents } from "../db/schema/context-tree-io-events.js";
 import { contextTreeIoSkippedEvents } from "../db/schema/context-tree-io-skipped-events.js";
 import { sessionEvents } from "../db/schema/session-events.js";
-import { appendEvent } from "../services/chat/sessions/events.js";
+import { clearEvents, listEvents } from "../services/chat/sessions/events.js";
 import { sweepDecidedEvictedSessionEvents } from "../services/chat/sessions/session-events-sweep.js";
 import { summarizeAgent } from "../services/usage.js";
 import { createTestAgent, useTestApp } from "./helpers.js";
@@ -16,6 +16,8 @@ const TREE_REPO = "https://github.com/acme/first-tree-context.git";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FAR_FUTURE = new Date("9999-12-31T00:00:00Z");
 const EPOCH = new Date("1970-01-01T00:00:00Z");
+/** Fixed timestamp for the usage-scenario rows, so two seeds are identical. */
+const USAGE_EVENT_CREATED_AT = new Date("2026-12-18T00:00:00.000Z");
 
 const getApp = useTestApp();
 
@@ -113,17 +115,48 @@ async function remainingEventIds(app: TestApp, agentId: string) {
   return rows.map((row) => row.id);
 }
 
-function tokenUsage(input: number, output: number) {
+function tokenUsagePayload(input: number, output: number) {
   return {
-    kind: "token_usage" as const,
-    payload: {
-      provider: "claude-code",
-      model: "claude-opus-4-6",
-      inputTokens: input,
-      cachedInputTokens: 0,
-      outputTokens: output,
-    },
+    provider: "claude-code",
+    model: "claude-opus-4-6",
+    inputTokens: input,
+    cachedInputTokens: 0,
+    outputTokens: output,
   };
+}
+
+/**
+ * One evicted session and one live session, each carrying a `token_usage`
+ * event. Used by the usage-contract tests: every caller seeds its own copy
+ * so the terminate path and the sweep path never share rows. Both copies
+ * carry the same fixed timestamp, so the two paths are compared on byte
+ * identical inputs.
+ */
+async function seedUsageScenario(app: TestApp) {
+  const seed = await createTestAgent(app);
+  const evictedChatId = `chat-${randomUUID()}`;
+  const liveChatId = `chat-${randomUUID()}`;
+  await app.db.insert(chats).values([
+    { id: evictedChatId, organizationId: seed.organizationId, type: "direct", topic: "io" },
+    { id: liveChatId, organizationId: seed.organizationId, type: "direct", topic: "io" },
+  ]);
+  await app.db.insert(agentChatSessions).values([
+    { agentId: seed.agent.uuid, chatId: evictedChatId, state: "evicted" },
+    { agentId: seed.agent.uuid, chatId: liveChatId, state: "active" },
+  ]);
+  await addEvent(app, seed, evictedChatId, {
+    seq: 1,
+    kind: "token_usage",
+    payload: tokenUsagePayload(100, 10),
+    createdAt: USAGE_EVENT_CREATED_AT,
+  });
+  await addEvent(app, seed, liveChatId, {
+    seq: 1,
+    kind: "token_usage",
+    payload: tokenUsagePayload(7, 3),
+    createdAt: USAGE_EVENT_CREATED_AT,
+  });
+  return { agentId: seed.agent.uuid, evictedChatId, liveChatId };
 }
 
 describe("sweepDecidedEvictedSessionEvents", () => {
@@ -407,22 +440,10 @@ describe("sweepDecidedEvictedSessionEvents", () => {
 
   it("leaves live-session usage untouched and drops only the evicted session's usage rows", async () => {
     const app = getApp();
-    const seed = await createTestAgent(app);
-    const evictedChatId = `chat-${randomUUID()}`;
-    const liveChatId = `chat-${randomUUID()}`;
-    await app.db.insert(chats).values([
-      { id: evictedChatId, organizationId: seed.organizationId, type: "direct", topic: "io" },
-      { id: liveChatId, organizationId: seed.organizationId, type: "direct", topic: "io" },
-    ]);
-    await app.db.insert(agentChatSessions).values([
-      { agentId: seed.agent.uuid, chatId: evictedChatId, state: "evicted" },
-      { agentId: seed.agent.uuid, chatId: liveChatId, state: "active" },
-    ]);
-    await appendEvent(app.db, seed.agent.uuid, evictedChatId, tokenUsage(100, 10));
-    await appendEvent(app.db, seed.agent.uuid, liveChatId, tokenUsage(7, 3));
+    const { agentId, evictedChatId, liveChatId } = await seedUsageScenario(app);
 
     const before = await summarizeAgent(app.db, {
-      agentId: seed.agent.uuid,
+      agentId,
       from: EPOCH,
       to: FAR_FUTURE,
     });
@@ -437,15 +458,56 @@ describe("sweepDecidedEvictedSessionEvents", () => {
       .from(sessionEvents)
       .where(eq(sessionEvents.chatId, liveChatId));
     expect(liveRows).toHaveLength(1);
+    expect((await listEvents(app.db, agentId, liveChatId)).items).toHaveLength(1);
+    // The evicted session's history is empty after the sweep.
+    expect((await listEvents(app.db, agentId, evictedChatId)).items).toEqual([]);
 
     // The agent's usage now counts only the live session's rows — the same
     // contract the terminate path already has (clearEvents deletes the same
     // rows when its drain succeeds).
     const after = await summarizeAgent(app.db, {
-      agentId: seed.agent.uuid,
+      agentId,
       from: EPOCH,
       to: FAR_FUTURE,
     });
     expect(after.totals).toMatchObject({ inputTokens: 7, outputTokens: 3, turns: 1, chats: 1 });
+  });
+
+  it("reports the same usage numbers as the terminate path for the same scenario", async () => {
+    const app = getApp();
+
+    // Two independent seeds: the terminate path and the sweep path must not
+    // share rows, otherwise the first cleanup would leave the second path
+    // nothing to measure.
+    const terminateScenario = await seedUsageScenario(app);
+    const sweepScenario = await seedUsageScenario(app);
+
+    // Reset / terminate path: `clearEvents` drains and then deletes the
+    // session's rows.
+    await clearEvents(app.db, terminateScenario.agentId, terminateScenario.evictedChatId);
+    const terminateUsage = await summarizeAgent(app.db, {
+      agentId: terminateScenario.agentId,
+      from: EPOCH,
+      to: FAR_FUTURE,
+    });
+
+    // Sweep path: the background follow-up for a drain that could not finish.
+    const swept = await sweepDecidedEvictedSessionEvents(app.db);
+    expect(swept.deletedEvents).toBe(1);
+    const sweepUsage = await summarizeAgent(app.db, {
+      agentId: sweepScenario.agentId,
+      from: EPOCH,
+      to: FAR_FUTURE,
+    });
+
+    // Same cleanup contract, same numbers — asserted, not agreed.
+    expect(sweepUsage.totals).toEqual(terminateUsage.totals);
+    expect(sweepUsage.totals).toMatchObject({
+      inputTokens: 7,
+      cachedInputTokens: 0,
+      outputTokens: 3,
+      turns: 1,
+      chats: 1,
+    });
   });
 });
