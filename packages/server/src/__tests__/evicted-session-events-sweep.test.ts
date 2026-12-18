@@ -7,11 +7,15 @@ import { chats } from "../db/schema/chats.js";
 import { contextTreeIoEvents } from "../db/schema/context-tree-io-events.js";
 import { contextTreeIoSkippedEvents } from "../db/schema/context-tree-io-skipped-events.js";
 import { sessionEvents } from "../db/schema/session-events.js";
+import { appendEvent } from "../services/chat/sessions/events.js";
 import { sweepDecidedEvictedSessionEvents } from "../services/chat/sessions/session-events-sweep.js";
+import { summarizeAgent } from "../services/usage.js";
 import { createTestAgent, useTestApp } from "./helpers.js";
 
 const TREE_REPO = "https://github.com/acme/first-tree-context.git";
 const DAY_MS = 24 * 60 * 60 * 1000;
+const FAR_FUTURE = new Date("9999-12-31T00:00:00Z");
+const EPOCH = new Date("1970-01-01T00:00:00Z");
 
 const getApp = useTestApp();
 
@@ -107,6 +111,19 @@ async function remainingEventIds(app: TestApp, agentId: string) {
     .where(eq(sessionEvents.agentId, agentId))
     .orderBy(sessionEvents.createdAt, sessionEvents.id);
   return rows.map((row) => row.id);
+}
+
+function tokenUsage(input: number, output: number) {
+  return {
+    kind: "token_usage" as const,
+    payload: {
+      provider: "claude-code",
+      model: "claude-opus-4-6",
+      inputTokens: input,
+      cachedInputTokens: 0,
+      outputTokens: output,
+    },
+  };
 }
 
 describe("sweepDecidedEvictedSessionEvents", () => {
@@ -301,5 +318,134 @@ describe("sweepDecidedEvictedSessionEvents", () => {
     const second = await sweepDecidedEvictedSessionEvents(app.db);
     expect(second.deletedEvents).toBe(0);
     expect(await remainingEventIds(app, seed.agent.uuid)).toEqual([retainedId]);
+  });
+
+  it("deletes an undecided IO candidate older than the backfill window", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "evicted");
+    const now = new Date("2026-12-18T00:00:00.000Z");
+
+    // The background evaluator only looks 30 days back, so a 45-day-old
+    // undecided candidate is never decided again: keeping it forever would
+    // strand the row.
+    const staleId = await addEvent(app, seed, chatId, {
+      seq: 1,
+      kind: "tool_call",
+      payload: readPayload(),
+      createdAt: new Date(now.getTime() - 45 * DAY_MS),
+    });
+
+    const result = await sweepDecidedEvictedSessionEvents(app.db, { now });
+
+    expect(result.deletedEvents).toBe(1);
+    expect(await remainingEventIds(app, seed.agent.uuid)).toEqual([]);
+    void staleId;
+  });
+
+  it("retains an undecided IO candidate inside the backfill window", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "evicted");
+    const now = new Date("2026-12-18T00:00:00.000Z");
+
+    const pendingId = await addEvent(app, seed, chatId, {
+      seq: 1,
+      kind: "tool_call",
+      payload: readPayload(),
+      createdAt: new Date(now.getTime() - 10 * DAY_MS),
+    });
+
+    const result = await sweepDecidedEvictedSessionEvents(app.db, { now });
+
+    expect(result.deletedEvents).toBe(0);
+    expect(await remainingEventIds(app, seed.agent.uuid)).toEqual([pendingId]);
+  });
+
+  it("prunes dangling re-judgeable skip rows older than the window and keeps live ones", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const evictedChatId = `chat-${randomUUID()}`;
+    const liveChatId = `chat-${randomUUID()}`;
+    await app.db.insert(chats).values([
+      { id: evictedChatId, organizationId: seed.organizationId, type: "direct", topic: "io" },
+      { id: liveChatId, organizationId: seed.organizationId, type: "direct", topic: "io" },
+    ]);
+    await app.db.insert(agentChatSessions).values([
+      { agentId: seed.agent.uuid, chatId: evictedChatId, state: "evicted" },
+      { agentId: seed.agent.uuid, chatId: liveChatId, state: "active" },
+    ]);
+    const now = new Date("2026-12-18T00:00:00.000Z");
+    const stale = new Date(now.getTime() - 45 * DAY_MS);
+    const fresh = new Date(now.getTime() - 10 * DAY_MS);
+
+    // Dangling: the source session event is already gone.
+    await addSkipRow(app, seed, evictedChatId, `ev-gone-stale-${randomUUID()}`, "no_org_context_tree_binding", stale);
+    await addSkipRow(app, seed, evictedChatId, `ev-gone-fresh-${randomUUID()}`, "ref_repo_mismatch", fresh);
+    // The source row still exists in a live session: keep the decision.
+    const liveSourceId = await addEvent(app, seed, liveChatId, {
+      seq: 1,
+      kind: "tool_call",
+      payload: readPayload(),
+      createdAt: stale,
+    });
+    await addSkipRow(app, seed, liveChatId, liveSourceId, "no_org_context_tree_binding", stale);
+
+    const result = await sweepDecidedEvictedSessionEvents(app.db, { now });
+
+    expect(result.prunedDanglingSkips).toBe(1);
+    expect(result.prunedSkips).toBe(1);
+    const remainingSkips = await app.db
+      .select({ source: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.agentId, seed.agent.uuid));
+    expect(remainingSkips.map((row) => row.source)).toEqual(expect.arrayContaining([liveSourceId]));
+    expect(remainingSkips).toHaveLength(2);
+  });
+
+  it("leaves live-session usage untouched and drops only the evicted session's usage rows", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const evictedChatId = `chat-${randomUUID()}`;
+    const liveChatId = `chat-${randomUUID()}`;
+    await app.db.insert(chats).values([
+      { id: evictedChatId, organizationId: seed.organizationId, type: "direct", topic: "io" },
+      { id: liveChatId, organizationId: seed.organizationId, type: "direct", topic: "io" },
+    ]);
+    await app.db.insert(agentChatSessions).values([
+      { agentId: seed.agent.uuid, chatId: evictedChatId, state: "evicted" },
+      { agentId: seed.agent.uuid, chatId: liveChatId, state: "active" },
+    ]);
+    await appendEvent(app.db, seed.agent.uuid, evictedChatId, tokenUsage(100, 10));
+    await appendEvent(app.db, seed.agent.uuid, liveChatId, tokenUsage(7, 3));
+
+    const before = await summarizeAgent(app.db, {
+      agentId: seed.agent.uuid,
+      from: EPOCH,
+      to: FAR_FUTURE,
+    });
+    expect(before.totals).toMatchObject({ inputTokens: 107, outputTokens: 13, turns: 2 });
+
+    const swept = await sweepDecidedEvictedSessionEvents(app.db);
+    expect(swept.deletedEvents).toBe(1);
+
+    // The live session keeps every row, so its usage is unchanged.
+    const liveRows = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.chatId, liveChatId));
+    expect(liveRows).toHaveLength(1);
+
+    // The agent's usage now counts only the live session's rows — the same
+    // contract the terminate path already has (clearEvents deletes the same
+    // rows when its drain succeeds).
+    const after = await summarizeAgent(app.db, {
+      agentId: seed.agent.uuid,
+      from: EPOCH,
+      to: FAR_FUTURE,
+    });
+    expect(after.totals).toMatchObject({ inputTokens: 7, outputTokens: 3, turns: 1, chats: 1 });
   });
 });
