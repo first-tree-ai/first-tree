@@ -188,3 +188,42 @@ describe("silent inbox GC — concurrent promotion must survive the sweep", () =
     }
   });
 });
+
+describe("silent inbox GC — non-blocking try-lock under contention", () => {
+  it("skips the tick immediately while another session holds the GC lock, then sweeps after unlock", async () => {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL is not set — the server test setup must run first");
+    const rowId = await seedSilentRow({ status: "pending" });
+    expect(await countSilentRows()).toBe(1);
+
+    const locker = postgres(url, { max: 1, onnotice: () => {} });
+    let lockedSweep: ReturnType<typeof pruneStaleSilentEntries> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await locker`SELECT pg_advisory_lock(hashtext('inbox_silent_row_gc'))`;
+
+      lockedSweep = pruneStaleSilentEntries(db, STALE_AGE_SECONDS);
+      const outcome = await Promise.race([
+        lockedSweep.then((value) => ({ kind: "settled" as const, value })),
+        new Promise<{ kind: "timeout" }>((resolve) => {
+          timer = setTimeout(() => resolve({ kind: "timeout" }), 1_000);
+        }),
+      ]);
+      clearTimeout(timer);
+
+      expect(outcome.kind).toBe("settled");
+      if (outcome.kind !== "settled") return;
+      expect(outcome.value).toEqual({ ackedDeleted: 0, stalePendingDeleted: 0, batches: 0 });
+      expect(await readRow(rowId)).toBeDefined();
+    } finally {
+      clearTimeout(timer);
+      await locker`SELECT pg_advisory_unlock(hashtext('inbox_silent_row_gc'))`.catch(() => undefined);
+      await locker.end();
+      await lockedSweep?.catch(() => undefined);
+    }
+
+    const result = await pruneStaleSilentEntries(db, STALE_AGE_SECONDS);
+    expect(result).toEqual({ ackedDeleted: 0, stalePendingDeleted: 1, batches: 1 });
+    expect(await readRow(rowId)).toBeUndefined();
+  });
+});

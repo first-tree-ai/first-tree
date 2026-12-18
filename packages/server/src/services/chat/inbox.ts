@@ -859,9 +859,11 @@ export const SILENT_ROW_GC_MAX_BATCHES = 20;
  *      days they're useless as preceding context (the @mention almost
  *      certainly already happened or the chat went dormant).
  *
- * Replicas take the same transaction-scoped advisory lock so sweeps never
- * overlap. Deletes are bounded by `batchSize` and `maxBatches`, and the
- * returned batch count makes the per-run budget observable.
+ * Replicas contend for the same transaction-scoped advisory lock with a
+ * non-blocking try-lock: if another replica holds it, this replica skips the
+ * tick and returns zero counts immediately instead of queuing behind the
+ * lock. Deletes are bounded by `batchSize` and `maxBatches`, and the returned
+ * batch count makes the per-run budget observable.
  */
 export async function pruneStaleSilentEntries(
   db: Database,
@@ -870,7 +872,12 @@ export async function pruneStaleSilentEntries(
   maxBatches = SILENT_ROW_GC_MAX_BATCHES,
 ): Promise<{ ackedDeleted: number; stalePendingDeleted: number; batches: number }> {
   return db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('inbox_silent_row_gc'))`);
+    const [lock] = await tx.execute<{ acquired: boolean }>(
+      sql`SELECT pg_try_advisory_xact_lock(hashtext('inbox_silent_row_gc')) AS acquired`,
+    );
+    if (!lock?.acquired) {
+      return { ackedDeleted: 0, stalePendingDeleted: 0, batches: 0 };
+    }
 
     let ackedDeleted = 0;
     let stalePendingDeleted = 0;

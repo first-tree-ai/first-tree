@@ -1,4 +1,5 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
+import postgres from "postgres";
 import { describe, expect, it } from "vitest";
 import { inboxEntries } from "../db/schema/inbox-entries.js";
 import { createChat } from "../services/chat/conversation.js";
@@ -480,7 +481,7 @@ describe("inbox same-socket chat recovery", () => {
     expect(remaining).toHaveLength(2);
   });
 
-  it("serializes silent-row GC sweeps across concurrent callers", async () => {
+  it("skips silent-row GC while another caller holds the lock, then sweeps after unlock", async () => {
     const app = getApp();
     const uid = crypto.randomUUID().slice(0, 6);
     const human = await createTestAgent(app, { type: "human", name: `gclock-h-${uid}` });
@@ -501,22 +502,45 @@ describe("inbox same-socket chat recovery", () => {
       .from(inboxEntries)
       .where(and(eq(inboxEntries.inboxId, observer.agent.inboxId), eq(inboxEntries.notify, false)));
     expect(silentRows).toHaveLength(1);
-    await app.db
-      .update(inboxEntries)
-      .set({ status: "acked" })
-      .where(eq(inboxEntries.id, silentRows[0]?.id ?? -1));
+    const rowId = silentRows[0]?.id;
+    if (rowId === undefined) throw new Error("expected one silent inbox row");
+    await app.db.update(inboxEntries).set({ status: "acked" }).where(eq(inboxEntries.id, rowId));
 
-    const outsideLock = await app.db.execute(sql`SELECT pg_advisory_lock(hashtext('inbox_silent_row_gc'))`);
-    expect(outsideLock).toBeDefined();
-    let sweepSettled = false;
-    const sweep = inboxService.pruneStaleSilentEntries(app.db).then((result) => {
-      sweepSettled = true;
-      return result;
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL is not set — the server test setup must run first");
+    const locker = postgres(url, { max: 1, onnotice: () => {} });
+    let lockHeld = false;
+    try {
+      await locker`SELECT pg_advisory_lock(hashtext('inbox_silent_row_gc'))`;
+      lockHeld = true;
+
+      await expect(inboxService.pruneStaleSilentEntries(app.db)).resolves.toEqual({
+        ackedDeleted: 0,
+        stalePendingDeleted: 0,
+        batches: 0,
+      });
+      const stillPresent = await app.db
+        .select({ id: inboxEntries.id })
+        .from(inboxEntries)
+        .where(eq(inboxEntries.id, rowId));
+      expect(stillPresent).toHaveLength(1);
+    } finally {
+      if (lockHeld) {
+        await locker`SELECT pg_advisory_unlock(hashtext('inbox_silent_row_gc'))`.catch(() => undefined);
+      }
+      await locker.end();
+    }
+
+    await expect(inboxService.pruneStaleSilentEntries(app.db)).resolves.toMatchObject({
+      ackedDeleted: 1,
+      stalePendingDeleted: 0,
+      batches: 1,
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(sweepSettled).toBe(false);
-    await app.db.execute(sql`SELECT pg_advisory_unlock(hashtext('inbox_silent_row_gc'))`);
-    await expect(sweep).resolves.toMatchObject({ ackedDeleted: 1, batches: 1 });
+    const afterSweep = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(eq(inboxEntries.id, rowId));
+    expect(afterSweep).toHaveLength(0);
   });
 
   it("assertInboxOwner rejects cross-inbox access", async () => {
