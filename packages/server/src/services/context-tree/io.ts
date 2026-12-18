@@ -37,7 +37,7 @@ import { getOrgContextTreeBinding } from "./settings.js";
 const CONTEXT_TREE_IO_FEED_LIMIT = 50;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Max snapshot window; background evaluation never looks further back. */
-const CONTEXT_TREE_IO_BACKFILL_WINDOW_DAYS = 30;
+export const CONTEXT_TREE_IO_BACKFILL_WINDOW_DAYS = 30;
 const CONTEXT_TREE_IO_BACKFILL_BATCH_SIZE = 100;
 const CONTEXT_TREE_IO_BACKFILL_MAX_BATCHES_PER_ORGANIZATION = 2;
 const CONTEXT_TREE_IO_BACKFILL_MAX_ORGANIZATIONS_PER_RUN = 5;
@@ -54,6 +54,17 @@ const BINDING_DEPENDENT_SKIP_REASONS: ContextTreeIoSkipReason[] = [
   "no_org_context_tree_binding",
   "ref_repo_mismatch",
   "chat_not_in_org",
+];
+
+/**
+ * Skip reasons whose source session event must be kept for a later re-judge
+ * when the Context Tree binding is initialized or changed. Unlike
+ * `BINDING_DEPENDENT_SKIP_REASONS`, `chat_not_in_org` is terminal here: no
+ * binding change can make an event from another organization recordable.
+ */
+export const RETAINED_SOURCE_SKIP_REASONS: ContextTreeIoSkipReason[] = [
+  "no_org_context_tree_binding",
+  "ref_repo_mismatch",
 ];
 
 // Grep/Glob count as reads at the granularity their refs carry: the client
@@ -254,7 +265,7 @@ function isContextTreeIoCandidate(kind: string, payload: unknown): boolean {
   return Array.isArray(record.toolFileRefs) && record.toolFileRefs.length > 0;
 }
 
-function contextTreeIoCandidateSql(): SQL {
+export function contextTreeIoCandidateSql(): SQL {
   return sql`(
     ${sessionEvents.kind} = 'context_tree_usage'
     OR (
@@ -273,7 +284,7 @@ function contextTreeIoCandidateSql(): SQL {
 }
 
 /** An event is decided once: it has an `io_events` row or a skipped row. */
-function pendingEvaluationSql(): SQL {
+export function pendingEvaluationSql(): SQL {
   return sql`NOT EXISTS (
     SELECT 1 FROM context_tree_io_events existing
     WHERE existing.source_session_event_id = ${sessionEvents.id}

@@ -1,0 +1,305 @@
+import { randomUUID } from "node:crypto";
+import type { ContextTreeIoSkipReason } from "@first-tree/shared";
+import { eq, inArray } from "drizzle-orm";
+import { describe, expect, it } from "vitest";
+import { agentChatSessions } from "../db/schema/agent-chat-sessions.js";
+import { chats } from "../db/schema/chats.js";
+import { contextTreeIoEvents } from "../db/schema/context-tree-io-events.js";
+import { contextTreeIoSkippedEvents } from "../db/schema/context-tree-io-skipped-events.js";
+import { sessionEvents } from "../db/schema/session-events.js";
+import { sweepDecidedEvictedSessionEvents } from "../services/chat/sessions/session-events-sweep.js";
+import { createTestAgent, useTestApp } from "./helpers.js";
+
+const TREE_REPO = "https://github.com/acme/first-tree-context.git";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const getApp = useTestApp();
+
+type TestApp = ReturnType<typeof getApp>;
+type Seed = Awaited<ReturnType<typeof createTestAgent>>;
+
+function readPayload() {
+  return {
+    toolUseId: `tu-${randomUUID()}`,
+    name: "Read",
+    args: {},
+    status: "ok",
+    toolFileRefs: [
+      {
+        origin: "tool_arg",
+        repoUrl: TREE_REPO,
+        repoBranch: "main",
+        repoRelativePath: "NODE.md",
+        pathKind: "file",
+      },
+    ],
+  };
+}
+
+async function seedChat(app: TestApp, seed: Seed, chatId: string, state: "evicted" | "active") {
+  await app.db.insert(chats).values({ id: chatId, organizationId: seed.organizationId, type: "direct", topic: "io" });
+  await app.db.insert(agentChatSessions).values({ agentId: seed.agent.uuid, chatId, state });
+}
+
+async function addEvent(
+  app: TestApp,
+  seed: Seed,
+  chatId: string,
+  input: { id?: string; seq: number; kind?: string; payload?: unknown; createdAt?: Date },
+) {
+  const id = input.id ?? `ev-${randomUUID()}`;
+  await app.db.insert(sessionEvents).values({
+    id,
+    agentId: seed.agent.uuid,
+    chatId,
+    seq: input.seq,
+    kind: input.kind ?? "assistant_text",
+    payload: input.payload ?? { text: "hello" },
+    createdAt: input.createdAt ?? new Date(),
+  });
+  return id;
+}
+
+async function addIoRow(app: TestApp, seed: Seed, chatId: string, sourceId: string) {
+  await app.db.insert(contextTreeIoEvents).values({
+    id: `io-${sourceId}`,
+    organizationId: seed.organizationId,
+    agentId: seed.agent.uuid,
+    chatId,
+    sourceSessionEventId: sourceId,
+    sourceIndex: 0,
+    runtimeProvider: "claude-code",
+    action: "read",
+    source: "claude_read_tool",
+    treeRepoUrl: TREE_REPO,
+    treeBranch: "main",
+    targetKind: "file",
+    targetPath: "NODE.md",
+    metadata: {},
+  });
+}
+
+async function addSkipRow(
+  app: TestApp,
+  seed: Seed,
+  chatId: string,
+  sourceId: string,
+  reason: ContextTreeIoSkipReason,
+  eventCreatedAt = new Date(),
+) {
+  await app.db.insert(contextTreeIoSkippedEvents).values({
+    sourceSessionEventId: sourceId,
+    organizationId: seed.organizationId,
+    agentId: seed.agent.uuid,
+    chatId,
+    runtimeProvider: "claude-code",
+    toolName: "Read",
+    reason,
+    eventCreatedAt,
+    decidedAt: eventCreatedAt,
+  });
+}
+
+async function remainingEventIds(app: TestApp, agentId: string) {
+  const rows = await app.db
+    .select({ id: sessionEvents.id })
+    .from(sessionEvents)
+    .where(eq(sessionEvents.agentId, agentId))
+    .orderBy(sessionEvents.createdAt, sessionEvents.id);
+  return rows.map((row) => row.id);
+}
+
+describe("sweepDecidedEvictedSessionEvents", () => {
+  it("deletes decided io, terminal-skip and non-candidate events from an evicted session", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "evicted");
+
+    await addEvent(app, seed, chatId, { seq: 1 });
+    const ioId = await addEvent(app, seed, chatId, { seq: 2, kind: "tool_call", payload: readPayload() });
+    await addIoRow(app, seed, chatId, ioId);
+    const terminalSkipId = await addEvent(app, seed, chatId, { seq: 3, kind: "tool_call", payload: readPayload() });
+    await addSkipRow(app, seed, chatId, terminalSkipId, "unsupported_tool");
+
+    const result = await sweepDecidedEvictedSessionEvents(app.db);
+
+    expect(result.deletedEvents).toBe(3);
+    expect(await remainingEventIds(app, seed.agent.uuid)).toEqual([]);
+    // The decisions themselves (io row / skip row) are longer-lived records.
+    expect(
+      (
+        await app.db
+          .select({ id: contextTreeIoEvents.id })
+          .from(contextTreeIoEvents)
+          .where(eq(contextTreeIoEvents.sourceSessionEventId, ioId))
+      ).length,
+    ).toBe(1);
+  });
+
+  it("retains source rows behind re-judgeable skips and deletes the rest of the session", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "evicted");
+
+    const unboundId = await addEvent(app, seed, chatId, { seq: 1, kind: "tool_call", payload: readPayload() });
+    await addSkipRow(app, seed, chatId, unboundId, "no_org_context_tree_binding");
+    const mismatchId = await addEvent(app, seed, chatId, { seq: 2, kind: "tool_call", payload: readPayload() });
+    await addSkipRow(app, seed, chatId, mismatchId, "ref_repo_mismatch");
+    const ioId = await addEvent(app, seed, chatId, { seq: 3, kind: "tool_call", payload: readPayload() });
+    await addIoRow(app, seed, chatId, ioId);
+    await addEvent(app, seed, chatId, { seq: 4 });
+
+    const result = await sweepDecidedEvictedSessionEvents(app.db);
+
+    expect(result.deletedEvents).toBe(2);
+    expect(new Set(await remainingEventIds(app, seed.agent.uuid))).toEqual(new Set([unboundId, mismatchId]));
+    const retainedSkips = await app.db
+      .select({ source: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(inArray(contextTreeIoSkippedEvents.sourceSessionEventId, [unboundId, mismatchId]));
+    expect(retainedSkips).toHaveLength(2);
+  });
+
+  it("deletes the source row behind a chat_not_in_org skip (terminal)", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "evicted");
+
+    const eventId = await addEvent(app, seed, chatId, { seq: 1, kind: "tool_call", payload: readPayload() });
+    await addSkipRow(app, seed, chatId, eventId, "chat_not_in_org");
+
+    await sweepDecidedEvictedSessionEvents(app.db);
+
+    expect(await remainingEventIds(app, seed.agent.uuid)).toEqual([]);
+  });
+
+  it("retains an undecided IO candidate so the background tick can decide it", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "evicted");
+
+    const pendingId = await addEvent(app, seed, chatId, { seq: 1, kind: "tool_call", payload: readPayload() });
+    await addEvent(app, seed, chatId, { seq: 2 });
+
+    const result = await sweepDecidedEvictedSessionEvents(app.db);
+
+    expect(result.deletedEvents).toBe(1);
+    expect(await remainingEventIds(app, seed.agent.uuid)).toEqual([pendingId]);
+  });
+
+  it("never touches session events of live sessions", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "active");
+
+    const pendingId = await addEvent(app, seed, chatId, { seq: 1, kind: "tool_call", payload: readPayload() });
+    const textId = await addEvent(app, seed, chatId, { seq: 2 });
+    const ioId = await addEvent(app, seed, chatId, { seq: 3, kind: "tool_call", payload: readPayload() });
+    await addIoRow(app, seed, chatId, ioId);
+
+    const result = await sweepDecidedEvictedSessionEvents(app.db);
+
+    expect(result.deletedEvents).toBe(0);
+    expect(new Set(await remainingEventIds(app, seed.agent.uuid))).toEqual(new Set([pendingId, textId, ioId]));
+  });
+
+  it("prunes re-judgeable skips older than 30 days and keeps newer ones", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "evicted");
+    const now = new Date("2026-12-18T00:00:00.000Z");
+    const staleAt = new Date(now.getTime() - 31 * DAY_MS);
+    const freshAt = new Date(now.getTime() - 29 * DAY_MS);
+
+    const staleUnbound = await addEvent(app, seed, chatId, {
+      seq: 1,
+      kind: "tool_call",
+      payload: readPayload(),
+      createdAt: staleAt,
+    });
+    await addSkipRow(app, seed, chatId, staleUnbound, "no_org_context_tree_binding", staleAt);
+    const staleMismatch = await addEvent(app, seed, chatId, {
+      seq: 2,
+      kind: "tool_call",
+      payload: readPayload(),
+      createdAt: staleAt,
+    });
+    await addSkipRow(app, seed, chatId, staleMismatch, "ref_repo_mismatch", staleAt);
+    const freshId = await addEvent(app, seed, chatId, {
+      seq: 3,
+      kind: "tool_call",
+      payload: readPayload(),
+      createdAt: freshAt,
+    });
+    await addSkipRow(app, seed, chatId, freshId, "ref_repo_mismatch", freshAt);
+
+    const result = await sweepDecidedEvictedSessionEvents(app.db, { now });
+
+    expect(result.prunedEvents).toBe(2);
+    expect(result.prunedSkips).toBe(2);
+    expect(await remainingEventIds(app, seed.agent.uuid)).toEqual([freshId]);
+    const remainingSkips = await app.db
+      .select({ source: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.agentId, seed.agent.uuid));
+    expect(remainingSkips).toEqual([{ source: freshId }]);
+  });
+
+  it("visits at most 50 evicted sessions by default and finishes the rest on the next run", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatIds = Array.from({ length: 51 }, (_, index) => `chat-${String(index).padStart(2, "0")}`);
+    chatIds.sort();
+    await app.db
+      .insert(chats)
+      .values(
+        chatIds.map((chatId) => ({ id: chatId, organizationId: seed.organizationId, type: "direct", topic: "io" })),
+      );
+    await app.db
+      .insert(agentChatSessions)
+      .values(chatIds.map((chatId) => ({ agentId: seed.agent.uuid, chatId, state: "evicted" })));
+    await app.db.insert(sessionEvents).values(
+      chatIds.map((chatId, index) => ({
+        id: `ev-${chatId}`,
+        agentId: seed.agent.uuid,
+        chatId,
+        seq: 1,
+        kind: "assistant_text",
+        payload: { text: `hello ${index}` },
+      })),
+    );
+
+    const first = await sweepDecidedEvictedSessionEvents(app.db);
+    expect(first.sessions).toBe(50);
+    expect(first.deletedEvents).toBe(50);
+    expect(await remainingEventIds(app, seed.agent.uuid)).toEqual([`ev-${chatIds[50]}`]);
+
+    const second = await sweepDecidedEvictedSessionEvents(app.db);
+    expect(second.sessions).toBe(1);
+    expect(second.deletedEvents).toBe(1);
+    expect(await remainingEventIds(app, seed.agent.uuid)).toEqual([]);
+  });
+
+  it("is idempotent across repeated runs", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "evicted");
+
+    const retainedId = await addEvent(app, seed, chatId, { seq: 1, kind: "tool_call", payload: readPayload() });
+    await addSkipRow(app, seed, chatId, retainedId, "no_org_context_tree_binding");
+    await addEvent(app, seed, chatId, { seq: 2 });
+
+    const first = await sweepDecidedEvictedSessionEvents(app.db);
+    expect(first.deletedEvents).toBe(1);
+    const second = await sweepDecidedEvictedSessionEvents(app.db);
+    expect(second.deletedEvents).toBe(0);
+    expect(await remainingEventIds(app, seed.agent.uuid)).toEqual([retainedId]);
+  });
+});

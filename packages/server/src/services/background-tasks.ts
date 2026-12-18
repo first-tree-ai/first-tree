@@ -7,6 +7,7 @@ import {
 } from "./attachment.js";
 import * as inboxService from "./chat/inbox.js";
 import { createCronScheduler } from "./chat/scheduled-jobs/scheduler.js";
+import { sweepDecidedEvictedSessionEvents } from "./chat/sessions/session-events-sweep.js";
 import * as chatArchiveService from "./chat/workspace/archive.js";
 import { evaluateContextTreeIoSessionEvents } from "./context-tree/io.js";
 import * as notificationService from "./notification.js";
@@ -238,6 +239,14 @@ export function createBackgroundTasks(
               }
             } catch (err) {
               log.error({ err }, "context tree IO evaluation failed");
+            }
+            try {
+              const swept = await sweepDecidedEvictedSessionEvents(app.db);
+              if (swept.deletedEvents > 0 || swept.prunedEvents > 0 || swept.prunedSkips > 0) {
+                log.info({ swept }, "context tree IO evicted-session sweep removed session events");
+              }
+            } catch (err) {
+              log.error({ err }, "context tree IO evicted-session sweep failed");
             }
           }),
           CONTEXT_TREE_IO_EVALUATION_INTERVAL_MS,
