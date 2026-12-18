@@ -1,7 +1,8 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import postgres from "postgres";
 import { describe, expect, it, vi } from "vitest";
 import { connectDatabase, sslOptions } from "../db/connection.js";
+import { agentChatSessions } from "../db/schema/agent-chat-sessions.js";
 import { agents } from "../db/schema/agents.js";
 import { chats } from "../db/schema/chats.js";
 import { contextTreeIoEvents } from "../db/schema/context-tree-io-events.js";
@@ -9,8 +10,9 @@ import { contextTreeIoSkippedEvents } from "../db/schema/context-tree-io-skipped
 
 import { organizations } from "../db/schema/organizations.js";
 import { sessionEvents } from "../db/schema/session-events.js";
+import { ServiceUnavailableError } from "../errors.js";
 import { appendEvent, clearEvents } from "../services/chat/sessions/events.js";
-import { archiveAllSessionsForAgent } from "../services/chat/sessions/lifecycle.js";
+import { archiveAllSessionsForAgent, finalizeTerminatedSession } from "../services/chat/sessions/lifecycle.js";
 import {
   buildContextTreeIoSummary,
   evaluateContextTreeIoSessionEvents,
@@ -114,6 +116,46 @@ async function appendPermanentSkip(
       ],
     },
   });
+}
+
+async function seedPendingShellWrites(
+  app: ReturnType<typeof getApp>,
+  seed: Awaited<ReturnType<typeof seedContextTreeChat>>,
+  count: number,
+) {
+  await app.db.insert(sessionEvents).values(
+    Array.from({ length: count }, (_, index) => ({
+      id: `ev-clear-${crypto.randomUUID()}`,
+      agentId: seed.agent.uuid,
+      chatId: seed.chatId,
+      seq: index + 1,
+      kind: "tool_call",
+      payload: {
+        toolUseId: `tu-clear-${index}`,
+        name: "Bash",
+        args: { command: "echo x > /tmp/context-tree/NODE.md" },
+        status: "ok",
+        toolFileRefs: [
+          {
+            origin: "tool_arg",
+            repoUrl: TREE_REPO,
+            repoBranch: "main",
+            repoRelativePath: "NODE.md",
+            pathKind: "file",
+          },
+        ],
+      },
+    })),
+  );
+}
+
+async function seedSuspendedSession(
+  app: ReturnType<typeof getApp>,
+  agentId: string,
+  chatId: string,
+  state = "suspended",
+) {
+  await app.db.insert(agentChatSessions).values({ agentId, chatId, state });
 }
 
 describe("context-tree IO snapshot summary is read-only", () => {
@@ -685,33 +727,10 @@ describe("context-tree IO snapshot summary is read-only", () => {
     expect(remaining).toHaveLength(0);
   });
 
-  it("defers clearEvents when the bounded evaluation cannot drain every candidate", async () => {
+  it("drains pending candidates across bounded evaluation rounds before deleting", async () => {
     const app = getApp();
     const seed = await seedContextTreeChat();
-    await app.db.insert(sessionEvents).values(
-      Array.from({ length: 201 }, (_, index) => ({
-        id: `ev-clear-${crypto.randomUUID()}`,
-        agentId: seed.agent.uuid,
-        chatId: seed.chatId,
-        seq: index + 1,
-        kind: "tool_call",
-        payload: {
-          toolUseId: `tu-clear-${index}`,
-          name: "Bash",
-          args: { command: "echo x > /tmp/context-tree/NODE.md" },
-          status: "ok",
-          toolFileRefs: [
-            {
-              origin: "tool_arg",
-              repoUrl: TREE_REPO,
-              repoBranch: "main",
-              repoRelativePath: "NODE.md",
-              pathKind: "file",
-            },
-          ],
-        },
-      })),
-    );
+    await seedPendingShellWrites(app, seed, 201);
 
     await clearEvents(app.db, seed.agent.uuid, seed.chatId);
 
@@ -719,28 +738,46 @@ describe("context-tree IO snapshot summary is read-only", () => {
       .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
       .from(contextTreeIoSkippedEvents)
       .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
-    expect(decided).toHaveLength(200);
+    expect(decided).toHaveLength(201);
+    const remaining = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.agentId, seed.agent.uuid));
+    expect(remaining).toHaveLength(0);
+  });
+
+  it("fails retryably and keeps the session events when the drain budget is exhausted", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    await seedPendingShellWrites(app, seed, 201);
+
+    await expect(clearEvents(app.db, seed.agent.uuid, seed.chatId, { drainBudgetMs: 0 })).rejects.toBeInstanceOf(
+      ServiceUnavailableError,
+    );
+
+    // The single round decided at most one slice (200); nothing was deleted.
     const retained = await app.db
       .select({ id: sessionEvents.id })
       .from(sessionEvents)
       .where(eq(sessionEvents.agentId, seed.agent.uuid));
-    // Deferring keeps the rows (the 200 decided ones are not deleted half-way).
     expect(retained).toHaveLength(201);
 
-    // The retained row is still evaluable: the next run drains it.
-    const next = await evaluateContextTreeIoSessionEvents(app.db, {
-      organizationId: seed.organizationId,
-      windowDays: 7,
-    });
-    expect(next).toMatchObject({ evaluatedEvents: 1, skippedEvents: 1 });
+    // Retrying with the normal budget drains the last candidate and deletes.
+    await clearEvents(app.db, seed.agent.uuid, seed.chatId);
+
     const allDecided = await app.db
       .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
       .from(contextTreeIoSkippedEvents)
       .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
     expect(allDecided).toHaveLength(201);
+    const remaining = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.agentId, seed.agent.uuid));
+    expect(remaining).toHaveLength(0);
   });
 
-  it("keeps binding-dependent skip sources through clearEvents until rebind re-judges them", async () => {
+  it("fails retryably on binding-dependent skips until rebind re-judges them", async () => {
     const app = getApp();
     const seed = await createTestAgent(app);
     const chatId = `chat-${crypto.randomUUID()}`;
@@ -764,7 +801,10 @@ describe("context-tree IO snapshot summary is read-only", () => {
       },
     });
 
-    await clearEvents(app.db, seed.agent.uuid, chatId);
+    // The event decides as a binding-dependent skip, which no further
+    // evaluation can drain: clearEvents fails retryably instead of deleting
+    // the source row.
+    await expect(clearEvents(app.db, seed.agent.uuid, chatId)).rejects.toBeInstanceOf(ServiceUnavailableError);
 
     const skipped = await app.db
       .select({ reason: contextTreeIoSkippedEvents.reason })
@@ -788,6 +828,133 @@ describe("context-tree IO snapshot summary is read-only", () => {
 
     await clearEvents(app.db, seed.agent.uuid, chatId);
 
+    const ioRows = await app.db
+      .select({ source: contextTreeIoEvents.source })
+      .from(contextTreeIoEvents)
+      .where(eq(contextTreeIoEvents.sourceSessionEventId, event.id));
+    expect(ioRows).toEqual([{ source: "claude_read_tool" }]);
+    const remaining = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.id, event.id));
+    expect(remaining).toEqual([]);
+  });
+
+  it("Reset fails retryably without evicting when pending IO exceeds one evaluation budget", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    await seedSuspendedSession(app, seed.agent.uuid, seed.chatId, "suspended");
+    await seedPendingShellWrites(app, seed, 201);
+
+    await expect(
+      finalizeTerminatedSession(app.db, seed.agent.uuid, seed.chatId, seed.organizationId, undefined, undefined, {
+        drainBudgetMs: 0,
+      }),
+    ).rejects.toBeInstanceOf(ServiceUnavailableError);
+
+    // The failed reset committed nothing: the session is still suspended and
+    // every session event is still there.
+    const [session] = await app.db
+      .select({ state: agentChatSessions.state })
+      .from(agentChatSessions)
+      .where(and(eq(agentChatSessions.agentId, seed.agent.uuid), eq(agentChatSessions.chatId, seed.chatId)));
+    expect(session?.state).toBe("suspended");
+    const retained = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.agentId, seed.agent.uuid));
+    expect(retained).toHaveLength(201);
+
+    // Retrying with the default budget drains the rest, evicts, and clears.
+    const result = await finalizeTerminatedSession(app.db, seed.agent.uuid, seed.chatId, seed.organizationId);
+    expect(result).toEqual({ state: "evicted", transitioned: true });
+    const [evicted] = await app.db
+      .select({ state: agentChatSessions.state })
+      .from(agentChatSessions)
+      .where(and(eq(agentChatSessions.agentId, seed.agent.uuid), eq(agentChatSessions.chatId, seed.chatId)));
+    expect(evicted?.state).toBe("evicted");
+    const remaining = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.agentId, seed.agent.uuid));
+    expect(remaining).toHaveLength(0);
+    const decided = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+    expect(decided).toHaveLength(201);
+  });
+
+  it("Reset drains more pending IO than one evaluation budget within the default budget", async () => {
+    const app = getApp();
+    const seed = await seedContextTreeChat();
+    await seedSuspendedSession(app, seed.agent.uuid, seed.chatId, "errored");
+    await seedPendingShellWrites(app, seed, 201);
+
+    const result = await finalizeTerminatedSession(app.db, seed.agent.uuid, seed.chatId, seed.organizationId);
+
+    expect(result).toEqual({ state: "evicted", transitioned: true });
+    const remaining = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.agentId, seed.agent.uuid));
+    expect(remaining).toHaveLength(0);
+    const decided = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+    expect(decided).toHaveLength(201);
+  });
+
+  it("Reset fails retryably when a binding-dependent skip blocks the drain", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${crypto.randomUUID()}`;
+    await app.db.insert(chats).values({ id: chatId, organizationId: seed.organizationId, type: "direct", topic: "io" });
+    await seedSuspendedSession(app, seed.agent.uuid, chatId, "suspended");
+    const event = await appendEvent(app.db, seed.agent.uuid, chatId, {
+      kind: "tool_call",
+      payload: {
+        toolUseId: `tu-unbound-reset-${crypto.randomUUID()}`,
+        name: "Read",
+        args: {},
+        status: "ok",
+        toolFileRefs: [
+          {
+            origin: "tool_arg",
+            repoUrl: TREE_REPO,
+            repoBranch: "main",
+            repoRelativePath: "NODE.md",
+            pathKind: "file",
+          },
+        ],
+      },
+    });
+
+    await expect(
+      finalizeTerminatedSession(app.db, seed.agent.uuid, chatId, seed.organizationId),
+    ).rejects.toBeInstanceOf(ServiceUnavailableError);
+
+    const [session] = await app.db
+      .select({ state: agentChatSessions.state })
+      .from(agentChatSessions)
+      .where(and(eq(agentChatSessions.agentId, seed.agent.uuid), eq(agentChatSessions.chatId, chatId)));
+    expect(session?.state).toBe("suspended");
+    const retained = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.id, event.id));
+    expect(retained).toEqual([{ id: event.id }]);
+
+    await contextTreeSettings.putInitializedOrgContextTreeBinding(
+      app.db,
+      seed.organizationId,
+      { repo: TREE_REPO, branch: "main" },
+      { expectedUnboundBranch: "main", updatedBy: seed.userId },
+    );
+
+    const result = await finalizeTerminatedSession(app.db, seed.agent.uuid, chatId, seed.organizationId);
+    expect(result).toEqual({ state: "evicted", transitioned: true });
     const ioRows = await app.db
       .select({ source: contextTreeIoEvents.source })
       .from(contextTreeIoEvents)

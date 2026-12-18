@@ -4,6 +4,7 @@ import type { WebSocket } from "ws";
 import { agentChatSessions } from "../db/schema/agent-chat-sessions.js";
 import { agentPresence } from "../db/schema/agent-presence.js";
 import { clients } from "../db/schema/clients.js";
+import { ServiceUnavailableError } from "../errors.js";
 import { createAgent } from "../services/agents/identity.js";
 import { createChat } from "../services/chat/conversation.js";
 import { sendMessage } from "../services/chat/message.js";
@@ -1660,6 +1661,35 @@ describe("Terminate with apply-ack (?waitForApply=true) — the Web Reset path",
         { phase: "aborted", ref: terminateRef, ackRef: expect.any(String), reason: "cleanup_failed" },
       ]);
       // No `finalized` may ever claim an eviction that rolled back.
+      expect(ws.dispositions.some((entry) => entry.phase === "finalized")).toBe(false);
+    } finally {
+      clearSpy.mockRestore();
+      cleanup(admin, ws);
+    }
+  });
+
+  it("fails 503 and aborts the reset when pending IO cannot drain before the transaction", async () => {
+    const { app, admin, agent, chat, ws } = await setup("suspended");
+    await sessionEventService.appendEvent(app.db, agent.uuid, chat.id, {
+      kind: "error",
+      payload: { source: "sdk", message: "stubborn trace" },
+    });
+    const clearSpy = vi
+      .spyOn(sessionEventService, "clearEvents")
+      .mockRejectedValueOnce(new ServiceUnavailableError("Pending Context Tree IO did not drain; retry"));
+    try {
+      const pending = terminateReq(app, admin, agent.uuid, chat.id);
+      await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
+      const terminateRef = (JSON.parse(ws.send.mock.calls[0]?.[0] as string) as { ref: string }).ref;
+      await ackSentCommand(ws, admin.clientId);
+      const res = await pending;
+      expect(res.statusCode).toBe(503);
+      // Nothing was evicted and the events are intact: the operator can retry.
+      expect(await readState(app, agent.uuid, chat.id)).toBe("suspended");
+      expect((await sessionEventService.listEvents(app.db, agent.uuid, chat.id, { limit: 10 })).items).toHaveLength(1);
+      expect(ws.dispositions).toEqual([
+        { phase: "aborted", ref: terminateRef, ackRef: expect.any(String), reason: "cleanup_failed" },
+      ]);
       expect(ws.dispositions.some((entry) => entry.phase === "finalized")).toBe(false);
     } finally {
       clearSpy.mockRestore();

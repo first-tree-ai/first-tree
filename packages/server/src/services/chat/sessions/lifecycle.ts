@@ -389,16 +389,19 @@ export async function archiveSession(
 }
 
 /**
- * Atomically finalize an apply-acked terminate (the Web chat-session Reset
- * path): under the session row lock, re-confirm the row is still stopped
- * (`suspended` | `errored` | already `evicted`), transition it to `evicted`,
- * delete its session events, and refresh presence counts — all in ONE
- * transaction. A cleanup failure rolls the eviction back, so the row stays
- * stopped and the Reset remains retryable after a reload; a row re-activated
- * by a new message while the ack was in flight fails the transition
- * (`state` stays `active`) instead of evicting the fresh session. An
- * already-`evicted` row skips the state write (`transitioned: false`) but
- * still re-clears events — a legacy-path eviction may have lost its cleanup.
+ * Finalize an apply-acked terminate (the Web chat-session Reset path).
+ *
+ * First, outside the transaction, `clearEvents` drains pending Context Tree
+ * IO; if it cannot drain within budget it throws a retryable
+ * ServiceUnavailableError (503) before anything changes, so the row stays
+ * stopped and no notifier fires. Then, under the session row lock in ONE
+ * transaction, re-confirm the row is still stopped (`suspended` | `errored` |
+ * already `evicted`), revalidate the client route, transition to `evicted`,
+ * delete the session's events, and refresh presence counts. The delete runs
+ * only after those checks pass, so a refused reset (route moved, session
+ * re-activated) never clears the session's trace. An already-`evicted` row
+ * skips the state write (`transitioned: false`) but still re-clears events —
+ * a legacy-path eviction may have lost its cleanup.
  */
 export async function finalizeTerminatedSession(
   db: Database,
@@ -407,7 +410,17 @@ export async function finalizeTerminatedSession(
   organizationId: string,
   notifier?: Notifier,
   expectedRoute?: { clientId: string; instanceId: string },
+  options: { drainBudgetMs?: number } = {},
 ): Promise<StateTransitionResult> {
+  // Decide pending Context Tree IO before opening the transaction: a cleanup
+  // that cannot drain within budget throws here, before any state change, so
+  // the session is not evicted and no notifier fires. The delete itself runs
+  // inside the transaction only after the state and route checks pass.
+  await sessionEventService.clearEvents(db, agentId, chatId, {
+    drainBudgetMs: options.drainBudgetMs,
+    mode: "drain",
+  });
+
   const now = new Date();
   let finalState: SessionState | null = null;
   let transitioned = false;
@@ -447,7 +460,7 @@ export async function finalizeTerminatedSession(
           .set({ runtimeState: "idle", runtimeStateAt: now, updatedAt: now })
           .where(and(eq(agentChatSessions.agentId, agentId), eq(agentChatSessions.chatId, chatId)));
       }
-      await sessionEventService.clearEvents(tx as unknown as Database, agentId, chatId);
+      await sessionEventService.clearEvents(tx as unknown as Database, agentId, chatId, { mode: "delete" });
       return;
     }
     if (current !== "suspended" && current !== "errored") return;
@@ -457,7 +470,7 @@ export async function finalizeTerminatedSession(
       .set({ state: "evicted", runtimeState: "idle", runtimeStateAt: now, updatedAt: now })
       .where(and(eq(agentChatSessions.agentId, agentId), eq(agentChatSessions.chatId, chatId)));
 
-    await sessionEventService.clearEvents(tx as unknown as Database, agentId, chatId);
+    await sessionEventService.clearEvents(tx as unknown as Database, agentId, chatId, { mode: "delete" });
 
     const [counts] = await tx
       .select({
@@ -549,7 +562,7 @@ export async function archiveAllSessionsForAgent(
     // Decide a bounded slice of this agent's undecided Context Tree IO
     // candidates before dropping their only source rows. If the bound runs
     // out, keep the rows so the background evaluator can finish later.
-    const drained = await evaluatePendingContextTreeIoBeforeCleanup(tx as unknown as Database, {
+    const { drained } = await evaluatePendingContextTreeIoBeforeCleanup(tx as unknown as Database, {
       agentId,
       organizationId,
       ...(runtimeProvider ? { runtimeProvider } : {}),

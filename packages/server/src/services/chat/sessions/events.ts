@@ -13,6 +13,7 @@ import { agents } from "../../../db/schema/agents.js";
 import { chatMembership } from "../../../db/schema/chat-membership.js";
 import { chats } from "../../../db/schema/chats.js";
 import { sessionEvents } from "../../../db/schema/session-events.js";
+import { ServiceUnavailableError } from "../../../errors.js";
 import { uuidv7 } from "../../../uuid.js";
 import { evaluatePendingContextTreeIoBeforeCleanup } from "../../context-tree/io.js";
 
@@ -421,18 +422,69 @@ function toEventRow(row: SpeakerWindowRow): {
   };
 }
 
+/** Total time a cleanup may spend deciding pending Context Tree IO before failing retryably. */
+export const SESSION_CLEANUP_DRAIN_BUDGET_MS = 3000;
+
+export type ClearEventsOptions = {
+  /** Total time budget for draining pending Context Tree IO. Defaults to 3000ms. */
+  drainBudgetMs?: number;
+  /**
+   * Phase split for callers whose transaction must validate state before
+   * deleting: `"drain"` decides pending Context Tree IO only, `"delete"`
+   * deletes after the caller already drained. Omit for drain-then-delete.
+   */
+  mode?: "drain" | "delete";
+};
+
 /**
- * Delete all events for a session — called on eviction / termination.
+ * Decide every pending Context Tree IO candidate for a session, then delete
+ * its events — called on eviction / termination.
  *
- * Undecided Context Tree IO candidates live only in these rows, so decide a
- * bounded slice for this agent/chat first. If the bound runs out before the
- * backlog drains, defer the delete: the background evaluator picks the rows
- * up on a later tick instead of losing the events.
+ * Undecided Context Tree IO candidates live only in these rows, so each
+ * bounded evaluation slice is drained in a loop before the delete. There is
+ * no deferred-delete state: if the total budget runs out or a round makes no
+ * progress (for example only binding-dependent skips remain), the call throws
+ * ServiceUnavailableError (503) and the caller retries; nothing is deleted.
  */
-export async function clearEvents(db: Database, agentId: string, chatId: string): Promise<void> {
-  const drained = await evaluatePendingContextTreeIoBeforeCleanup(db, { agentId, chatId });
-  if (!drained) return;
+export async function clearEvents(
+  db: Database,
+  agentId: string,
+  chatId: string,
+  options: ClearEventsOptions = {},
+): Promise<void> {
+  if (options.mode !== "delete") {
+    await drainPendingContextTreeIo(db, agentId, chatId, options.drainBudgetMs ?? SESSION_CLEANUP_DRAIN_BUDGET_MS);
+  }
+  if (options.mode === "drain") return;
   await db.delete(sessionEvents).where(and(eq(sessionEvents.agentId, agentId), eq(sessionEvents.chatId, chatId)));
+}
+
+async function drainPendingContextTreeIo(
+  db: Database,
+  agentId: string,
+  chatId: string,
+  budgetMs: number,
+): Promise<void> {
+  const deadline = Date.now() + Math.max(0, budgetMs);
+  while (true) {
+    const evaluation = await evaluatePendingContextTreeIoBeforeCleanup(db, { agentId, chatId });
+    if (evaluation.drained) return;
+    if (evaluation.bindingDependentSkip) {
+      throw new ServiceUnavailableError(
+        "Pending Context Tree IO is blocked by a binding-dependent skip; the reset did not complete and can be retried after the Context Tree binding changes",
+      );
+    }
+    if (evaluation.decidedEvents === 0) {
+      throw new ServiceUnavailableError(
+        "Pending Context Tree IO could not be decided; the reset did not complete and can be retried",
+      );
+    }
+    if (Date.now() >= deadline) {
+      throw new ServiceUnavailableError(
+        "Pending Context Tree IO did not drain within the cleanup budget; the reset did not complete and can be retried",
+      );
+    }
+  }
 }
 
 const CONTEXT_TREE_USAGE_FEED_LIMIT = 50;

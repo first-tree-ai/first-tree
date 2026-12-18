@@ -1177,20 +1177,28 @@ function sameContextTreeIoBinding(left: ContextTreeIoBinding, right: ContextTree
   return leftRepo === rightRepo && (left.branch ?? "main") === (right.branch ?? "main");
 }
 
+export type ContextTreeIoCleanupEvaluation = {
+  /** Nothing in the cleanup scope is undecided and no binding-dependent skip blocks the delete. */
+  drained: boolean;
+  /** Candidates decided (io rows or skip rows persisted) by this evaluation round. */
+  decidedEvents: number;
+  /** A binding-dependent skip row still blocks cleanup until a rebind re-judges it. */
+  bindingDependentSkip: boolean;
+};
+
 /**
- * Decide pending Context Tree IO candidates for one agent (optionally one
- * chat) before session cleanup deletes their `session_events` rows.
- *
- * The evaluation is bounded by the same per-run defaults as the background
- * tick. Returns `true` when nothing in the cleanup scope is still undecided
- * (the caller may delete); returns `false` when the bound ran out first, so
- * the caller keeps the rows for the background evaluator instead of dropping
- * undecided candidates.
+ * Decide one bounded slice of pending Context Tree IO candidates for one agent
+ * (optionally one chat) before session cleanup deletes their `session_events`
+ * rows. The evaluation is bounded by the same per-run defaults as the
+ * background tick, so callers that must drain a backlog loop on the result:
+ * `decidedEvents > 0` means the round made progress, `drained` means nothing
+ * is left to decide, and `bindingDependentSkip` means no amount of further
+ * evaluation can help until the Context Tree binding changes.
  */
 export async function evaluatePendingContextTreeIoBeforeCleanup(
   db: Database,
   input: { agentId: string; organizationId?: string; chatId?: string; runtimeProvider?: string },
-): Promise<boolean> {
+): Promise<ContextTreeIoCleanupEvaluation> {
   let organizationId = input.organizationId;
   if (!organizationId) {
     const [agent] = await db
@@ -1198,7 +1206,7 @@ export async function evaluatePendingContextTreeIoBeforeCleanup(
       .from(agents)
       .where(eq(agents.uuid, input.agentId))
       .limit(1);
-    if (!agent) return true;
+    if (!agent) return { drained: true, decidedEvents: 0, bindingDependentSkip: false };
     organizationId = agent.organizationId;
   }
   const now = new Date();
@@ -1224,14 +1232,23 @@ export async function evaluatePendingContextTreeIoBeforeCleanup(
         )
         .limit(1)
     ).length > 0;
-  if (!(await hasPending(db))) return !(await hasBindingDependentSkip(db));
-  await evaluateContextTreeIoSessionEvents(db, {
+  if (!(await hasPending(db))) {
+    const bindingDependentSkip = await hasBindingDependentSkip(db);
+    return { drained: !bindingDependentSkip, decidedEvents: 0, bindingDependentSkip };
+  }
+  const evaluated = await evaluateContextTreeIoSessionEvents(db, {
     organizationId,
     ...scope,
     now,
     ...(input.runtimeProvider ? { runtimeProvider: input.runtimeProvider } : {}),
   });
-  return !(await hasPending(db)) && !(await hasBindingDependentSkip(db));
+  const pending = await hasPending(db);
+  const bindingDependentSkip = await hasBindingDependentSkip(db);
+  return {
+    drained: !pending && !bindingDependentSkip,
+    decidedEvents: evaluated.evaluatedEvents,
+    bindingDependentSkip,
+  };
 }
 
 function allEventsSql(organizationId: string, sinceIso: string) {
