@@ -1,6 +1,6 @@
-import { type ChildProcess, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,7 @@ import {
   portablePlatformSchema,
 } from "@first-tree/shared";
 import { inferChannelFromVersion } from "@first-tree/shared/channel";
+import { defaultHome } from "@first-tree/shared/config";
 import * as semver from "semver";
 import { resolveServerUrl, ServerUrlNotConfiguredError } from "./bootstrap.js";
 import { channelConfig } from "./channel.js";
@@ -30,9 +31,16 @@ import {
   portableShimContents,
   resolvePortableInstallContext,
 } from "./portable-install-context.js";
+import { acquireUpdateInstallLock, readDetachedInstallRecord } from "./update-state.js";
 
 /** Hard ceiling on a single `npm install -g` invocation (5 min). */
 const NPM_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
+/**
+ * Extra wait past npm's own ceiling before the parent gives up on the
+ * detached install record. Keeps the definitive runner-written record (with
+ * npm's stderr) reachable for slow-but-finishing installs.
+ */
+const DETACHED_INSTALL_CONFIRM_GRACE_MS = 30 * 1000;
 /** Short metadata probe used only to catch guaranteed npm-mode engine mismatch. */
 const NPM_METADATA_TIMEOUT_MS = 10 * 1000;
 
@@ -172,6 +180,8 @@ export type ExecuteUpdateResult =
 
 export type InstallGlobalSpecOptions = {
   output?: (chunk: string) => void;
+  /** How long to wait behind another process's npm-install lock (0 = fail fast). */
+  lockTimeoutMs?: number;
 };
 
 function writeInstallOutput(options: InstallGlobalSpecOptions | undefined, chunk: string): void {
@@ -650,12 +660,25 @@ export async function installPortableSpec(spec: string): Promise<ExecuteUpdateRe
   const metadataUrl = portableMetadataUrl(spec);
   if (typeof metadataUrl !== "string") return failPortable(metadataUrl.reason);
 
+  // Cross-process npm mutex: portable installs swap `current` and rewrite
+  // shims while the daemon's npm install may be reifying the same install
+  // roots; serialize across processes like the global path does.
+  const installLock = await acquireUpdateInstallLock();
+  if (installLock === null) {
+    return failPortable(
+      "Another first-tree process is running an install (daemon self-update or another upgrade); retry after it finishes.",
+      true,
+      "npm_install_in_progress",
+    );
+  }
   try {
     const raw = await fetchPortableJson(metadataUrl);
     const parsed = spec === "latest" ? portableLatestSchema.parse(raw) : portableManifestSchema.parse(raw);
     return await installPortableMeta(parsed, platform);
   } catch (err) {
     return portableInstallFailure(err);
+  } finally {
+    installLock.release();
   }
 }
 
@@ -688,8 +711,40 @@ export async function fetchPortableLatestVersion(): Promise<VersionLookupResult>
  * version from the server and MUST install that exact version. The dist-tag
  * form remains for default `upgrade` fallback before server URL configuration
  * and for hidden compatibility with older operator scripts.
+ *
+ * Single-flight: one daemon process runs at most one `npm install -g` against
+ * the global prefix at a time. The detached install's state slot is a single
+ * file cleared at start (first-tree#2394), so a second concurrent call would
+ * clear the first install's completion record and start a second npm reifying
+ * the same prefix — the exact concurrency this fix exists to prevent. A call
+ * made while an install is in flight returns the in-flight promise so both
+ * callers observe the same outcome; the slot clears in `finally` regardless
+ * of success or failure.
+ *
+ * Cross-process: the daemon's detached install and an operator's
+ * `first-tree upgrade` are separate processes reifying the same global
+ * prefix. Both acquire the `<home>/state/npm-install.lock` file mutex
+ * (see update-state.acquireUpdateInstallLock) around the actual install —
+ * detached and tracked paths alike — so concurrent reify across processes
+ * is refused instead of corrupted.
  */
+let inFlightInstall: Promise<ExecuteUpdateResult> | null = null;
+
 export async function installGlobalSpec(
+  spec: string,
+  options?: InstallGlobalSpecOptions,
+): Promise<ExecuteUpdateResult> {
+  if (inFlightInstall !== null) {
+    return inFlightInstall;
+  }
+  const attempt = installGlobalSpecUnqueued(spec, options).finally(() => {
+    if (inFlightInstall === attempt) inFlightInstall = null;
+  });
+  inFlightInstall = attempt;
+  return attempt;
+}
+
+async function installGlobalSpecUnqueued(
   spec: string,
   options?: InstallGlobalSpecOptions,
 ): Promise<ExecuteUpdateResult> {
@@ -709,6 +764,28 @@ export async function installGlobalSpec(
       reason: "self-update disabled: this binary's channel does not publish to npm (dev channel).",
     };
   }
+  // Cross-process npm mutex: the daemon's detached install may be mid-reify
+  // on this same prefix. Fail with a clear operator reason rather than
+  // corrupting the tree; the update paths retry later.
+  const installLock = await acquireUpdateInstallLock({ timeoutMs: options?.lockTimeoutMs });
+  if (installLock === null) {
+    return {
+      ok: false,
+      mode: "global",
+      reason:
+        "Another first-tree process is running an npm install against this prefix (daemon self-update or another upgrade); retry after it finishes.",
+      retryable: true,
+      reasonCode: "npm_install_in_progress",
+    };
+  }
+  try {
+    return await installGlobalSpecLocked(spec, options);
+  } finally {
+    installLock.release();
+  }
+}
+
+async function installGlobalSpecLocked(spec: string, options?: InstallGlobalSpecOptions): Promise<ExecuteUpdateResult> {
   // Channel-mismatch guard: if the spec is a concrete version (not a
   // dist-tag like "latest"), refuse to install when its inferred channel
   // does not match this binary's channel. The common trigger is a server
@@ -738,18 +815,199 @@ export async function installGlobalSpec(
     writeInstallOutput(options, `  [update] ${prefixFailure.reason}\n`);
     return prefixFailure;
   }
+  // Root cause (first-tree#2394): the daemon self-update used to run
+  // `npm install -g` as an in-process child INSIDE the service supervisor's
+  // kill scope. The self-triggered exit-75 restart — or any concurrent
+  // service restart — tore down that scope and SIGKILLed npm mid-reify,
+  // leaving a half-written `node_modules` that crash-looped the daemon and
+  // every agent on the host. The fix below therefore (a) runs npm in a
+  // detached session so this process's death (and process-group-scoped
+  // teardown) cannot take it down, and (b) gates the exit-75 restart on a
+  // state-file completion record the detached child writes, with a timeout
+  // and a failure path — the daemon never restarts into an install it cannot
+  // prove finished.
+  return runDetachedNpmInstall(spec, options);
+}
+
+/**
+ * Run `npm install -g <pkg>@<spec>` outside this process's kill scope, then
+ * wait for the detached child's state-file completion record.
+ *
+ * Mechanism (first-tree#2394):
+ *  1. On POSIX, the runner is spawned `detached: true` (a fresh session /
+ *     process group via setsid semantics) and the parent does not wait on it
+ *     through the process tree. That genuinely escapes process-group and
+ *     session-scoped teardown (launchd job kill, shell job control, SIGHUP to
+ *     the daemon's group) and keeps npm running when THIS process dies.
+ *     It does NOT move npm out of the systemd service cgroup: cgroup
+ *     membership is inherited at fork, and a unit stop kills every member
+ *     under `KillMode=mixed` / `control-group` (systemd.kill(5)). **The
+ *     systemd-cgroup behavior is an inference from those documented
+ *     semantics — not verified on a real systemd host here** (the #2394
+ *     reproduction host); `systemd-run --user` transient units would be the
+ *     authoritative escape hatch for that platform. What the state-file gate
+ *     guarantees on every platform: an install that gets killed mid-reify
+ *     never produces an `ok: true` record, so the daemon refuses to restart
+ *     into a half-written `node_modules` and reports a retryable failure for
+ *     the next welcome tick instead of crash-looping.
+ *  2. The detached child redirects npm stdout/stderr to a log file and, as
+ *     its final action, writes
+ *     `<FIRST_TREE_HOME>/state/daemon-update-install.json` with the outcome.
+ *  3. This function polls for that record with the same 5-minute ceiling the
+ *     in-process path had, plus a short grace so the runner's own timeout
+ *     record wins the race. Deadline without a record → transient failure
+ *     (retryable), matching the old timeout classification; the runner's
+ *     process group is killed first so a retry cannot overlap a still-running
+ *     first install.
+ */
+async function runDetachedNpmInstall(
+  spec: string,
+  options: InstallGlobalSpecOptions | undefined,
+): Promise<ExecuteUpdateResult> {
+  const pkgName = PACKAGE_NAME;
+  if (pkgName === null) {
+    return { ok: false, mode: "global", reason: "self-update disabled: package name unavailable." };
+  }
+  const npm = resolveNpmInvocation(["install", "-g", `${pkgName}@${spec}`]);
+  const detachedSpawnSupported = process.platform !== "win32";
+  if (!detachedSpawnSupported) {
+    // Windows: keep the previous tracked-child behavior — no systemd there,
+    // and the Windows supervisor has its own lifecycle.
+    return runTrackedNpmInstall(spec, options);
+  }
+
+  const recordPath = join(defaultHome(), "state", "daemon-update-install.json");
+  // A record from an older attempt with the same spec would be
+  // indistinguishable from ours, so clear the slot before spawning.
+  try {
+    rmSync(recordPath, { force: true });
+  } catch {
+    // best-effort; the record reader also rejects records for any other spec
+  }
+  const startedAt = new Date().toISOString();
+  const logPath = join(defaultHome(), "logs", `daemon-update-install-${process.pid}.log`);
+  try {
+    mkdirSync(dirname(logPath), { recursive: true });
+    mkdirSync(dirname(recordPath), { recursive: true });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      mode: "global",
+      reason: `Could not prepare the detached install state directory: ${message}`,
+      retryable: false,
+      reasonCode: "npm_unknown",
+    };
+  }
+
+  // Launch npm as a daemonized grandchild: this process spawns a small
+  // detached runner which (a) runs npm with all output redirected to the log
+  // file and (b) writes the completion record, then exits. `detached: true`
+  // + `unref()` means the runner survives this process's death and supervisor
+  // teardown of our process group (setsid semantics — see the inference note
+  // above for the systemd-cgroup caveat). npm itself is invoked through the
+  // same `resolveNpmInvocation` result the tracked path uses — NOT via
+  // `require.resolve` inside the runner, which would resolve from the
+  // daemon's cwd and break wherever that cwd has no npm in its node_modules
+  // ancestry.
+  const runnerScript = detachedInstallRunnerScript(
+    pkgName,
+    spec,
+    npm.command,
+    npm.args,
+    logPath,
+    recordPath,
+    startedAt,
+  );
+  let runner: ChildProcess | null = null;
+  try {
+    runner = spawn(process.execPath, ["-e", runnerScript], {
+      detached: true,
+      stdio: "ignore",
+    });
+    runner.unref();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      mode: "global",
+      reason: `Could not spawn the detached npm install runner: ${message}`,
+      retryable: false,
+      reasonCode: "npm_unknown",
+    };
+  }
+  writeInstallOutput(
+    options,
+    `  [update] npm install running detached (pid ${runner.pid ?? "unknown"}); log: ${logPath}\n`,
+  );
+
+  // Confirmation gate: poll for the record past npm's own ceiling (the short
+  // grace lets a slow-but-finishing runner report a definitive failure record
+  // instead of a bare parent-side timeout). No record by the deadline means
+  // the runner itself died before it could report (host reboot, supervisor
+  // SIGKILL, pathological fs lag) — a transient failure so the UpdateManager
+  // retries instead of restarting into an unverified tree.
+  const deadline = Date.now() + NPM_INSTALL_TIMEOUT_MS + DETACHED_INSTALL_CONFIRM_GRACE_MS;
+  const pollIntervalMs = 2_000;
+  while (Date.now() < deadline) {
+    await sleep(pollIntervalMs);
+    const record = readDetachedInstallRecord(spec, recordPath);
+    if (record === null) continue;
+    if (record.ok) {
+      writeInstallOutput(options, `  [update] detached npm install finished: ${record.detail ?? "version unknown"}\n`);
+      return { ok: true, mode: "global", installedVersion: record.detail };
+    }
+    const reason = `npm install -g (detached) failed: ${record.detail ?? "unknown error"}`;
+    const classification = classify(new Error(reason), { source: "update" });
+    return {
+      ok: false,
+      mode: "global",
+      reason,
+      retryable: classification.kind === ERROR_KINDS.TRANSIENT,
+      reasonCode: classification.reasonCode,
+    };
+  }
+  // Kill the runner's process group (it is its own group leader thanks to
+  // `detached`) so a retry can never reify the same prefix concurrently with
+  // a still-running first install.
+  if (typeof runner.pid === "number") {
+    try {
+      process.kill(-runner.pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
+  return {
+    ok: false,
+    mode: "global",
+    reason: `Detached npm install did not confirm completion within ${Math.round(
+      (NPM_INSTALL_TIMEOUT_MS + DETACHED_INSTALL_CONFIRM_GRACE_MS) / 1000,
+    )}s; refusing to restart into an unverified install.`,
+    retryable: true,
+    reasonCode: "npm_timeout",
+  };
+}
+
+/**
+ * The legacy in-process install path, retained for Windows and any host where
+ * detached spawning is refused. Behavior is unchanged from before #2394:
+ * tracked child, streaming output, 5-minute escalation, taxonomy classification.
+ */
+function runTrackedNpmInstall(
+  spec: string,
+  options: InstallGlobalSpecOptions | undefined,
+): Promise<ExecuteUpdateResult> {
+  const pkgName = PACKAGE_NAME;
+  if (pkgName === null) {
+    return Promise.resolve({ ok: false, mode: "global", reason: "self-update disabled: package name unavailable." });
+  }
   return new Promise((resolvePromise) => {
-    const npm = resolveNpmInvocation(["install", "-g", `${PACKAGE_NAME}@${spec}`]);
-    // Bug 4: route the subprocess through ChildProcessRegistry so it is
-    // tracked and reaped by the lifecycle shutdown hook, AND give it a
-    // 5-minute hard timeout (network blip on the registry used to block
-    // the main process for 60s+ with no escalation). Failures are mapped
-    // through the error taxonomy so UpdateManager knows whether to retry.
+    const npm = resolveNpmInvocation(["install", "-g", `${pkgName}@${spec}`]);
     let child: ChildProcess;
     try {
       ({ child } = getChildProcessRegistry().spawn(npm.command, npm.args, {
         category: "npm-install",
-        label: `npm install -g ${PACKAGE_NAME}@${spec}`,
+        label: `npm install -g ${pkgName}@${spec}`,
         timeoutMs: NPM_INSTALL_TIMEOUT_MS,
         stdio: ["ignore", "pipe", "pipe"],
         shell: npm.shell,
@@ -818,6 +1076,78 @@ export async function installGlobalSpec(
       });
     });
   });
+}
+
+/**
+ * Build the detached runner's source. The runner is a standalone `node -e`
+ * script: it shells out to the npm command resolved by the parent (same
+ * invocation the in-process path uses), then writes the completion record as
+ * its LAST action (so a kill mid-install can never produce an ok record),
+ * with its own hard ceiling matching the parent's.
+ *
+ * Exported for tests: they execute the real script against a stub npm.
+ */
+export function detachedInstallRunnerScript(
+  pkgName: string,
+  spec: string,
+  npmCommand: string,
+  npmArgs: readonly string[],
+  logPath: string,
+  recordPath: string,
+  startedAt: string,
+): string {
+  // JSON-encode every interpolated value: the spec is validated upstream
+  // (isSafeInstallSpec), but encoding keeps the runner source inert to any
+  // character that survives validation.
+  const npmCommandJson = JSON.stringify(npmCommand);
+  const npmArgsJson = JSON.stringify([...npmArgs]);
+  const logPathJson = JSON.stringify(logPath);
+  const recordPathJson = JSON.stringify(recordPath);
+  const startedAtJson = JSON.stringify(startedAt);
+  const specJson = JSON.stringify(spec);
+  return `
+const { spawnSync } = require("node:child_process");
+const { appendFileSync, writeFileSync } = require("node:fs");
+const NPM_TIMEOUT_MS = ${JSON.stringify(NPM_INSTALL_TIMEOUT_MS)};
+const finish = (ok, detail) => {
+  try {
+    writeFileSync(${recordPathJson}, JSON.stringify({
+      spec: ${specJson},
+      pid: process.pid,
+      startedAt: ${startedAtJson},
+      finishedAt: new Date().toISOString(),
+      ok,
+      detail: detail === null ? null : String(detail).slice(0, 2000),
+    }, null, 2), { mode: 0o600 });
+  } catch {}
+};
+try {
+  const res = spawnSync(${npmCommandJson}, [...${npmArgsJson}], {
+    encoding: "utf8",
+    timeout: NPM_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  appendFileSync(${logPathJson}, res.stdout ?? "");
+  appendFileSync(${logPathJson}, res.stderr ?? "");
+  if (res.error) {
+    finish(false, res.error.message);
+  } else if (res.status === 0) {
+    const match = /${escapeForRegex(pkgName)}@(\\S+)/.exec(res.stdout ?? "");
+    const version = match ? match[1].replace(/[,\\s)]+$/, "") : null;
+    finish(true, version);
+  } else {
+    const stderrTail = (res.stderr ?? "").trim().split("\\n").slice(-3).join(" | ");
+    finish(false, "npm exited with code " + res.status + (res.signal ? " (signal " + res.signal + ")" : "") + (stderrTail ? ": " + stderrTail : ""));
+  }
+} catch (err) {
+  finish(false, err && err.message ? err.message : String(err));
+}
+`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
