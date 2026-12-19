@@ -1,0 +1,42 @@
+-- Bounded silent-inbox-row GC indexes.
+--
+-- Operator note:
+-- Drizzle migrator executes migration files inside a transaction, so this file
+-- cannot use CREATE INDEX CONCURRENTLY (PostgreSQL rejects it inside a
+-- transaction block). A plain CREATE INDEX takes a SHARE lock on the table,
+-- which blocks writes on a large inbox_entries table for the duration of the
+-- build. Before applying this migration to a production database with a big
+-- inbox_entries table, create both indexes outside a transaction:
+--
+--   CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_inbox_silent_acked"
+--     ON "inbox_entries" USING btree ("notify","status")
+--     WHERE notify = false AND status = 'acked';
+--
+--   CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_inbox_silent_stale_pending"
+--     ON "inbox_entries" USING btree ("notify","status","created_at")
+--     WHERE notify = false AND status = 'pending';
+--
+-- Then verify the definitions before running the migration:
+--
+--   SELECT indexname, indexdef FROM pg_indexes
+--    WHERE indexname LIKE 'idx_inbox_silent%';
+--
+-- `pg_indexes` only reports index definitions; it does not prove an index is
+-- usable. An interrupted `CREATE INDEX CONCURRENTLY` can leave a same-named
+-- index with `indisvalid` and/or `indisready` false. Check index validity and
+-- readiness as well:
+--
+--   SELECT c.relname, i.indisvalid, i.indisready
+--     FROM pg_index i
+--     JOIN pg_class c ON c.oid = i.indexrelid
+--    WHERE c.relname IN ('idx_inbox_silent_acked', 'idx_inbox_silent_stale_pending');
+--
+-- If a same-named index exists with `indisvalid` or `indisready` false, drop
+-- it with `DROP INDEX CONCURRENTLY IF EXISTS` and rebuild it before running
+-- the migration; otherwise the two `IF NOT EXISTS` statements below would
+-- silently skip the invalid index.
+--
+-- The IF NOT EXISTS clauses below make the transactional migration skip both
+-- indexes once that online pre-deploy step has created them.
+CREATE INDEX IF NOT EXISTS "idx_inbox_silent_acked" ON "inbox_entries" USING btree ("notify","status") WHERE notify = false AND status = 'acked';--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_inbox_silent_stale_pending" ON "inbox_entries" USING btree ("notify","status","created_at") WHERE notify = false AND status = 'pending';

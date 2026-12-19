@@ -55,6 +55,10 @@ export const inboxEntries = pgTable(
      * pending; keeping message_id first bounds that lookup by page size.
      */
     index("idx_inbox_entries_message_status").on(table.messageId, table.status),
+    index("idx_inbox_silent_acked").on(table.notify, table.status).where(sql`notify = false AND status = 'acked'`),
+    index("idx_inbox_silent_stale_pending")
+      .on(table.notify, table.status, table.createdAt)
+      .where(sql`notify = false AND status = 'pending'`),
     check("ck_inbox_entries_status", sql`${table.status} IN ('pending', 'delivered', 'acked')`),
   ],
 );

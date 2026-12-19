@@ -839,6 +839,8 @@ export async function resetDeliveredForInboxes(db: Database, inboxIds: string[])
 /** Default age (30 days) past which silent rows that no notify-true delivery
  *  ever picked up are physically deleted. */
 export const SILENT_ROW_GC_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+export const SILENT_ROW_GC_BATCH_SIZE = 500;
+export const SILENT_ROW_GC_MAX_BATCHES = 20;
 
 /**
  * Garbage-collect silent inbox rows so the table doesn't grow forever in
@@ -857,30 +859,108 @@ export const SILENT_ROW_GC_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
  *      days they're useless as preceding context (the @mention almost
  *      certainly already happened or the chat went dormant).
  *
- * Returns the number of rows deleted in each bucket so the background task
- * can log meaningful counts.
+ * Replicas contend for the same transaction-scoped advisory lock with a
+ * non-blocking try-lock: if another replica holds it, this replica skips the
+ * tick and returns zero counts immediately instead of queuing behind the
+ * lock. Deletes are bounded by `batchSize` and `maxBatches`, and the returned
+ * batch count makes the per-run budget observable.
  */
 export async function pruneStaleSilentEntries(
   db: Database,
   maxAgeSeconds = SILENT_ROW_GC_MAX_AGE_SECONDS,
-): Promise<{ ackedDeleted: number; stalePendingDeleted: number }> {
-  const ackedDeleted = await db
-    .delete(inboxEntries)
-    .where(and(eq(inboxEntries.notify, false), eq(inboxEntries.status, "acked")))
-    .returning({ id: inboxEntries.id });
+  batchSize = SILENT_ROW_GC_BATCH_SIZE,
+  maxBatches = SILENT_ROW_GC_MAX_BATCHES,
+): Promise<{ ackedDeleted: number; stalePendingDeleted: number; batches: number }> {
+  return db.transaction(async (tx) => {
+    const [lock] = await tx.execute<{ acquired: boolean }>(
+      sql`SELECT pg_try_advisory_xact_lock(hashtext('inbox_silent_row_gc')) AS acquired`,
+    );
+    if (!lock?.acquired) {
+      return { ackedDeleted: 0, stalePendingDeleted: 0, batches: 0 };
+    }
 
-  const stalePendingDeleted = await db
-    .delete(inboxEntries)
-    .where(
-      and(
-        eq(inboxEntries.notify, false),
-        eq(inboxEntries.status, "pending"),
-        sql`${inboxEntries.createdAt} < NOW() - make_interval(secs => ${maxAgeSeconds})`,
-      ),
-    )
-    .returning({ id: inboxEntries.id });
+    let ackedDeleted = 0;
+    let stalePendingDeleted = 0;
+    let batches = 0;
+    let ackedExhausted = false;
+    let stalePendingExhausted = false;
 
-  return { ackedDeleted: ackedDeleted.length, stalePendingDeleted: stalePendingDeleted.length };
+    while (batches < maxBatches && !(ackedExhausted && stalePendingExhausted)) {
+      if (!ackedExhausted) {
+        const candidates = await tx
+          .select({ id: inboxEntries.id })
+          .from(inboxEntries)
+          .where(and(eq(inboxEntries.notify, false), eq(inboxEntries.status, "acked")))
+          .limit(batchSize);
+        if (candidates.length === 0) {
+          ackedExhausted = true;
+        } else {
+          const deleted = await tx
+            .delete(inboxEntries)
+            .where(
+              and(
+                inArray(
+                  inboxEntries.id,
+                  candidates.map((row) => row.id),
+                ),
+                // Re-check eligibility inside the DELETE: a concurrent transaction
+                // (e.g. onboarding kickoff promoting a pending row to notify=true)
+                // may flip the row between the candidate SELECT and this DELETE.
+                // PostgreSQL re-evaluates the WHERE clause for rows that were
+                // concurrently updated (EvalPlanQual), so a row that no longer
+                // qualifies is skipped instead of being deleted.
+                eq(inboxEntries.notify, false),
+                eq(inboxEntries.status, "acked"),
+              ),
+            )
+            .returning({ id: inboxEntries.id });
+          ackedDeleted += deleted.length;
+          batches += 1;
+        }
+      }
+
+      if (batches >= maxBatches) break;
+
+      if (!stalePendingExhausted) {
+        const candidates = await tx
+          .select({ id: inboxEntries.id })
+          .from(inboxEntries)
+          .where(
+            and(
+              eq(inboxEntries.notify, false),
+              eq(inboxEntries.status, "pending"),
+              sql`${inboxEntries.createdAt} < NOW() - make_interval(secs => ${maxAgeSeconds})`,
+            ),
+          )
+          .orderBy(asc(inboxEntries.createdAt))
+          .limit(batchSize);
+        if (candidates.length === 0) {
+          stalePendingExhausted = true;
+        } else {
+          const deleted = await tx
+            .delete(inboxEntries)
+            .where(
+              and(
+                inArray(
+                  inboxEntries.id,
+                  candidates.map((row) => row.id),
+                ),
+                // Same re-check as the acked path: a pending row promoted to
+                // notify=true by a concurrent transaction must survive the sweep.
+                eq(inboxEntries.notify, false),
+                eq(inboxEntries.status, "pending"),
+                sql`${inboxEntries.createdAt} < NOW() - make_interval(secs => ${maxAgeSeconds})`,
+              ),
+            )
+            .returning({ id: inboxEntries.id });
+          stalePendingDeleted += deleted.length;
+          batches += 1;
+        }
+      }
+    }
+
+    return { ackedDeleted, stalePendingDeleted, batches };
+  });
 }
 
 export async function assertInboxOwner(inboxId: string, agentInboxId: string): Promise<void> {
