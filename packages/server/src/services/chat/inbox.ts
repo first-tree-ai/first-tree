@@ -121,6 +121,67 @@ export async function pollInbox(db: Database, inboxId: string, limit: number) {
   );
 }
 
+/** Debug-only view: list notify entries oldest-first without claiming them. */
+export async function peekInbox(db: Database, inboxId: string, limit: number): Promise<InboxEntryWithMessage[]> {
+  return withSpan("inbox.peek", { "inbox.id": inboxId, "inbox.peek.limit": limit }, async () => {
+    const entries = await db
+      .select()
+      .from(inboxEntries)
+      .where(and(eq(inboxEntries.inboxId, inboxId), eq(inboxEntries.notify, true)))
+      .orderBy(asc(inboxEntries.id))
+      .limit(limit);
+    if (entries.length === 0) return [];
+
+    const messageIds = entries.map((entry) => entry.messageId);
+    const msgs = await db.select().from(messages).where(inArray(messages.id, messageIds));
+    const msgMap = new Map(msgs.map((message) => [message.id, message]));
+    const recipientAgentId = await resolveInboxAgentId(db, inboxId);
+    const payloads = await buildClientMessagePayloadsForInbox(
+      db,
+      inboxId,
+      entries.map((entry) => {
+        const message = msgMap.get(entry.messageId);
+        if (!message) throw new Error(`Unexpected: message ${entry.messageId} not found`);
+        return {
+          entryChatId: entry.chatId,
+          precedingMessages: [],
+          message: {
+            id: message.id,
+            chatId: message.chatId,
+            senderId: message.senderId,
+            senderKind: message.senderKind === "integration" ? ("integration" as const) : ("member" as const),
+            senderProvider: message.senderProvider === "feishu" ? ("feishu" as const) : null,
+            format: message.format,
+            content: message.content,
+            metadata: message.metadata,
+            inReplyTo: message.inReplyTo,
+            source: message.source,
+            createdAt: message.createdAt.toISOString(),
+          },
+        };
+      }),
+      recipientAgentId,
+    );
+
+    return entries.map((entry, index) => {
+      const payload = payloads[index];
+      if (!payload) throw new Error(`Unexpected: payload for entry ${entry.id} not built`);
+      return {
+        id: entry.id,
+        inboxId: entry.inboxId,
+        messageId: entry.messageId,
+        chatId: entry.chatId,
+        status: inboxEntryStatusSchema.parse(entry.status),
+        retryCount: entry.retryCount,
+        createdAt: entry.createdAt.toISOString(),
+        deliveredAt: entry.deliveredAt?.toISOString() ?? null,
+        ackedAt: entry.ackedAt?.toISOString() ?? null,
+        message: payload,
+      };
+    });
+  });
+}
+
 async function pollInboxInner(db: Database, inboxId: string, limit: number, chatId?: string) {
   return db.transaction(async (tx) => {
     // Claim pending notify=true entries (active triggers). Silent rows
