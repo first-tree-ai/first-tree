@@ -581,3 +581,109 @@ describe("listSettledMessageIdsForScope under an oversized unrelated backlog", (
     ).toEqual([headId]);
   });
 });
+
+/**
+ * `recordTriggerDeliveryAttempt` counts over-cap trigger send attempts and
+ * flips the row to the terminal `undeliverable` status at the attempt cap.
+ * The update must be one atomic statement (increment + CASE terminal flip):
+ * a read-modify-write races two concurrent recovery cycles onto the same
+ * count, and reports `terminal` off a stale read even when another
+ * connection already reset or acked the row.
+ */
+describe("recordTriggerDeliveryAttempt (over-cap attempt accounting)", () => {
+  const getApp = useTestApp();
+
+  /** Seed one notify row via fan-out, then force it to a chosen status/attempts. */
+  async function seedEntry(
+    app: ReturnType<ReturnType<typeof useTestApp>>,
+    inboxId: string,
+    senderId: string,
+    chatId: string,
+    content: string,
+  ) {
+    const sent = await sendMessage(
+      app.db,
+      chatId,
+      senderId,
+      {
+        source: "api",
+        format: "text",
+        content,
+      },
+      { allowRecipientlessSend: true },
+    );
+    const [row] = await app.db
+      .select({ id: inboxEntries.id })
+      .from(inboxEntries)
+      .where(and(eq(inboxEntries.inboxId, inboxId), eq(inboxEntries.messageId, sent.message.id)));
+    if (!row) throw new Error("expected one inbox row for the seeded message");
+    return row.id;
+  }
+
+  it("does not report terminal or touch the row when it is already acked", async () => {
+    const app = getApp();
+    const uid = crypto.randomUUID().slice(0, 6);
+    const a1 = await createTestAgent(app, { name: `rta-a1-${uid}` });
+    const a2 = await createTestAgent(app, { name: `rta-a2-${uid}` });
+    const chatRes = await a1.request("POST", "/api/v1/agent/chats", {
+      type: "group",
+      participantIds: [a2.agent.uuid],
+    });
+    const chatId = chatRes.json().id;
+    const entryId = await seedEntry(app, a2.agent.inboxId, a1.agent.uuid, chatId, "acked-row probe");
+
+    // Another connection (e.g. a bind reset race) settled the row first.
+    await app.db
+      .update(inboxEntries)
+      .set({ status: "acked", ackedAt: new Date(), deliveryAttempts: 2 })
+      .where(eq(inboxEntries.id, entryId));
+
+    const before = await app.db
+      .select({ status: inboxEntries.status, attempts: inboxEntries.deliveryAttempts })
+      .from(inboxEntries)
+      .where(eq(inboxEntries.id, entryId));
+
+    const result = await inboxService.recordTriggerDeliveryAttempt(app.db, entryId, 3);
+
+    expect(result.terminal).toBe(false);
+    const after = await app.db
+      .select({ status: inboxEntries.status, attempts: inboxEntries.deliveryAttempts })
+      .from(inboxEntries)
+      .where(eq(inboxEntries.id, entryId));
+    expect(after).toEqual(before);
+  });
+
+  it("counts concurrent attempts without losing an increment and lets only one caller see terminal", async () => {
+    const app = getApp();
+    const uid = crypto.randomUUID().slice(0, 6);
+    const a1 = await createTestAgent(app, { name: `rta-c1-${uid}` });
+    const a2 = await createTestAgent(app, { name: `rta-c2-${uid}` });
+    const chatRes = await a1.request("POST", "/api/v1/agent/chats", {
+      type: "group",
+      participantIds: [a2.agent.uuid],
+    });
+    const chatId = chatRes.json().id;
+    const entryId = await seedEntry(app, a2.agent.inboxId, a1.agent.uuid, chatId, "concurrent probe");
+
+    // Two concurrent recovery cycles racing on the same row: each must add
+    // exactly one attempt (no lost update), and with the cap at 2 exactly
+    // one caller observes the terminal flip.
+    const [r1, r2] = await Promise.all([
+      inboxService.recordTriggerDeliveryAttempt(app.db, entryId, 2),
+      inboxService.recordTriggerDeliveryAttempt(app.db, entryId, 2),
+    ]);
+    expect([r1.terminal, r2.terminal].filter(Boolean)).toHaveLength(1);
+
+    const [row] = await app.db
+      .select({ status: inboxEntries.status, attempts: inboxEntries.deliveryAttempts })
+      .from(inboxEntries)
+      .where(eq(inboxEntries.id, entryId));
+    expect(row?.attempts).toBe(2);
+    expect(row?.status).toBe("undeliverable");
+
+    // A further attempt after the terminal flip is a no-op (not pending/
+    // delivered anymore) and still reports non-terminal truthfully.
+    const again = await inboxService.recordTriggerDeliveryAttempt(app.db, entryId, 2);
+    expect(again.terminal).toBe(false);
+  });
+});

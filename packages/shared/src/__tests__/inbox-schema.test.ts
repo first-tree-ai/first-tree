@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { INBOX_ENTRY_STATUSES, inboxEntrySchema, inboxEntryStatusSchema } from "../schemas/inbox.js";
 
 describe("inboxEntryStatusSchema", () => {
-  it("accepts only active delivery states", () => {
-    expect(inboxEntryStatusSchema.options).toEqual(["pending", "delivered", "acked"]);
-    expect(Object.values(INBOX_ENTRY_STATUSES)).toEqual(["pending", "delivered", "acked"]);
+  it("accepts the delivery states plus the terminal quarantine state", () => {
+    expect(inboxEntryStatusSchema.options).toEqual(["pending", "delivered", "acked", "undeliverable"]);
+    expect(Object.values(INBOX_ENTRY_STATUSES)).toEqual(["pending", "delivered", "acked", "undeliverable"]);
     expect(inboxEntryStatusSchema.safeParse("failed").success).toBe(false);
   });
 
@@ -21,6 +21,7 @@ describe("inboxEntryStatusSchema", () => {
     };
 
     expect(inboxEntrySchema.safeParse({ ...base, status: "pending" }).success).toBe(true);
+    expect(inboxEntrySchema.safeParse({ ...base, status: "undeliverable" }).success).toBe(true);
     expect(inboxEntrySchema.safeParse({ ...base, status: "failed" }).success).toBe(false);
   });
 });
