@@ -1244,122 +1244,169 @@ export async function removeParticipant(db: Database, chatId: string, requesterI
  *   1. Their human agent is a participant, OR
  *   2. Any agent they manage (managerId = memberId) is a participant (supervision)
  */
-// TODO: consolidate the three sequential queries (managedAgents, participations, chatRows)
-// into a single JOIN query for better performance at scale
-export async function listChatsForMember(db: Database, memberId: string, humanAgentId: string) {
-  // Find all agent UUIDs this member can see chats for:
-  // their own human agent + all agents they manage
-  const managedAgents = await db
-    .select({ uuid: agents.uuid, name: agents.name, type: agents.type, displayName: agents.displayName })
-    .from(agents)
-    .where(eq(agents.managerId, memberId));
+type GroupedChat = {
+  id: string;
+  type: string | null;
+  topic: string | null;
+  participantCount: number;
+  isSupervisionOnly: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
 
-  // Ensure human agent is included (it should be, but be safe)
-  // displayName is non-null post-Phase 2 (migration 0024 enforces it).
-  const agentMap = new Map<string, { uuid: string; name: string | null; type: string; displayName: string }>();
-  for (const a of managedAgents) {
-    agentMap.set(a.uuid, a);
-  }
-  if (!agentMap.has(humanAgentId)) {
-    const [ha] = await db
-      .select({ uuid: agents.uuid, name: agents.name, type: agents.type, displayName: agents.displayName })
-      .from(agents)
-      .where(eq(agents.uuid, humanAgentId))
-      .limit(1);
-    if (ha) agentMap.set(ha.uuid, ha);
-  }
+type GroupedChatsPage = {
+  items: GroupedChatGroup[];
+  nextCursor: string | null;
+};
 
-  const agentIds = [...agentMap.keys()];
-  if (agentIds.length === 0) return [];
+type GroupedChatGroup = {
+  agent: { uuid: string; name: string | null; type: string; displayName: string };
+  chats: GroupedChat[];
+};
 
-  // Find all chat participations (speaker rows) for these agents.
-  // Watcher rows are intentionally excluded — this admin endpoint
-  // surfaces "who is actively in the chat", not "who is observing".
-  const participations = await db
-    .select({
-      chatId: chatMembership.chatId,
-      agentId: chatMembership.agentId,
-      role: chatMembership.role,
-    })
-    .from(chatMembership)
-    .where(and(inArray(chatMembership.agentId, agentIds), eq(chatMembership.accessMode, "speaker")));
+type GroupedCursor = {
+  updatedAt: string;
+  chatId: string;
+};
 
-  if (participations.length === 0) return [];
+const MAX_GROUPED_CHAT_LIMIT = 100;
 
-  // Collect unique chat IDs and build agent → chatIds mapping
-  const chatIds = [...new Set(participations.map((p) => p.chatId))];
-  const agentChatMap = new Map<string, string[]>();
-  for (const p of participations) {
-    const list = agentChatMap.get(p.agentId) ?? [];
-    list.push(p.chatId);
-    agentChatMap.set(p.agentId, list);
-  }
-
-  // Fetch chat details
-  const chatRows = await db
-    .select({
-      id: chats.id,
-      type: chats.type,
-      topic: chats.topic,
-      metadata: chats.metadata,
-      createdAt: chats.createdAt,
-      updatedAt: chats.updatedAt,
-      participantCount: sql<number>`(SELECT count(*)::int FROM chat_membership WHERE chat_id = ${chats.id} AND access_mode = 'speaker')`,
-    })
-    .from(chats)
-    .where(inArray(chats.id, chatIds))
-    .orderBy(desc(chats.updatedAt));
-
-  const chatMap = new Map(chatRows.map((c) => [c.id, c]));
-
-  // Determine which chats the member's human agent is actually a participant in (vs supervise-only)
-  const humanParticipantChatIds = new Set(
-    participations.filter((p) => p.agentId === humanAgentId).map((p) => p.chatId),
-  );
-
-  // Build grouped result: per agent, list of chats
-  const result: Array<{
-    agent: { uuid: string; name: string | null; type: string; displayName: string };
-    chats: Array<{
-      id: string;
-      type: string | null;
-      topic: string | null;
-      participantCount: number;
-      isSupervisionOnly: boolean;
-      createdAt: string;
-      updatedAt: string;
-    }>;
-  }> = [];
-
-  for (const [agentId, agentChatIds] of agentChatMap) {
-    const agentInfo = agentMap.get(agentId);
-    if (!agentInfo) continue;
-
-    const agentChats = agentChatIds
-      .map((chatId) => {
-        const chat = chatMap.get(chatId);
-        if (!chat) return null;
-        // A chat is supervision-only if the member's human agent is NOT a participant
-        // AND the chat is visible only because a managed agent is in it
-        const isSupervisionOnly = agentId !== humanAgentId && !humanParticipantChatIds.has(chatId);
-        return {
-          id: chat.id,
-          type: chat.type,
-          topic: chat.topic,
-          participantCount: chat.participantCount,
-          isSupervisionOnly,
-          createdAt: chat.createdAt.toISOString(),
-          updatedAt: chat.updatedAt.toISOString(),
-        };
-      })
-      .filter((c): c is NonNullable<typeof c> => c !== null);
-
-    if (agentChats.length > 0) {
-      result.push({ agent: agentInfo, chats: agentChats });
+function parseGroupedCursor(cursor: string | undefined): GroupedCursor | null {
+  if (!cursor) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Partial<GroupedCursor>;
+    if (typeof parsed.updatedAt !== "string" || typeof parsed.chatId !== "string") {
+      return null;
     }
+    const updatedAt = new Date(parsed.updatedAt);
+    if (Number.isNaN(updatedAt.getTime())) return null;
+    return { updatedAt: updatedAt.toISOString(), chatId: parsed.chatId };
+  } catch {
+    return null;
+  }
+}
+
+export async function listChatsForMember(
+  db: Database,
+  memberId: string,
+  humanAgentId: string,
+  options?: { limit?: number; cursor?: string },
+): Promise<GroupedChatsPage>;
+export async function listChatsForMember(
+  db: Database,
+  memberId: string,
+  humanAgentId: string,
+  options?: { limit?: number; cursor?: string; legacyArray?: boolean },
+): Promise<GroupedChatsPage | GroupedChatGroup[]>;
+export async function listChatsForMember(
+  db: Database,
+  memberId: string,
+  humanAgentId: string,
+  options: { limit?: number; cursor?: string; legacyArray?: boolean } = {},
+): Promise<GroupedChatsPage | GroupedChatGroup[]> {
+  const limit = Math.min(Math.max(options.limit ?? 20, 1), MAX_GROUPED_CHAT_LIMIT);
+  const cursor = parseGroupedCursor(options.cursor);
+  const cursorPredicate = cursor
+    ? sql`chat_updated_at < ${cursor.updatedAt}::timestamptz
+       OR (chat_updated_at = ${cursor.updatedAt}::timestamptz AND chat_id < ${cursor.chatId})`
+    : sql`TRUE`;
+
+  const rows = await db.execute<{
+    agent_uuid: string;
+    agent_name: string | null;
+    agent_type: string;
+    agent_display_name: string;
+    chat_id: string;
+    chat_type: string | null;
+    chat_topic: string | null;
+    participant_count: number;
+    is_supervision_only: boolean;
+    chat_created_at: Date;
+    chat_updated_at: Date;
+    has_more: boolean;
+  }>(sql`
+    WITH visible_agents AS (
+      SELECT uuid, name, type, display_name
+      FROM agents
+      WHERE manager_id = ${memberId} OR uuid = ${humanAgentId}
+    ),
+    visible_edges AS (
+      SELECT a.uuid AS agent_uuid, a.name AS agent_name, a.type AS agent_type,
+        a.display_name AS agent_display_name, c.id AS chat_id, c.type AS chat_type,
+        c.topic AS chat_topic, c.created_at AS chat_created_at, c.updated_at AS chat_updated_at,
+        (a.uuid <> ${humanAgentId} AND NOT EXISTS (
+          SELECT 1 FROM chat_membership hm
+          WHERE hm.chat_id = c.id AND hm.agent_id = ${humanAgentId} AND hm.access_mode = 'speaker'
+        )) AS is_supervision_only,
+        (SELECT count(*)::int FROM chat_membership cm
+          WHERE cm.chat_id = c.id AND cm.access_mode = 'speaker') AS participant_count
+      FROM visible_agents a
+      INNER JOIN chat_membership m
+        ON m.agent_id = a.uuid AND m.access_mode = 'speaker'
+      INNER JOIN chats c ON c.id = m.chat_id
+    ),
+    paged_chats AS (
+      SELECT chat_id, chat_updated_at, row_number() OVER (ORDER BY chat_updated_at DESC, chat_id DESC) AS rn
+      FROM visible_edges
+      WHERE ${cursorPredicate}
+      GROUP BY chat_id, chat_updated_at
+      ORDER BY chat_updated_at DESC, chat_id DESC
+      LIMIT ${limit + 1}
+    )
+    SELECT e.agent_uuid, e.agent_name, e.agent_type, e.agent_display_name, e.chat_id, e.chat_type, e.chat_topic,
+      e.participant_count, e.is_supervision_only, e.chat_created_at, e.chat_updated_at,
+      (SELECT max(rn) > ${limit} FROM paged_chats) AS has_more
+    FROM visible_edges e
+    INNER JOIN paged_chats p ON p.chat_id = e.chat_id AND p.rn <= ${limit}
+    ORDER BY p.chat_updated_at DESC, p.chat_id DESC, e.agent_uuid ASC
+  `);
+
+  const iso = (value: Date | string): string => new Date(value).toISOString();
+  const chatIdsInOrder = [...new Set(rows.map((row) => row.chat_id))];
+  const hasMore = rows[0]?.has_more === true;
+  const pageRows = rows;
+  const lastChatId = chatIdsInOrder[limit - 1];
+  const last = lastChatId ? pageRows.find((row) => row.chat_id === lastChatId) : undefined;
+  const nextCursor =
+    hasMore && last
+      ? Buffer.from(
+          JSON.stringify({
+            updatedAt: iso(last.chat_updated_at),
+            chatId: last.chat_id,
+          }),
+        ).toString("base64url")
+      : null;
+
+  const page: GroupedChatsPage = { items: [], nextCursor };
+  const groups = new Map<string, GroupedChatGroup>();
+  for (const row of pageRows) {
+    let group = groups.get(row.agent_uuid);
+    if (!group) {
+      group = {
+        agent: {
+          uuid: row.agent_uuid,
+          name: row.agent_name,
+          type: row.agent_type,
+          displayName: row.agent_display_name,
+        },
+        chats: [],
+      };
+      groups.set(row.agent_uuid, group);
+      page.items.push(group);
+    }
+    group.chats.push({
+      id: row.chat_id,
+      type: row.chat_type,
+      topic: row.chat_topic,
+      participantCount: row.participant_count,
+      isSupervisionOnly: row.is_supervision_only,
+      createdAt: iso(row.chat_created_at),
+      updatedAt: iso(row.chat_updated_at),
+    });
   }
 
-  return result;
+  if (options.legacyArray) return page.items;
+  return page;
 }
 
 /**

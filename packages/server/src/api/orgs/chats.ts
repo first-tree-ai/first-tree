@@ -92,7 +92,11 @@ export async function orgChatRoutes(app: FastifyInstance): Promise<void> {
     if (view === "grouped") {
       // Member-scoped chat listing grouped by agent. Returns chats where
       // the member's agents participate or are supervised (managed).
-      return listChatsForMember(app.db, scope.memberId, scope.humanAgentId);
+      const query = paginationQuerySchema.parse(request.query);
+      return listChatsForMember(app.db, scope.memberId, scope.humanAgentId, {
+        limit: query.limit,
+        cursor: query.cursor,
+      });
     }
 
     // Default: workspace conversation list for the caller's HUMAN agent.
