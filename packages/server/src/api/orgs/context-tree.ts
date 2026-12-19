@@ -16,6 +16,12 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import { ConflictError } from "../../errors.js";
 import { requireOrgAdmin, requireOrgMembership } from "../../scope/require-org.js";
 import {
+  contextTreeRootNode,
+  CONTEXT_TREE_ROOT_NODE_PATH as ROOT_NODE_PATH,
+  CONTEXT_TREE_VALIDATE_WORKFLOW_CONTENT as VALIDATE_TREE_WORKFLOW_CONTENT,
+  CONTEXT_TREE_VALIDATE_WORKFLOW_PATH as VALIDATE_TREE_WORKFLOW_PATH,
+} from "../../services/context-tree/bootstrap-files.js";
+import {
   ContextTreeRepoProvisionError,
   contextTreeRepoName,
   ensureInstallationOwnedContextTreeRepo,
@@ -56,25 +62,6 @@ import { GithubUserTokenError, getFreshGithubUserToken } from "../../services/sc
 import { getOrganization } from "../../services/team/organization.js";
 
 const BRANCH = "main";
-const ROOT_NODE_PATH = "NODE.md";
-const VALIDATE_TREE_WORKFLOW_PATH = ".github/workflows/validate-tree.yml";
-const VALIDATE_TREE_WORKFLOW_CONTENT = `name: Validate Context Tree
-
-on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Validate Context Tree
-        run: npx -p first-tree first-tree tree verify
-`;
 const TREE_SETUP_TOPIC = "Set up shared context";
 const writePreflightRouteOptions = {
   // `undefined` intentionally preserves @fastify/rate-limit's global shared
@@ -411,7 +398,7 @@ export async function orgContextTreeRoutes(app: FastifyInstance): Promise<void> 
     }
     const repoFingerprint = fingerprintGithubRepository(repo.fullName);
 
-    const nodeContent = initialRootNode(teamName, installation.accountLogin);
+    const nodeContent = contextTreeRootNode(teamName);
     try {
       await ensureRepoFile(mint.token, repo, {
         path: ROOT_NODE_PATH,
@@ -759,23 +746,6 @@ function mapUpstreamError(err: unknown, message: string): ContextTreeInitializeE
     return err;
   }
   return new ContextTreeInitializeError(502, "upstream", message);
-}
-
-function initialRootNode(teamName: string, githubLogin: string): string {
-  const title = `${teamName} Context Tree`;
-  const description = `Shared context, decisions, ownership, and operating knowledge for ${teamName}.`;
-  return `---
-title: ${yamlDoubleQuote(title)}
-description: ${yamlDoubleQuote(description)}
-owners: [${githubLogin}]
----
-
-# ${teamName}'s Context Tree
-`;
-}
-
-function yamlDoubleQuote(value: string): string {
-  return JSON.stringify(normalizeInlineText(value));
 }
 
 function normalizeInlineText(value: string): string {

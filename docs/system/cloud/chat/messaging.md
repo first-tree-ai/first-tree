@@ -6,7 +6,6 @@ soft_links:
   - /system/cloud/chat/workspace-conversations.md
   - /system/cloud/chat/sessions-and-status.md
   - /system/cloud/automation/github-webhook-routing.md
-  - /system/context-management/task-skill-design.md
   - /product/surfaces/mobile-surface.md
 ---
 

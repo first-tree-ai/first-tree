@@ -10,7 +10,6 @@ import {
   writeAgentBriefing,
 } from "../runtime/bootstrap.js";
 import type { AgentIdentity } from "../runtime/handler.js";
-import { AGENT_RUNTIME_STATE_DIRNAME, SOURCE_STATE_FILENAME } from "../runtime/workspace-manifest.js";
 
 // Use a real temp directory for file-based tests
 const tmpBase = join(import.meta.dirname ?? __dirname, "../../.test-tmp-bootstrap");
@@ -331,43 +330,6 @@ describe("bootstrapWorkspace", () => {
 
     const data = JSON.parse(readFileSync(join(workspace, IDENTITY_JSON_REL), "utf-8"));
     expect(data.agentId).toBe("new-agent");
-  });
-
-  it("does not rewrite identity to Local after a remote latch is on disk", () => {
-    const workspace = join(tmpBase, "ws-local-latch");
-    mkdirSync(workspace, { recursive: true });
-    bootstrapWorkspace({
-      workspacePath: workspace,
-      identity: makeIdentity(),
-      agentName: "slot-agent",
-      contextTreePath: join(workspace, "context-tree"),
-      contextSourceKind: "remote",
-      serverUrl: "http://localhost:8000",
-    });
-    mkdirSync(join(workspace, AGENT_RUNTIME_STATE_DIRNAME), { recursive: true });
-    writeFileSync(
-      join(workspace, AGENT_RUNTIME_STATE_DIRNAME, SOURCE_STATE_FILENAME),
-      `${JSON.stringify({
-        schemaVersion: 1,
-        remoteObserved: true,
-        observedAt: "2026-08-13T00:00:00.000Z",
-        repoUrl: "git@github.com:acme/tree.git",
-        branch: "main",
-      })}\n`,
-    );
-    const before = readFileSync(join(workspace, IDENTITY_JSON_REL), "utf-8");
-
-    bootstrapWorkspace({
-      workspacePath: workspace,
-      identity: makeIdentity(),
-      agentName: "slot-agent",
-      contextTreePath: join(workspace, "local-context"),
-      contextSourceKind: "local",
-      serverUrl: "http://localhost:8000",
-    });
-
-    expect(readFileSync(join(workspace, IDENTITY_JSON_REL), "utf-8")).toBe(before);
-    expect(JSON.parse(before).contextSourceKind).toBe("remote");
   });
 
   it("refuses to infer agentName from the workspace basename", () => {

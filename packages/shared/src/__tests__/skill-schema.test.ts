@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   FIRST_TREE_CORE_SKILL_NAMES,
+  FIRST_TREE_RETIRED_CONTEXT_TREE_SKILL_NAMES,
   foldPortableTeamSkillPath,
   getPortableTeamSkillRelativePathError,
   getPortableTeamSkillSegmentError,
@@ -54,8 +55,11 @@ describe("skillDescriptorSchema", () => {
 describe("portable Team Skill contract", () => {
   it("normalizes provider target slugs and rejects reserved or oversized results", () => {
     expect(normalizeTeamSkillTargetSlug("Review_Check")).toBe("review-check");
-    expect(FIRST_TREE_CORE_SKILL_NAMES).toEqual(expect.arrayContaining(["context-tree-review", "context-tree-audit"]));
-    for (const name of FIRST_TREE_CORE_SKILL_NAMES) {
+    expect(FIRST_TREE_RETIRED_CONTEXT_TREE_SKILL_NAMES).toEqual(
+      expect.arrayContaining(["context-tree-review", "context-tree-audit"]),
+    );
+    // Retired built-in Context Tree Skills stay reserved alongside the Core set.
+    for (const name of [...FIRST_TREE_CORE_SKILL_NAMES, ...FIRST_TREE_RETIRED_CONTEXT_TREE_SKILL_NAMES]) {
       expect(() => normalizeTeamSkillTargetSlug(name)).toThrow();
     }
     expect(normalizeTeamSkillTargetSlug("first-tree-team-helper")).toBe("first-tree-team-helper");

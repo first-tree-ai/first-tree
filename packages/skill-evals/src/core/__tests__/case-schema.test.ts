@@ -9,8 +9,8 @@ describe("skill eval case schema", () => {
       briefingMode: "minimal",
       expected: { action: "validate" },
       fixture: { kind: "static" },
-      id: "first-tree-read-static",
-      skill: "first-tree-read",
+      id: "first-tree-qa-static",
+      skill: "first-tree-qa",
       status: "implemented",
       tier: "floor",
     };
@@ -23,8 +23,8 @@ describe("skill eval case schema", () => {
       briefingMode: "minimal",
       expected: { action: "run" },
       fixture: { kind: "workspace" },
-      id: "first-tree-read-gate",
-      skill: "first-tree-read",
+      id: "first-tree-qa-gate",
+      skill: "first-tree-qa",
       status: "implemented",
       tier: "gate",
     };

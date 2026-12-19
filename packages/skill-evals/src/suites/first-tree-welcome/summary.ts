@@ -147,11 +147,9 @@ export function buildGrading(
 }
 
 function validationRows(validation: FixtureValidation): string {
-  const verifyExitCode = validation.contextTreeVerifyResult?.exitCode ?? "n/a";
   return [
     `- ok: ${markdownBool(validation.ok)}`,
     `- requiredFilesOk: ${markdownBool(validation.requiredFilesOk)}`,
-    `- contextTreeVerifyExitCode: ${verifyExitCode}`,
     ...validation.errors.map((error) => `- error: ${error}`),
   ].join("\n");
 }

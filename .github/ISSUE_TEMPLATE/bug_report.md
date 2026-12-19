@@ -12,7 +12,7 @@ Describe the bug in one or two sentences.
 
 ## Surface Area
 
-- `first-tree tree`
+- Context Tree integration
 - docs
 - packaging or CI
 

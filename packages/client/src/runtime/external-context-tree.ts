@@ -722,7 +722,7 @@ async function ensureWorkspace(
 
 /**
  * Undo {@link ensureExternalContextTreeWorkspace} for one workspace once
- * external mode is switched off: remove the Skill directories First Tree wrote
+ * the workspace stops using a tree First Tree declared: remove the Skill directories First Tree wrote
  * and nobody edited, and the declaration First Tree created. Everything else —
  * edited Skills, declarations someone else made, snapshots and write sessions —
  * stays.
@@ -758,30 +758,47 @@ export function recordedExternalContextTreeWorkspaces(): string[] {
 }
 
 /**
- * Session-start entry point for an Agent workspace in external mode.
+ * Session-start entry point for an Agent workspace with a Context Tree.
  *
- * Login connects every existing workspace up front; this covers Agents created
- * since, a ref changed in config, and a First Tree upgrade that ships new
- * Skills. Failures are logged, never thrown: the session still starts, and the
- * Skills report `NO_CONNECTION` to the Agent.
+ * Login connects existing workspaces when `context_tree.repository` is set;
+ * this covers Team-bound Agents, Agents created since, a changed repository or
+ * ref, and a First Tree upgrade that ships new Skills. It also (re)writes the
+ * `context-tree` shim the Agent PATH points at. Failures are logged, never
+ * thrown: the session still starts, and the Skills report `NO_CONNECTION` to
+ * the Agent.
+ *
+ * `bindingRef` is the branch the Team binding pins; null means
+ * `context_tree.ref`, or the repository's default branch.
  */
 export async function prepareExternalContextTreeForSession(
   workspace: string,
   repository: string,
   log: (message: string) => void,
+  bindingRef: string | null = null,
 ): Promise<void> {
   try {
-    await prepareForSession(workspace, repository, log);
+    await prepareForSession(workspace, repository, log, bindingRef);
   } catch (err) {
     log(`Context Tree: could not prepare ${repository}: ${describeError(err)}`);
   }
 }
 
-async function prepareForSession(workspace: string, repository: string, log: (message: string) => void): Promise<void> {
+async function prepareForSession(
+  workspace: string,
+  repository: string,
+  log: (message: string) => void,
+  bindingRef: string | null,
+): Promise<void> {
   retireLegacyContextTreeInstallOnce(log);
-  const { raw, ref: configuredRef } = readContextTreeRefSetting();
-  if (raw !== null && configuredRef === null) {
-    log(`Context Tree: context_tree.ref value ${JSON.stringify(raw)} is unusable; using the default branch`);
+  const shim = writeContextTreeShim();
+  if ("reason" in shim) log(`Context Tree: ${shim.reason}`);
+  let configuredRef = bindingRef;
+  if (configuredRef === null) {
+    const setting = readContextTreeRefSetting();
+    if (setting.raw !== null && setting.ref === null) {
+      log(`Context Tree: context_tree.ref value ${JSON.stringify(setting.raw)} is unusable; using the default branch`);
+    }
+    configuredRef = setting.ref;
   }
   const ref = await resolveContextTreeRef(repository, configuredRef);
   if ("reason" in ref) {

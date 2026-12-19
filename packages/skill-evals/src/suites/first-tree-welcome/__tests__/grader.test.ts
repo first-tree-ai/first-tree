@@ -78,7 +78,6 @@ function baseRunPaths(workspacePath: string): RunPaths {
 
 function fixtureValidation(): FixtureValidation {
   return {
-    contextTreeVerifyResult: null,
     errors: [],
     ok: true,
     requiredFilesOk: true,
@@ -199,7 +198,7 @@ describe("first-tree-welcome grader", () => {
       casePassed(
         findCase("first-tree-welcome-tree-kickoff-chat"),
         baseMetrics({
-          finalResponse: "This is the tree setup lane; use first-tree-seed rather than the welcome value chat.",
+          finalResponse: "This is the tree setup lane; use context-tree-init rather than the welcome value chat.",
         }),
       ),
     ).toBe(true);

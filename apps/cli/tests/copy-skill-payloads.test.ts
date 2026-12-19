@@ -20,7 +20,6 @@ import { join, parse } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   copyAllSkillPayloads,
-  copyPrivateSkillVariants,
   resetSkillsTarget,
   SKILL_PAYLOAD_REPO_ROOT,
   withTrustedSkillsTarget,
@@ -72,15 +71,10 @@ function runCli(args: string[], cwd: string) {
   return spawnSync(process.execPath, [SCRIPT_PATH, ...args], { cwd, encoding: "utf8" });
 }
 
-// Minimal repo shape accepted by capability creation: a public skills root
-// plus the exactly-registered local-context private variants.
+// Minimal repo shape accepted by capability creation: a public skills root.
 function makeFakeRepo(root: string): void {
   mkdirSync(join(root, "skills", "demo-skill"), { recursive: true });
   writeFileSync(join(root, "skills", "demo-skill", "SKILL.md"), "# demo\n");
-  for (const name of ["first-tree-read", "first-tree-write"]) {
-    mkdirSync(join(root, "skill-variants", "local-context", name), { recursive: true });
-    writeFileSync(join(root, "skill-variants", "local-context", name, "SKILL.md"), `# ${name}\n`);
-  }
 }
 
 // Assert that transaction construction fails with `message` before invoking
@@ -101,7 +95,7 @@ afterEach(() => {
 });
 
 describe("copy-skill-payloads CLI", () => {
-  it("copies public skills and private variants from a canonical apps/cli cwd (fake repo in temp)", () => {
+  it("copies public skills from a canonical apps/cli cwd (fake repo in temp)", () => {
     const fakeRoot = tempDir("first-tree-skill-target-fakerepo-");
     mkdirSync(join(fakeRoot, "scripts"), { recursive: true });
     copyFileSync(
@@ -110,10 +104,6 @@ describe("copy-skill-payloads CLI", () => {
     );
     mkdirSync(join(fakeRoot, "skills", "demo-skill"), { recursive: true });
     writeFileSync(join(fakeRoot, "skills", "demo-skill", "SKILL.md"), "# demo\n");
-    for (const name of ["first-tree-read", "first-tree-write"]) {
-      mkdirSync(join(fakeRoot, "skill-variants", "local-context", name), { recursive: true });
-      writeFileSync(join(fakeRoot, "skill-variants", "local-context", name, "SKILL.md"), `# ${name}\n`);
-    }
     const fakeCli = join(fakeRoot, "apps", "cli");
     mkdirSync(fakeCli, { recursive: true });
 
@@ -127,13 +117,8 @@ describe("copy-skill-payloads CLI", () => {
     );
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("copied 1 public skill(s) + 2 private variant(s)");
+    expect(result.stdout).toContain("copied 1 public skill(s)");
     expect(readFileSync(join(fakeCli, "skills", "demo-skill", "SKILL.md"), "utf8")).toBe("# demo\n");
-    for (const name of ["first-tree-read", "first-tree-write"]) {
-      expect(readFileSync(join(fakeCli, "skills", ".variants", "local-context", name, "SKILL.md"), "utf8")).toBe(
-        `# ${name}\n`,
-      );
-    }
   });
 
   it("rejects an arbitrary absolute target before any mutation", () => {
@@ -224,7 +209,6 @@ describe("withTrustedSkillsTarget construction", () => {
     ["home directory", realpathSync(homedir())],
     ["repo root", realpathSync(SKILL_PAYLOAD_REPO_ROOT)],
     ["source skills root", realpathSync(join(SKILL_PAYLOAD_REPO_ROOT, "skills"))],
-    ["source variants root", realpathSync(join(SKILL_PAYLOAD_REPO_ROOT, "skill-variants"))],
   ])("rejects the protected parent: %s", (_label, parent) => {
     expectTransactionRejected({ trustedParentDir: parent }, "protected");
   });
@@ -284,7 +268,6 @@ describe("capability-only copy entry points", () => {
     const fixture = plantSentinels(parent);
     const bare = { targetSkillsRoot: join(realpathSync(parent), "skills"), canonicalParent: realpathSync(parent) };
 
-    expect(() => copyPrivateSkillVariants({ target: bare })).toThrow("not a live capability");
     expect(() => copyAllSkillPayloads({ target: bare, clean: true })).toThrow("not a live capability");
     expect(() => resetSkillsTarget(bare)).toThrow("not a live capability");
     expectUnchanged(fixture);
@@ -316,9 +299,6 @@ describe("capability-only copy entry points", () => {
         "repoRoot is bound",
       );
       expect(() => copyAllSkillPayloads({ repoRoot: parent, target: capability, clean: true })).toThrow(
-        "repoRoot is bound",
-      );
-      expect(() => copyPrivateSkillVariants({ repoRoot: swappedRepo, target: capability })).toThrow(
         "repoRoot is bound",
       );
       expect(() => copyAllSkillPayloads({ repoRoot: capability.canonicalRepoRoot, target: capability })).toThrow(
@@ -378,69 +358,8 @@ describe("capability-only copy entry points", () => {
 
       expect(() => copyAllSkillPayloads({ target: capability, clean: true })).toThrow("directory identity");
       expect(() => resetSkillsTarget(capability)).toThrow("directory identity");
-      expect(() => copyPrivateSkillVariants({ target: capability })).toThrow("directory identity");
       expectUnchanged(fixture);
     });
-  });
-
-  it("rejects a `.variants` symlink before any mutation in a variants-only copy", () => {
-    const parent = tempDir("first-tree-skill-target-varsl-");
-    const fixture = plantSentinels(parent);
-    const external = tempDir("first-tree-skill-target-varsl-ext-");
-    const externalFixture = plantSentinels(external);
-    symlinkSync(join(external, "skills"), join(parent, "skills", ".variants"), "dir");
-
-    withTrustedSkillsTarget({ trustedParentDir: parent }, (capability) => {
-      expect(() => copyPrivateSkillVariants({ target: capability })).toThrow("not a real directory");
-      expect(lstatSync(join(capability.targetSkillsRoot, ".variants")).isSymbolicLink()).toBe(true);
-    });
-    expectUnchanged(fixture);
-    expectUnchanged(externalFixture);
-  });
-
-  it("rejects a `.variants` symlink before any public write in a full copy with clean:false", () => {
-    const parent = tempDir("first-tree-skill-target-varsfull-");
-    const fixture = plantSentinels(parent);
-    const external = tempDir("first-tree-skill-target-varsfull-ext-");
-    const externalFixture = plantSentinels(external);
-    symlinkSync(join(external, "skills"), join(parent, "skills", ".variants"), "dir");
-
-    withTrustedSkillsTarget({ trustedParentDir: parent }, (capability) => {
-      expect(() => copyAllSkillPayloads({ target: capability, clean: false })).toThrow("not a real directory");
-      // No public skill payload was copied before the failure.
-      expect(readdirSync(capability.targetSkillsRoot).sort()).toEqual([".variants", "sentinel.txt"].sort());
-    });
-    expectUnchanged(fixture);
-    expectUnchanged(externalFixture);
-  });
-
-  it.skipIf(process.platform === "win32")("rejects a `.variants` special file before any mutation (POSIX FIFO)", () => {
-    const parent = tempDir("first-tree-skill-target-varsfifo-");
-    const fixture = plantSentinels(parent);
-    const fifoPath = join(parent, "skills", ".variants");
-    const mkfifo = spawnSync("mkfifo", [fifoPath]);
-    expect(mkfifo.status).toBe(0);
-
-    withTrustedSkillsTarget({ trustedParentDir: parent }, (capability) => {
-      expect(() => copyPrivateSkillVariants({ target: capability })).toThrow("not a real directory");
-      expect(() => copyAllSkillPayloads({ target: capability, clean: false })).toThrow("not a real directory");
-    });
-    expectUnchanged(fixture);
-    expect(lstatSync(fifoPath).isFIFO()).toBe(true);
-  });
-
-  it("rejects a `.variants` regular file before any mutation in a variants-only copy", () => {
-    const parent = tempDir("first-tree-skill-target-varsfile-");
-    const fixture = plantSentinels(parent);
-    const filePath = join(parent, "skills", ".variants");
-    writeFileSync(filePath, "not-a-directory");
-    const fileHash = sha256(filePath);
-
-    withTrustedSkillsTarget({ trustedParentDir: parent }, (capability) => {
-      expect(() => copyPrivateSkillVariants({ target: capability })).toThrow("not a real directory");
-    });
-    expect(sha256(filePath)).toBe(fileHash);
-    expectUnchanged(fixture);
   });
 
   it("rejects a dangling symlink as the skills target at capability creation", () => {
@@ -462,25 +381,9 @@ describe("capability-only copy entry points", () => {
 
       expect(() => copyAllSkillPayloads({ target: capability, clean: true })).toThrow("no longer a real directory");
       expect(() => resetSkillsTarget(capability)).toThrow("no longer a real directory");
-      expect(() => copyPrivateSkillVariants({ target: capability })).toThrow("no longer a real directory");
       expect(lstatSync(link).isSymbolicLink()).toBe(true);
       expect(readlinkSync(link)).toBe(join(parent, "nonexistent-destination"));
     });
-  });
-
-  it("rejects a dangling symlink as `.variants` before any mutation (variants-only and full copy)", () => {
-    const parent = tempDir("first-tree-skill-target-dangling-vars-");
-    const fixture = plantSentinels(parent);
-    const link = join(parent, "skills", ".variants");
-    symlinkSync(join(parent, "nonexistent-destination"), link, "dir");
-
-    withTrustedSkillsTarget({ trustedParentDir: parent }, (capability) => {
-      expect(() => copyPrivateSkillVariants({ target: capability })).toThrow("not a real directory");
-      expect(() => copyAllSkillPayloads({ target: capability, clean: false })).toThrow("not a real directory");
-    });
-    expect(lstatSync(link).isSymbolicLink()).toBe(true);
-    expect(readlinkSync(link)).toBe(join(parent, "nonexistent-destination"));
-    expectUnchanged(fixture);
   });
 });
 
@@ -540,7 +443,6 @@ describe("source identity and containment", () => {
 
   it.each([
     ["skills", join("skills", "nested")],
-    ["variants", join("skill-variants", "nested")],
   ])("rejects a target beneath the source %s subtree", (_label, nestedParent) => {
     const repo = tempDir("first-tree-skill-src-subtree-");
     makeFakeRepo(repo);
@@ -554,7 +456,6 @@ describe("source identity and containment", () => {
   it.each([
     ["repo root", (repo: string) => join(repo)],
     ["source skills root", (repo: string) => join(repo, "skills")],
-    ["source variants root", (repo: string) => join(repo, "skill-variants")],
   ])("invalidates the capability when the %s is replaced by another real directory at the same path", (_label, pick) => {
     const repo = tempDir("first-tree-skill-src-replace-");
     makeFakeRepo(repo);
@@ -575,7 +476,6 @@ describe("source identity and containment", () => {
       expect(() => copyAllSkillPayloads({ target: capability, clean: true })).toThrow(
         "no longer matches the verified identity",
       );
-      expect(() => copyPrivateSkillVariants({ target: capability })).toThrow("no longer matches the verified identity");
       expect(() => resetSkillsTarget(capability)).toThrow("no longer matches the verified identity");
       expect(sha256(sentinel)).toBe(sentinelHash);
       expect(existsSync(capability.targetSkillsRoot)).toBe(false);
@@ -595,7 +495,6 @@ describe("source identity and containment", () => {
       expect(() => copyAllSkillPayloads({ target: capability, clean: true })).toThrow(
         "no longer matches the verified identity",
       );
-      expect(() => copyPrivateSkillVariants({ target: capability })).toThrow("no longer matches the verified identity");
       expect(() => resetSkillsTarget(capability)).toThrow("no longer matches the verified identity");
     });
     expectUnchanged(fixture);
@@ -607,14 +506,13 @@ describe("source identity and containment", () => {
     const parent = tempDir("first-tree-skill-src-danglinglink-parent-");
 
     withTrustedSkillsTarget({ repoRoot: repo, trustedParentDir: parent }, (capability) => {
-      rmSync(join(repo, "skill-variants"), { recursive: true });
-      symlinkSync(join(repo, "nonexistent-destination"), join(repo, "skill-variants"), "dir");
+      rmSync(join(repo, "skills"), { recursive: true });
+      symlinkSync(join(repo, "nonexistent-destination"), join(repo, "skills"), "dir");
 
-      expect(() => copyPrivateSkillVariants({ target: capability })).toThrow("no longer matches the verified identity");
       expect(() => copyAllSkillPayloads({ target: capability, clean: true })).toThrow(
         "no longer matches the verified identity",
       );
-      expect(lstatSync(join(repo, "skill-variants")).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(repo, "skills")).isSymbolicLink()).toBe(true);
       expect(existsSync(capability.targetSkillsRoot)).toBe(false);
     });
   });
@@ -628,17 +526,12 @@ describe("source identity and containment", () => {
     const cliResult = withTrustedSkillsTarget({ repoRoot: repo, trustedParentDir: join(repo, "apps", "cli") }, (cap) =>
       copyAllSkillPayloads({ target: cap, clean: true }),
     );
-    expect(cliResult).toEqual({ publicCount: 1, variantCount: 2 });
+    expect(cliResult).toEqual({ publicCount: 1 });
     withTrustedSkillsTarget({ repoRoot: repo, trustedParentDir: join(repo, "packages", "client") }, (cap) => {
       resetSkillsTarget(cap);
-      expect(copyPrivateSkillVariants({ target: cap })).toBe(2);
     });
     expect(existsSync(join(repo, "apps", "cli", "skills", "demo-skill", "SKILL.md"))).toBe(true);
-    expect(
-      existsSync(
-        join(repo, "packages", "client", "skills", ".variants", "local-context", "first-tree-read", "SKILL.md"),
-      ),
-    ).toBe(true);
+    expect(readdirSync(join(repo, "packages", "client", "skills"))).toEqual([]);
   });
 });
 
@@ -664,7 +557,6 @@ describe("transaction lifecycle", () => {
     ).toThrow("callback boom");
 
     expect(() => copyAllSkillPayloads({ target: escaped, clean: true })).toThrow("not a live capability");
-    expect(() => copyPrivateSkillVariants({ target: escaped })).toThrow("not a live capability");
     expect(() => resetSkillsTarget(escaped)).toThrow("not a live capability");
     expectUnchanged(fixture);
   });
@@ -710,19 +602,18 @@ describe("transaction lifecycle", () => {
     expect(caught).toBe(true);
     expect(caughtValue).toBe(thrown);
     expect(() => copyAllSkillPayloads({ target: escaped, clean: true })).toThrow("not a live capability");
-    expect(() => copyPrivateSkillVariants({ target: escaped })).toThrow("not a live capability");
     expect(() => resetSkillsTarget(escaped)).toThrow("not a live capability");
     expectUnchanged(fixture);
     // A fresh transaction completes, proving the guards were closed.
     const result = withTrustedSkillsTarget({ trustedParentDir: parent }, (capability) =>
       copyAllSkillPayloads({ target: capability, clean: true }),
     );
-    expect(result.variantCount).toBe(2);
+    expect(result.publicCount).toBeGreaterThan(0);
   });
 
-  it("never invokes the callback when construction fails midway (missing source variants root)", () => {
+  it("never invokes the callback when construction fails midway (missing source skills root)", () => {
     const repo = tempDir("first-tree-skill-txn-midfail-");
-    mkdirSync(join(repo, "skills", "demo-skill"), { recursive: true });
+    mkdirSync(join(repo, "other"), { recursive: true });
     const parent = tempDir("first-tree-skill-txn-midfail-parent-");
     const fixture = plantSentinels(parent);
 
@@ -732,14 +623,14 @@ describe("transaction lifecycle", () => {
 
   it("closes every handle across many successful and failing transactions (no FD leak)", () => {
     // A leaked handle per transaction would exhaust the process fd limit well
-    // within these iterations (4 handles per success, 1-3 per mid failure).
+    // within these iterations (3 handles per success, 1-2 per mid failure).
     for (let index = 0; index < 300; index += 1) {
       const parent = tempDir("first-tree-skill-txn-fd-ok-");
       withTrustedSkillsTarget({ trustedParentDir: parent }, () => {});
     }
     for (let index = 0; index < 300; index += 1) {
       const repo = tempDir("first-tree-skill-txn-fd-fail-repo-");
-      mkdirSync(join(repo, "skills", "demo-skill"), { recursive: true });
+      mkdirSync(join(repo, "other"), { recursive: true });
       const parent = tempDir("first-tree-skill-txn-fd-fail-parent-");
       expectTransactionRejected({ repoRoot: repo, trustedParentDir: parent }, "not a real directory");
     }
@@ -748,7 +639,7 @@ describe("transaction lifecycle", () => {
     const copied = withTrustedSkillsTarget({ trustedParentDir: parent }, (capability) =>
       copyAllSkillPayloads({ target: capability, clean: true }),
     );
-    expect(copied.variantCount).toBe(2);
+    expect(copied.publicCount).toBeGreaterThan(0);
   });
 
   // EACCES on open only bites for non-root POSIX users; roots and Windows
@@ -756,16 +647,16 @@ describe("transaction lifecycle", () => {
   it.skipIf(process.platform === "win32" || (typeof process.geteuid === "function" && process.geteuid() === 0))(
     "closes already-opened handles when a later source directory cannot be opened",
     () => {
-      // Each iteration opens parent + repo + skills successfully, then fails
-      // opening the chmod'd variants root: 100 × 3 leaked handles would hit
-      // the fd limit if the partial-open path did not close in reverse.
+      // Each iteration opens parent + repo successfully, then fails opening
+      // the chmod'd skills root: 100 × 2 leaked handles would hit the fd
+      // limit if the partial-open path did not close in reverse.
       for (let index = 0; index < 100; index += 1) {
         const repo = tempDir("first-tree-skill-txn-partial-");
         makeFakeRepo(repo);
-        chmodSync(join(repo, "skill-variants"), 0o000);
+        chmodSync(join(repo, "skills"), 0o000);
         const parent = tempDir("first-tree-skill-txn-partial-parent-");
         expectTransactionRejected({ repoRoot: repo, trustedParentDir: parent }, "EACCES");
-        chmodSync(join(repo, "skill-variants"), 0o755);
+        chmodSync(join(repo, "skills"), 0o755);
       }
       const parent = tempDir("first-tree-skill-txn-partial-final-");
       withTrustedSkillsTarget({ trustedParentDir: parent }, () => {});
@@ -848,16 +739,14 @@ for (let i = 0; i < 5000; i += 1) {
       const result = withTrustedSkillsTarget({ trustedParentDir: parent }, (capability) =>
         copyAllSkillPayloads({ target: capability, clean: true }),
       );
-      expect(result.variantCount).toBe(2);
-      expect(existsSync(join(parent, "skills", ".variants", "local-context", "first-tree-read", "SKILL.md"))).toBe(
-        true,
-      );
+      expect(result.publicCount).toBeGreaterThan(0);
+      expect(existsSync(join(parent, "skills", "first-tree-welcome", "SKILL.md"))).toBe(true);
     },
   );
 });
 
 describe("verified copies", () => {
-  it("copies public skills and private variants into a trusted temp target, idempotently across cleans", () => {
+  it("copies public skills into a trusted temp target, idempotently across cleans", () => {
     const parent = tempDir("first-tree-skill-target-copy-");
 
     withTrustedSkillsTarget({ trustedParentDir: parent }, (capability) => {
@@ -866,19 +755,13 @@ describe("verified copies", () => {
       const second = copyAllSkillPayloads({ target: capability, clean: true });
 
       expect(first.publicCount).toBeGreaterThan(0);
-      expect(first.variantCount).toBe(2);
       expect(second).toEqual(first);
       expect(existsSync(join(capability.targetSkillsRoot, "stale.txt"))).toBe(false);
       const publicNames = readdirSync(capability.targetSkillsRoot, { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
         .map((entry) => entry.name);
       expect(publicNames.length).toBe(first.publicCount);
-      expect(
-        readdirSync(join(capability.targetSkillsRoot, ".variants", "local-context"), { withFileTypes: true })
-          .filter((entry) => entry.isDirectory())
-          .map((entry) => entry.name)
-          .sort(),
-      ).toEqual(["first-tree-read", "first-tree-write"]);
+      expect(existsSync(join(capability.targetSkillsRoot, ".variants"))).toBe(false);
     });
   });
 
@@ -904,22 +787,15 @@ describe("verified copies", () => {
     });
   });
 
-  it("supports resetSkillsTarget plus a variants-only copy", () => {
-    const parent = tempDir("first-tree-skill-target-variants-");
+  it("supports resetSkillsTarget as a standalone wipe of the target", () => {
+    const parent = tempDir("first-tree-skill-target-reset-");
+    const fixture = plantSentinels(parent);
 
     withTrustedSkillsTarget({ trustedParentDir: parent }, (capability) => {
       resetSkillsTarget(capability);
-      const copied = copyPrivateSkillVariants({ target: capability });
 
-      expect(copied).toBe(2);
-      expect(
-        existsSync(join(capability.targetSkillsRoot, ".variants", "local-context", "first-tree-read", "SKILL.md")),
-      ).toBe(true);
-      expect(
-        readdirSync(capability.targetSkillsRoot, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-          .map((entry) => entry.name),
-      ).toEqual([]);
+      expect(readdirSync(capability.targetSkillsRoot)).toEqual([]);
     });
+    expect(sha256(fixture.control)).toBe(fixture.controlHash);
   });
 });

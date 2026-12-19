@@ -40,7 +40,7 @@ This sketch is not the shipped command inventory; the current contract lives in
 | --- | --- |
 | `first-tree login` / `logout` / `status` | Account and local session entry points. |
 | `first-tree doctor` | Environment, authentication, and runtime diagnostics. |
-| `first-tree tree verify` | Context Tree structural validation entry point; other `tree` commands are documented in the current contract. |
+| `first-tree tree` / `first-tree context` | Removed; Context Tree commands come from the `context-tree` CLI of `@first-tree-ai/context-tree`. |
 | `first-tree github *` | GitHub entity attention — `follow` / `unfollow` / `following` wire (or sever) an entity's webhook event stream for a chat. See [github-webhook-routing](../../cloud/automation/github-webhook-routing.md). |
 | `first-tree gitlab *` | GitLab Issue and Merge Request chat attention — `follow` records a pending-capable local declaration, `following` lists explicit declarations, and `unfollow` removes manual attention without suppressing personnel-directed routing. See [gitlab-integration](../../cloud/automation/gitlab-integration.md). |
 | `first-tree agent *` | Agent setup, registration, and coordination entry points. |

@@ -1,32 +1,32 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FirstTreeHubSDK } from "../cloud/sdk.js";
 import {
   applyContextSourceToHandlerConfig,
   classifyAgentContextTreeInfo,
   contextSourceFromHandlerConfig,
+  contextSourceKey,
   effectiveContextSourceKind,
-  hasRemoteLatch,
-  inspectRemoteLatch,
-  recordRemoteBindingObservation,
+  isAuthoritativeNone,
+  preparationCoordinatesFromSource,
   remoteGitAttributionFromSource,
   resolveAgentContextSource,
-  SOURCE_STATE_REL,
 } from "../runtime/context-source.js";
 
+const configMocks = vi.hoisted(() => ({ repository: null as string | null }));
+
+vi.mock("@first-tree/shared/config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@first-tree/shared/config")>();
+  return { ...actual, readContextTreeRepository: () => configMocks.repository };
+});
+
 const workspaces: string[] = [];
+
+beforeEach(() => {
+  configMocks.repository = null;
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -111,7 +111,7 @@ describe("classifyAgentContextTreeInfo", () => {
 });
 
 describe("resolveAgentContextSource", () => {
-  it("safely creates a missing fresh Agent home before authorizing Local", async () => {
+  it("safely creates a missing fresh Agent home and resolves an unbound Agent to none", async () => {
     const parent = workspace();
     const root = join(parent, "fresh-agent");
     await expect(
@@ -120,16 +120,80 @@ describe("resolveAgentContextSource", () => {
         root,
         vi.fn(),
       ),
-    ).resolves.toEqual({ kind: "local", path: join(root, "local-context") });
+    ).resolves.toEqual({ kind: "none", reason: "unbound" });
     expect(lstatSync(root).isDirectory()).toBe(true);
+    expect(existsSync(join(root, "local-context"))).toBe(false);
   });
 
-  it("does not activate Local when required Agent wire keys are missing", async () => {
+  it("maps a GitHub Team binding to external with the normalized repository and branch", async () => {
+    const logs: string[] = [];
+    for (const repo of [
+      "git@github.com:acme/context-tree.git",
+      "https://github.com/acme/context-tree.git",
+      "ssh://git@github.com/acme/context-tree.git",
+    ]) {
+      const root = workspace();
+      await expect(
+        resolveAgentContextSource(
+          sdk({ bindingState: "bound", repo, branch: "release/2026-07", provider: "github" }),
+          root,
+          (msg) => logs.push(msg),
+        ),
+      ).resolves.toEqual({ kind: "external", repository: "acme/context-tree", ref: "release/2026-07" });
+      // The context-tree CLI owns the checkout: nothing lands in the workspace.
+      expect(existsSync(join(root, "context-tree"))).toBe(false);
+      expect(existsSync(join(root, ".first-tree-workspace", "source-state.json"))).toBe(false);
+    }
+    expect(logs).toContain("Context source: context-tree CLI for acme/context-tree@release/2026-07 (Team binding)");
+  });
+
+  it("maps a GitLab or self-hosted Team binding to none unsupported", async () => {
+    const logs: string[] = [];
+    await expect(
+      resolveAgentContextSource(
+        sdk({ bindingState: "bound", repo: "https://gitlab.com/acme/tree.git", branch: "main", provider: "gitlab" }),
+        workspace(),
+        (msg) => logs.push(msg),
+      ),
+    ).resolves.toEqual({ kind: "none", reason: "unsupported" });
+    await expect(
+      resolveAgentContextSource(
+        sdk({ bindingState: "bound", repo: "git@git.example.invalid:acme/tree.git", branch: "main", provider: null }),
+        workspace(),
+        (msg) => logs.push(msg),
+      ),
+    ).resolves.toEqual({ kind: "none", reason: "unsupported" });
+    expect(logs.every((line) => line.startsWith("Context source unsupported:"))).toBe(true);
+  });
+
+  it("lets a machine-wide context_tree.repository win without fetching the Team binding", async () => {
+    configMocks.repository = "acme/machine-tree";
+    const bound = sdk({
+      bindingState: "bound",
+      repo: "git@github.com:acme/team-tree.git",
+      branch: "main",
+      provider: "github",
+    });
+    await expect(resolveAgentContextSource(bound, workspace(), vi.fn())).resolves.toEqual({
+      kind: "external",
+      repository: "acme/machine-tree",
+      ref: null,
+    });
+    expect(bound.getAgentContextTreeConfig).not.toHaveBeenCalled();
+
+    const unbound = sdk({ bindingState: "unbound", repo: null, branch: "main", provider: null });
+    await expect(resolveAgentContextSource(unbound, workspace(), vi.fn())).resolves.toEqual({
+      kind: "external",
+      repository: "acme/machine-tree",
+      ref: null,
+    });
+  });
+
+  it("resolves unknown when required Agent wire keys are missing", async () => {
     const root = workspace();
     await expect(
       resolveAgentContextSource(sdk({ bindingState: "unbound", repo: null, branch: "main" }), root, vi.fn()),
     ).resolves.toEqual({ kind: "none", reason: "unknown" });
-    expect(existsSync(join(root, "local-context"))).toBe(false);
 
     await expect(
       resolveAgentContextSource(
@@ -142,7 +206,6 @@ describe("resolveAgentContextSource", () => {
         vi.fn(),
       ),
     ).resolves.toEqual({ kind: "none", reason: "unknown" });
-    expect(inspectRemoteLatch(root).status).toBe("absent");
   });
 
   it("treats SDK schema failure for missing provider or branch as unknown, not unbound", async () => {
@@ -172,22 +235,17 @@ describe("resolveAgentContextSource", () => {
       getAccessToken: () => "access-token",
     });
 
-    const missingProvider = workspace();
-    await expect(resolveAgentContextSource(realSdk, missingProvider, vi.fn())).resolves.toEqual({
+    await expect(resolveAgentContextSource(realSdk, workspace(), vi.fn())).resolves.toEqual({
       kind: "none",
       reason: "unknown",
     });
-    expect(existsSync(join(missingProvider, "local-context"))).toBe(false);
-
-    const missingBranch = workspace();
-    await expect(resolveAgentContextSource(realSdk, missingBranch, vi.fn())).resolves.toEqual({
+    await expect(resolveAgentContextSource(realSdk, workspace(), vi.fn())).resolves.toEqual({
       kind: "none",
       reason: "unknown",
     });
-    expect(inspectRemoteLatch(missingBranch).status).toBe("absent");
   });
 
-  it("fail-closes symlinked workspace and runtime roots without writing through them", async () => {
+  it("fail-closes a symlinked workspace root without writing through it", async () => {
     const parent = workspace();
     const externalWorkspace = join(parent, "external-workspace");
     const linkedWorkspace = join(parent, "linked-agent");
@@ -201,59 +259,6 @@ describe("resolveAgentContextSource", () => {
       ),
     ).rejects.toThrow(/must not be a symlink/);
     expect(lstatSync(linkedWorkspace).isSymbolicLink()).toBe(true);
-
-    const root = workspace();
-    const externalRuntime = join(parent, "external-runtime");
-    mkdirSync(externalRuntime);
-    symlinkSync(externalRuntime, join(root, ".first-tree-workspace"));
-    await expect(
-      recordRemoteBindingObservation(root, { repoUrl: "git@github.com:acme/tree.git", branch: "main" }),
-    ).rejects.toThrow(/must not be a symlink/);
-    expect(existsSync(join(externalRuntime, "source-state.json"))).toBe(false);
-    expect(existsSync(join(externalRuntime, "context-source.lock"))).toBe(false);
-  });
-
-  it("activates Local only for authoritative unbound state without a latch", async () => {
-    const root = workspace();
-    await expect(
-      resolveAgentContextSource(
-        sdk({ bindingState: "unbound", repo: null, branch: "main", provider: null }),
-        root,
-        vi.fn(),
-      ),
-    ).resolves.toEqual({
-      kind: "local",
-      path: join(root, "local-context"),
-    });
-  });
-
-  it("writes a monotonic remote latch and never reactivates Local afterwards", async () => {
-    const root = workspace();
-    const logs: string[] = [];
-    await expect(
-      resolveAgentContextSource(
-        sdk({
-          bindingState: "bound",
-          repo: "git@github.com:acme/context-tree.git",
-          branch: "main",
-          provider: "github",
-        }),
-        root,
-        (msg) => logs.push(msg),
-      ),
-    ).resolves.toMatchObject({ kind: "remote", repoUrl: "git@github.com:acme/context-tree.git" });
-    expect(hasRemoteLatch(root)).toBe(true);
-    const firstLatch = readFileSync(join(root, SOURCE_STATE_REL), "utf8");
-
-    await expect(
-      resolveAgentContextSource(
-        sdk({ bindingState: "unbound", repo: null, branch: "main", provider: null }),
-        root,
-        (msg) => logs.push(msg),
-      ),
-    ).resolves.toEqual({ kind: "none", reason: "frozen" });
-    expect(readFileSync(join(root, SOURCE_STATE_REL), "utf8")).toBe(firstLatch);
-    expect(logs.some((line) => line.includes("remote binding was previously observed"))).toBe(true);
   });
 
   it("does not treat request failure or invalid state as unbound", async () => {
@@ -274,174 +279,144 @@ describe("resolveAgentContextSource", () => {
         vi.fn(),
       ),
     ).resolves.toEqual({ kind: "none", reason: "invalid" });
-    expect(hasRemoteLatch(root)).toBe(false);
   });
 
-  it("keeps Git attribution empty for Local so telemetry cannot ingest the live path", () => {
-    expect(remoteGitAttributionFromSource({ kind: "local", path: "/agent/local-context" })).toEqual({
-      contextTreePath: null,
-      contextTreeRepoUrl: null,
-    });
-  });
-
-  it("prevents a stale Local handler config from overwriting a latched remote publication", async () => {
-    const root = workspace();
-    await resolveAgentContextSource(
-      sdk({
-        bindingState: "bound",
-        repo: "git@github.com:acme/context-tree.git",
-        branch: "main",
-        provider: "github",
+  it("never logs raw repository or branch values from an unreadable payload", async () => {
+    const logs: string[] = [];
+    const invalidRepo = "http://private.example.invalid/secret-tree.git";
+    const invalidBranch = "private..branch";
+    await expect(
+      resolveAgentContextSource(
+        sdk({ bindingState: "bound", repo: invalidRepo, branch: "main", provider: null }),
+        workspace(),
+        (msg) => logs.push(msg),
+      ),
+    ).resolves.toEqual({ kind: "none", reason: "unknown" });
+    await expect(
+      resolveAgentContextSource(
+        sdk({
+          bindingState: "bound",
+          repo: "git@github.com:acme/context-tree.git",
+          branch: invalidBranch,
+          provider: "github",
+        }),
+        workspace(),
+        (msg) => logs.push(msg),
+      ),
+    ).resolves.toEqual({ kind: "none", reason: "unknown" });
+    const failing = {
+      getAgentContextTreeConfig: vi.fn(async () => {
+        throw new Error(`server returned ${invalidRepo} on ${invalidBranch}`);
       }),
-      root,
-      vi.fn(),
-    );
-    const frozen = await resolveAgentContextSource(
-      sdk({ bindingState: "unbound", repo: null, branch: "main", provider: null }),
-      root,
-      vi.fn(),
-    );
+    } as unknown as FirstTreeHubSDK;
+    await expect(resolveAgentContextSource(failing, workspace(), (msg) => logs.push(msg))).resolves.toEqual({
+      kind: "none",
+      reason: "unknown",
+    });
+    expect(logs.join("\n")).not.toContain(invalidRepo);
+    expect(logs.join("\n")).not.toContain(invalidBranch);
+  });
+});
+
+describe("isAuthoritativeNone", () => {
+  it("treats only unbound and unsupported as known answers", () => {
+    expect(isAuthoritativeNone("unbound")).toBe(true);
+    expect(isAuthoritativeNone("unsupported")).toBe(true);
+    expect(isAuthoritativeNone("unknown")).toBe(false);
+    expect(isAuthoritativeNone("invalid")).toBe(false);
+    expect(isAuthoritativeNone(undefined)).toBe(false);
+  });
+});
+
+describe("source projections", () => {
+  it("projects external sources onto handler config without any tree path", () => {
     const config = applyContextSourceToHandlerConfig(
       {
-        workspaceRoot: root,
+        workspaceRoot: "/ws",
         runtimeProvider: "codex",
-        contextSourceKind: "local",
-        contextTreePath: join(root, "local-context"),
-        contextTreeRepoUrl: null,
-        contextTreeBranch: null,
+        contextTreePath: "/ws/context-tree",
+        contextTreeRepoUrl: "git@github.com:acme/tree.git",
+        contextTreeBranch: "main",
       },
-      frozen,
+      { kind: "external", repository: "acme/tree", ref: "release" },
     );
     expect(config).toMatchObject({
-      contextSourceKind: "none",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree",
+      contextTreeRef: "release",
       contextTreePath: null,
       contextTreeRepoUrl: null,
       contextTreeBranch: null,
     });
-  });
+    expect(contextSourceFromHandlerConfig(config)).toEqual({
+      kind: "external",
+      repository: "acme/tree",
+      ref: "release",
+    });
 
-  it("treats a present but corrupt or future source-state as frozen, not absent", async () => {
-    const root = workspace();
-    mkdirSync(join(root, ".first-tree-workspace"), { recursive: true });
-    writeFileSync(join(root, SOURCE_STATE_REL), "{not-json");
-    expect(inspectRemoteLatch(root).status).toBe("unreadable");
-    expect(hasRemoteLatch(root)).toBe(true);
-    await expect(
-      resolveAgentContextSource(
-        sdk({ bindingState: "unbound", repo: null, branch: "main", provider: null }),
-        root,
-        vi.fn(),
-      ),
-    ).resolves.toEqual({ kind: "none", reason: "frozen" });
-
-    writeFileSync(
-      join(root, SOURCE_STATE_REL),
-      `${JSON.stringify({ schemaVersion: 2, remoteObserved: true, observedAt: "2026-08-13T00:00:00.000Z" })}\n`,
-    );
-    await expect(
-      resolveAgentContextSource(
-        sdk({ bindingState: "unbound", repo: null, branch: "main", provider: null }),
-        root,
-        vi.fn(),
-      ),
-    ).resolves.toEqual({ kind: "none", reason: "frozen" });
-  });
-
-  it("keeps a valid latch frozen when the network fetch fails", async () => {
-    const root = workspace();
-    await recordRemoteBindingObservation(root, { repoUrl: "git@github.com:acme/tree.git", branch: "main" });
-    const failing = {
-      getAgentContextTreeConfig: vi.fn(async () => {
-        throw new Error("offline");
-      }),
-    } as unknown as FirstTreeHubSDK;
-    await expect(resolveAgentContextSource(failing, root, vi.fn())).resolves.toEqual({
-      kind: "none",
-      reason: "frozen",
+    applyContextSourceToHandlerConfig(config, { kind: "none", reason: "unbound" });
+    expect(config).toMatchObject({
+      contextSourceKind: "none",
+      contextTreeRepository: null,
+      contextTreeRef: null,
+      contextTreePath: null,
     });
   });
 
-  it("never overwrites corrupt, future, symlinked, or non-file source state", async () => {
-    const cases: Array<(root: string, statePath: string) => string> = [
-      (_root, statePath) => {
-        writeFileSync(statePath, "{broken");
-        return readFileSync(statePath, "utf8");
-      },
-      (_root, statePath) => {
-        const bytes = `${JSON.stringify({
-          schemaVersion: 2,
-          remoteObserved: true,
-          observedAt: "2026-08-13T00:00:00.000Z",
-          repoUrl: "git@github.com:future/tree.git",
-          branch: "main",
-        })}\n`;
-        writeFileSync(statePath, bytes);
-        return bytes;
-      },
-      (root, statePath) => {
-        const target = join(root, "external-state.json");
-        writeFileSync(target, "external-bytes\n");
-        symlinkSync(target, statePath);
-        return readFileSync(target, "utf8");
-      },
-      (_root, statePath) => {
-        mkdirSync(statePath);
-        return "directory";
-      },
-    ];
-
-    for (const arrange of cases) {
-      const root = workspace();
-      const runtimeDir = join(root, ".first-tree-workspace");
-      mkdirSync(runtimeDir);
-      const statePath = join(root, SOURCE_STATE_REL);
-      const before = arrange(root, statePath);
-      await expect(
-        recordRemoteBindingObservation(root, { repoUrl: "git@github.com:acme/tree.git", branch: "main" }),
-      ).rejects.toThrow(/unreadable Context source state/);
-      if (lstatSync(statePath).isSymbolicLink()) {
-        expect(readFileSync(join(root, "external-state.json"), "utf8")).toBe(before);
-      } else if (lstatSync(statePath).isFile()) {
-        expect(readFileSync(statePath, "utf8")).toBe(before);
-      } else {
-        expect(lstatSync(statePath).isDirectory()).toBe(true);
-      }
-    }
+  it("keys external sources by repository and ref", () => {
+    expect(contextSourceKey({ kind: "external", repository: "acme/tree", ref: null })).not.toBe(
+      contextSourceKey({ kind: "external", repository: "acme/tree", ref: "main" }),
+    );
+    expect(contextSourceKey({ kind: "none", reason: "unbound" })).toBe("none");
   });
 
-  it("rejects invalid public remote coordinates before writing a latch", async () => {
-    const root = workspace();
-    await expect(recordRemoteBindingObservation(root, { repoUrl: "", branch: "main" })).rejects.toThrow();
-    await expect(
-      recordRemoteBindingObservation(root, { repoUrl: "git@github.com:acme/tree.git", branch: "" }),
-    ).rejects.toThrow();
-    expect(inspectRemoteLatch(root)).toEqual({ status: "absent" });
+  it("carries the repository and ref, or the none reason, into preparation coordinates", () => {
+    expect(preparationCoordinatesFromSource({ kind: "external", repository: "acme/tree", ref: "main" })).toEqual({
+      kind: "external",
+      path: null,
+      repoUrl: null,
+      branch: null,
+      repository: "acme/tree",
+      ref: "main",
+    });
+    expect(preparationCoordinatesFromSource({ kind: "none", reason: "unsupported" })).toEqual({
+      kind: "none",
+      path: null,
+      repoUrl: null,
+      branch: null,
+      noneReason: "unsupported",
+    });
+  });
+
+  it("keeps Git attribution empty for every source", () => {
+    expect(remoteGitAttributionFromSource({ kind: "external", repository: "acme/tree", ref: "main" })).toEqual({
+      contextTreePath: null,
+      contextTreeRepoUrl: null,
+    });
+    expect(remoteGitAttributionFromSource({ kind: "none", reason: "unbound" })).toEqual({
+      contextTreePath: null,
+      contextTreeRepoUrl: null,
+    });
   });
 });
 
 describe("contextSourceFromHandlerConfig", () => {
-  it("does not construct a fake local or remote from incomplete discriminators", () => {
+  it("does not construct a fake external source from incomplete discriminators", () => {
     expect(
       contextSourceFromHandlerConfig({
         workspaceRoot: "/ws",
         runtimeProvider: "codex",
-        contextSourceKind: "local",
-        contextTreePath: "",
+        contextSourceKind: "external",
+        contextTreeRepository: "",
       }),
     ).toEqual({ kind: "none", reason: "unknown" });
     expect(
       contextSourceFromHandlerConfig({
         workspaceRoot: "/ws",
         runtimeProvider: "codex",
-        contextSourceKind: "remote",
         contextTreePath: "/ws/context-tree",
-      }),
-    ).toEqual({ kind: "none", reason: "unknown" });
-    expect(
-      contextSourceFromHandlerConfig({
-        workspaceRoot: "/ws",
-        runtimeProvider: "codex",
-        contextTreePath: "/ws/local-context",
+        contextTreeRepoUrl: "git@github.com:acme/tree.git",
+        contextTreeBranch: "main",
       }),
     ).toEqual({ kind: "none", reason: "unknown" });
   });
@@ -449,27 +424,23 @@ describe("contextSourceFromHandlerConfig", () => {
 
 describe("effectiveContextSourceKind", () => {
   it("keeps external only for the providers the external installer supports", () => {
-    // The external CLI's installer accepts exactly `claude` and `codex`; the
-    // Claude family shares one home directory.
+    // The packaged Skills land in the Claude Code and Codex Skill roots.
     for (const provider of ["claude-code", "claude-code-tui", "codex"] as const) {
       expect(effectiveContextSourceKind("external", provider)).toBe("external");
     }
   });
 
   it("falls back to none for providers it cannot install Skills for", () => {
-    // Standing down `first-tree-{read,write,seed}` here would leave the machine
-    // with no Context Tree Skills at all, because `context-tree install` reports
-    // these hosts as skipped and writes nothing.
+    // Their Skill roots never receive the packaged `context-tree-*` Skills, so
+    // the briefing must not name a tree they cannot reach.
     for (const provider of ["cursor", "grok", "kimi-code", "opencode", "amp", "deepseek-harness", "pi"] as const) {
       expect(effectiveContextSourceKind("external", provider)).toBe("none");
     }
   });
 
-  it("passes every other kind through untouched for every provider", () => {
+  it("passes none through untouched for every provider", () => {
     for (const provider of ["claude-code", "codex", "cursor", "grok"] as const) {
-      for (const kind of ["remote", "local", "none"] as const) {
-        expect(effectiveContextSourceKind(kind, provider)).toBe(kind);
-      }
+      expect(effectiveContextSourceKind("none", provider)).toBe("none");
     }
   });
 });

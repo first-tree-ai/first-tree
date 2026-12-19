@@ -176,7 +176,6 @@ export {
   stripAnsi,
 } from "./providers/runtime-login.js";
 export { PROVIDER_SKILL_ROOTS } from "./providers/skill-roots.js";
-export { readCanonicalContextTreeWriteRouting } from "./runtime/agent-briefing.js";
 // Runtime
 export type { AgentSlotConfig } from "./runtime/agent-slot.js";
 export { AgentSlot } from "./runtime/agent-slot.js";
@@ -184,7 +183,6 @@ export type { ContextTreeBinding } from "./runtime/bootstrap.js";
 export {
   ensureWorkspaceRuntimeDir,
   migrateLegacyRuntimeLayout,
-  resolveAgentContextTreeBinding,
 } from "./runtime/bootstrap.js";
 export type {
   AdoptOptions,
@@ -214,7 +212,6 @@ export {
 } from "./runtime/client-connection.js";
 export type { AgentSlotYamlConfig, RuntimeConfig, SessionConfig } from "./runtime/config.js";
 export { loadRuntimeConfig } from "./runtime/config.js";
-export { recordRemoteBindingObservation } from "./runtime/context-source.js";
 export { Deduplicator } from "./runtime/deduplicator.js";
 export type { AttachmentUploader, SelfFence, WorkspaceFence } from "./runtime/doc-snapshots.js";
 export { buildMessageDocumentSnapshots } from "./runtime/doc-snapshots.js";
