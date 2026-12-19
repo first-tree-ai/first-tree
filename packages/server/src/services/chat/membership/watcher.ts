@@ -38,9 +38,9 @@ import {
   lockWatcherProjectionAgentMutation,
   lockWatcherProjectionMemberMutation,
 } from "./lock.js";
-import { addChatParticipants, recomputeChatWatchers } from "./participants.js";
+import { addChatParticipants, recomputeChatWatchers, recomputeWatchersForChats } from "./participants.js";
 
-export { recomputeChatWatchers };
+export { recomputeChatWatchers, recomputeWatchersForChats };
 
 /**
  * Structural DB type that accepts both the top-level `Database` and a
@@ -119,9 +119,7 @@ export async function lockWatcherProjectionForMemberChanges(
 
 /** Recompute an already-fenced set of watcher projections in stable order. */
 export async function recomputeWatcherChats(db: DbLike, chatIds: ReadonlyArray<string>): Promise<void> {
-  for (const chatId of [...new Set(chatIds)].sort()) {
-    await recomputeChatWatchers(db, chatId);
-  }
+  await recomputeWatchersForChats(db, chatIds);
 }
 
 /**
