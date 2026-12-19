@@ -43,6 +43,14 @@ import { type VerifySummary, verifyTreeRoot } from "./verify.js";
 const REPO_SUFFIX = "-context-tree";
 const GITHUB_REPO_NAME_MAX_LENGTH = 100;
 const DEFAULT_BRANCH = "main";
+/**
+ * Budget for one irreversible forge write (`repo create` / the first `git push`).
+ * Creating the remote and uploading the whole scaffold crosses user networks and
+ * credential helpers, so the 60s default for ordinary tree commands is too short;
+ * a timeout after the remote was created is reconciled below instead of retried.
+ * 10 minutes still bounds a hung process.
+ */
+const REMOTE_WRITE_TIMEOUT_MS = 10 * 60_000;
 
 export type TreeInitOptions = {
   provider?: ContextTreeProvider;
@@ -157,6 +165,275 @@ function ghApiJson(endpoint: string): Record<string, unknown> {
     throw new Error(`Unexpected GitHub API response for ${endpoint}`);
   }
   return parsed;
+}
+
+function isRemoteWrite(command: string, args: readonly string[]): boolean {
+  return (
+    (command === "git" && args[0] === "push") ||
+    ((command === "gh" || command === "glab") && args[0] === "repo" && args[1] === "create")
+  );
+}
+
+/** Forge runner that keeps reads on the default budget and gives irreversible writes their own. */
+function runForgeCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: Readonly<Record<string, string>> = {},
+): string {
+  return runCommand(
+    command,
+    args,
+    cwd,
+    env,
+    isRemoteWrite(command, args) ? { timeoutMs: REMOTE_WRITE_TIMEOUT_MS } : {},
+  );
+}
+
+type RemoteRefState =
+  | { kind: "matches-head" }
+  | { kind: "confirmed-missing" }
+  | { kind: "unexpected-head"; sha: string }
+  | { kind: "unknown"; reason: string };
+
+type GhApiHttpResponse = { status: number; body: string };
+
+/** Status line and body of a `gh api --include` response, or undefined when there is none. */
+function parseGhApiHttpResponse(raw: string): GhApiHttpResponse | undefined {
+  const status = /^HTTP\/[\d.]+\s+(\d{3})\b/.exec(raw);
+  if (status === null) {
+    return undefined;
+  }
+  const separator = raw.includes("\r\n\r\n") ? "\r\n\r\n" : "\n\n";
+  const bodyStart = raw.indexOf(separator);
+  return {
+    status: Number(status[1]),
+    body: bodyStart === -1 ? "" : raw.slice(bodyStart + separator.length),
+  };
+}
+
+/**
+ * Reads a GitHub API object together with the response's HTTP status. The
+ * status comes from the status line, never from text that may also contain
+ * the repository name or the ref.
+ */
+function ghApiRecordWithStatus(endpoint: string): { status: number; record: Record<string, unknown> } {
+  const response = parseGhApiHttpResponse(runCommand("gh", ["api", endpoint, "--include"], process.cwd()));
+  if (response === undefined) {
+    throw new Error(`gh api did not report an HTTP status for ${endpoint}`);
+  }
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`gh api returned HTTP ${response.status} for ${endpoint}`);
+  }
+  const parsed: unknown = JSON.parse(response.body);
+  if (!isRecord(parsed)) {
+    throw new Error(`Unexpected GitHub API response for ${endpoint}`);
+  }
+  return { status: response.status, record: parsed };
+}
+
+function ghApiFailureResponse(error: unknown): GhApiHttpResponse | undefined {
+  return isRecord(error) && typeof error.stdout === "string" ? parseGhApiHttpResponse(error.stdout) : undefined;
+}
+
+function describeGhApiFailure(error: unknown, response: GhApiHttpResponse | undefined): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return response === undefined ? message.slice(0, 300) : `HTTP ${response.status}: ${message.slice(0, 280)}`;
+}
+
+/**
+ * Reads the remote branch head and separates the definitive ref-missing
+ * answers (a real 404, and GitHub's HTTP 409 "Git Repository is empty" body
+ * for a just-created repository with no refs) from every other lookup
+ * failure: auth, rate-limit, network, and any other conflict must not
+ * authorize a write.
+ */
+function remoteBranchState(repoFullName: string, branch: string, localHead: string): RemoteRefState {
+  try {
+    const { record: commit } = ghApiRecordWithStatus(`repos/${repoFullName}/commits/${encodeURIComponent(branch)}`);
+    const sha = typeof commit.sha === "string" ? commit.sha : "";
+    return sha === localHead ? { kind: "matches-head" } : { kind: "unexpected-head", sha };
+  } catch (error) {
+    const response = ghApiFailureResponse(error);
+    if (response?.status === 404) {
+      return { kind: "confirmed-missing" };
+    }
+    // A just-created repository with no refs answers the commit lookup with
+    // HTTP 409 and the body message "Git Repository is empty." — also a
+    // definitive answer that the ref is missing. Any other 409 (a
+    // non-empty-repository conflict) stays unknown and must not authorize a
+    // write.
+    if (response?.status === 409 && isGitHubEmptyRepositoryBody(response.body)) {
+      return { kind: "confirmed-missing" };
+    }
+    return { kind: "unknown", reason: describeGhApiFailure(error, response) };
+  }
+}
+
+function isGitHubEmptyRepositoryBody(body: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return isRecord(parsed) && typeof parsed.message === "string" && parsed.message.includes("Git Repository is empty");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The remote URL to push through, matching what `gh repo create --source`
+ * used to install: the user's `git_protocol` config decides between SSH and
+ * HTTPS, so credentials that only work over SSH still reach their forge.
+ *
+ * `git_protocol` lives in gh's host-scoped config, so a bare `gh config get`
+ * misses it — an isolated GH_CONFIG_DIR with `git_protocol=ssh` on
+ * `github.com` still answers `https` to the bare query. Read it for the
+ * host the push targets; anything unreadable falls back to HTTPS.
+ */
+function githubPushRemoteUrl(repoFullName: string): string {
+  try {
+    const protocol = runCommand("gh", ["config", "get", "git_protocol", "--host", "github.com"], process.cwd())
+      .trim()
+      .toLowerCase();
+    if (protocol === "ssh") {
+      return `git@github.com:${repoFullName}.git`;
+    }
+  } catch {
+    // Fall back to HTTPS when the config cannot be read.
+  }
+  return `https://github.com/${repoFullName}`;
+}
+
+function ensureOriginRemote(treeRoot: string, repoUrl: string): void {
+  let current: string | null = null;
+  try {
+    current = runCommand("git", ["remote", "get-url", "origin"], treeRoot).trim();
+  } catch {
+    current = null;
+  }
+  if (current === null || current.length === 0) {
+    try {
+      runCommand("git", ["remote", "add", "origin", repoUrl], treeRoot);
+    } catch {
+      // The remote appeared between the read and the add; point it at the URL.
+      runCommand("git", ["remote", "set-url", "origin", repoUrl], treeRoot);
+    }
+    return;
+  }
+  if (canonicalGitRepoUrl(current) !== canonicalGitRepoUrl(repoUrl)) {
+    runCommand("git", ["remote", "set-url", "origin", repoUrl], treeRoot);
+  }
+}
+
+type GitHubCreateRecovery =
+  | { kind: "converged"; htmlUrl: string }
+  | { kind: "push-incomplete"; reason: string }
+  | { kind: "not-created"; reason: string }
+  | { kind: "unverifiable"; reason: string };
+
+/**
+ * Reconciles a timed-out create or push. A remote write is retried only when
+ * this run holds an authoritative creation success (the create command exited
+ * 0) AND the target ref is confirmed missing or already at the local HEAD. A
+ * timed-out create proves nothing about creation — a repository with the
+ * requested name may have pre-existed — so every ambiguous result is reported
+ * for the operator to verify, and nothing is written.
+ */
+function recoverTimedOutGitHubCreate(args: {
+  repoFullName: string;
+  repoUrl: string;
+  branch: string;
+  treeRoot: string;
+  createSucceeded: boolean;
+  pushRemoteUrl: string;
+}): GitHubCreateRecovery {
+  if (!args.createSucceeded) {
+    let repo: Record<string, unknown> | null = null;
+    let probeFailure: string | null = null;
+    try {
+      repo = ghApiRecordWithStatus(`repos/${args.repoFullName}`).record;
+    } catch (error) {
+      // A 404 is a definitive answer: no repository exists at this URL.
+      const response = ghApiFailureResponse(error);
+      if (response?.status !== 404) {
+        probeFailure = describeGhApiFailure(error, response).slice(0, 200);
+      }
+    }
+    if (probeFailure !== null) {
+      return {
+        kind: "unverifiable",
+        reason: `the repository probe failed (${probeFailure}), so whether ${args.repoUrl} exists is unknown`,
+      };
+    }
+    if (repo === null) {
+      return { kind: "not-created", reason: `no repository exists at ${args.repoUrl}` };
+    }
+    const htmlUrl = typeof repo.html_url === "string" ? repo.html_url : "";
+    if (htmlUrl !== args.repoUrl) {
+      return { kind: "not-created", reason: "the repository probe did not confirm the expected URL" };
+    }
+    return {
+      kind: "unverifiable",
+      reason: `a repository already exists at ${args.repoUrl}, but the create command timed out and this run cannot prove that it created that repository`,
+    };
+  }
+  let localHead: string;
+  try {
+    localHead = runCommand("git", ["rev-parse", "HEAD"], args.treeRoot).trim();
+  } catch (error) {
+    return {
+      kind: "push-incomplete",
+      reason: `could not read the local HEAD (${(error instanceof Error ? error.message : String(error)).slice(0, 200)})`,
+    };
+  }
+  if (localHead.length === 0) {
+    return { kind: "push-incomplete", reason: "could not read the local HEAD" };
+  }
+  const ref = remoteBranchState(args.repoFullName, args.branch, localHead);
+  if (ref.kind === "matches-head") {
+    return { kind: "converged", htmlUrl: args.repoUrl };
+  }
+  if (ref.kind === "unexpected-head") {
+    return {
+      kind: "push-incomplete",
+      reason: `branch ${args.branch} already exists at ${ref.sha || "an unknown commit"}, which is not the local HEAD`,
+    };
+  }
+  if (ref.kind === "unknown") {
+    return {
+      kind: "unverifiable",
+      reason: `the branch lookup for ${args.branch} failed (${ref.reason}), so the remote ref state is unknown`,
+    };
+  }
+  // Authoritative creation + confirmed-missing ref: completing the push is safe.
+  try {
+    ensureOriginRemote(args.treeRoot, args.pushRemoteUrl);
+    runForgeCommand("git", ["push", "--set-upstream", "origin", args.branch], args.treeRoot);
+  } catch (error) {
+    return {
+      kind: "push-incomplete",
+      reason: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+    };
+  }
+  const pushed = remoteBranchState(args.repoFullName, args.branch, localHead);
+  return pushed.kind === "matches-head"
+    ? { kind: "converged", htmlUrl: args.repoUrl }
+    : { kind: "push-incomplete", reason: "the pushed ref still does not match the local HEAD" };
+}
+
+function githubCreateRecoveryNote(
+  recovery: Exclude<GitHubCreateRecovery, { kind: "converged" }>,
+  repoUrl: string,
+  branch: string,
+  treeRoot: string,
+): string {
+  const resume = `git -C ${shellQuote(treeRoot)} push --set-upstream origin ${shellQuote(branch)}`;
+  if (recovery.kind === "push-incomplete") {
+    return ` This run created ${repoUrl}, but branch ${branch} is not at the local HEAD (${recovery.reason}); the scaffold in ${treeRoot} was preserved. Finish the push with \`${resume}\` before binding or retrying.`;
+  }
+  if (recovery.kind === "unverifiable") {
+    return ` ${recovery.reason}. The scaffold in ${treeRoot} was preserved; no recovery write was attempted. Verify on GitHub that ${repoUrl} was created by this run (owner and created_at) and that branch ${branch} is absent, then finish the push with \`${resume}\`; if the repository is not from this run, keep it and pass --dir for a new scaffold.`;
+  }
+  return ` The remote ${repoUrl} was not confirmed created (${recovery.reason}); the scaffold in ${treeRoot} was preserved. A retry will refuse that non-empty directory, so remove it or pass --dir.`;
 }
 
 function canonicalizeGithubOwnerLogin(owner: string): string {
@@ -824,7 +1101,7 @@ async function runProviderInitCommand(context: CommandContext, options: TreeInit
 
   try {
     if (input.mode === "create") {
-      createContextTreeRemote({ coordinate, branch: input.branch, public: options.public, treeRoot }, runCommand);
+      createContextTreeRemote({ coordinate, branch: input.branch, public: options.public, treeRoot }, runForgeCommand);
     } else {
       adoptContextTreeRemote({ coordinate, branch: input.branch, treeRoot }, runCommand);
       const verifySummary = verifyTreeRoot(treeRoot);
@@ -1028,9 +1305,12 @@ async function runInitCommand(context: CommandContext): Promise<void> {
     const title = options.title?.trim() || repoOwner;
     const repoName = options.name?.trim() || defaultRepoName(title);
     const repoFullName = `${repoOwner}/${repoName}`;
+    const intendedRepoUrl = `https://github.com/${repoFullName}`;
     const treeRoot = resolve(process.cwd(), options.dir?.trim() || repoName);
     if (existsSync(treeRoot) && readdirSync(treeRoot).length > 0) {
-      throw new Error(`Target directory is not empty: ${treeRoot}. Pass --dir to choose another path.`);
+      throw new Error(
+        `Target directory is not empty: ${treeRoot}. Pass --dir to choose another path. If a previous \`tree init\` created ${intendedRepoUrl} but was interrupted before the push finished, keep this directory and run \`git -C ${shellQuote(treeRoot)} push --set-upstream origin ${shellQuote(treeBranch)}\` before retrying.`,
+      );
     }
     const coverage = lookup ? buildCoverage(lookup, repoFullName) : null;
 
@@ -1053,7 +1333,6 @@ async function runInitCommand(context: CommandContext): Promise<void> {
     runCommand("git", ["add", "-A"], treeRoot);
     runCommand("git", ["commit", "-m", "chore: bootstrap context tree"], treeRoot);
 
-    const intendedRepoUrl = `https://github.com/${repoFullName}`;
     if (seedReader && seedTeamId) {
       const fresh = await preflightContextTreeSeed(seedReader, { teamId: seedTeamId });
       if (fresh.state.status === "bound") {
@@ -1078,49 +1357,81 @@ async function runInitCommand(context: CommandContext): Promise<void> {
       }
     }
 
-    // Irreversible remote write: create + push in one shot.
+    // Irreversible remote writes, split so recovery can distinguish an
+    // authoritative creation success from a mere push failure. Each write gets
+    // the remote-write budget; a timeout is reconciled instead of retried,
+    // because the local scaffold can no longer be recreated.
     const visibility = options.public ? "--public" : "--private";
     let htmlUrl: string;
+    let createSucceeded = false;
     try {
-      runCommand(
-        "gh",
-        ["repo", "create", repoFullName, visibility, "--source", treeRoot, "--remote", "origin", "--push"],
-        treeRoot,
-      );
-
+      runForgeCommand("gh", ["repo", "create", repoFullName, visibility], treeRoot);
+      createSucceeded = true;
       const repo = ghApiJson(`repos/${repoFullName}`);
       htmlUrl = typeof repo.html_url === "string" ? repo.html_url : "";
       if (htmlUrl !== intendedRepoUrl) {
         throw new Error(`GitHub did not confirm the expected URL for ${repoFullName}.`);
       }
+      ensureOriginRemote(treeRoot, githubPushRemoteUrl(repoFullName));
+      runForgeCommand("git", ["push", "--set-upstream", "origin", treeBranch], treeRoot);
     } catch (error) {
-      if (!seedReader || !seedTeamId) throw error;
-      let current: ContextTreeSeedPreflight;
-      try {
-        current = await preflightContextTreeSeed(seedReader, { teamId: seedTeamId });
-      } catch {
+      // Reconcile whenever this run holds the authoritative creation result:
+      // the push may have been interrupted (timeout) or failed outright, and
+      // the recovery below writes only when the remote ref state is proven.
+      const recovery = createSucceeded
+        ? recoverTimedOutGitHubCreate({
+            repoFullName,
+            repoUrl: intendedRepoUrl,
+            branch: treeBranch,
+            treeRoot,
+            createSucceeded,
+            pushRemoteUrl: githubPushRemoteUrl(repoFullName),
+          })
+        : recoverTimedOutGitHubCreate({
+            repoFullName,
+            repoUrl: intendedRepoUrl,
+            branch: treeBranch,
+            treeRoot,
+            createSucceeded: false,
+            pushRemoteUrl: githubPushRemoteUrl(repoFullName),
+          });
+      if (recovery?.kind === "converged") {
+        htmlUrl = recovery.htmlUrl;
+      } else {
+        const note = recovery === null ? "" : githubCreateRecoveryNote(recovery, intendedRepoUrl, treeBranch, treeRoot);
+        if (!seedReader || !seedTeamId) {
+          if (recovery === null) throw error;
+          throw new Error(
+            `GitHub create/push did not complete cleanly for ${intendedRepoUrl}.${note} Cause: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        let current: ContextTreeSeedPreflight;
+        try {
+          current = await preflightContextTreeSeed(seedReader, { teamId: seedTeamId });
+        } catch {
+          throw new Error(
+            `GitHub create/push did not complete cleanly for ${intendedRepoUrl}, and Team ${seedTeamId}'s binding could not be read back. The remote repository may exist; no rollback is claimed.${note} Inspect GitHub and the Server binding before retrying.`,
+          );
+        }
+        if (current.state.status === "bound" && bindingsMatch(current.state.binding, intendedRepoUrl, treeBranch)) {
+          printExistingSummary(context, {
+            outcome: "converged",
+            teamId: seedTeamId,
+            repo: current.state.binding.repo,
+            branch: current.state.binding.branch,
+            bound: true,
+          });
+          return;
+        }
+        if (current.state.status === "bound") {
+          throw new Error(
+            `GitHub create/push did not complete cleanly for ${intendedRepoUrl}. Team ${seedTeamId} is now bound to ${current.state.binding.repo}#${current.state.binding.branch}; that binding was preserved and no rollback is claimed.${note}`,
+          );
+        }
         throw new Error(
-          `GitHub create/push did not complete cleanly for ${intendedRepoUrl}, and Team ${seedTeamId}'s binding could not be read back. The remote repository may exist; no rollback is claimed. Inspect GitHub and the Server binding before retrying.`,
+          `GitHub create/push did not complete cleanly for ${intendedRepoUrl}. Team ${seedTeamId} remains unbound at branch ${current.state.branch}; the remote repository may exist and no rollback is claimed.${note} Inspect that exact repository before retrying.`,
         );
       }
-      if (current.state.status === "bound" && bindingsMatch(current.state.binding, intendedRepoUrl, treeBranch)) {
-        printExistingSummary(context, {
-          outcome: "converged",
-          teamId: seedTeamId,
-          repo: current.state.binding.repo,
-          branch: current.state.binding.branch,
-          bound: true,
-        });
-        return;
-      }
-      if (current.state.status === "bound") {
-        throw new Error(
-          `GitHub create/push did not complete cleanly for ${intendedRepoUrl}. Team ${seedTeamId} is now bound to ${current.state.binding.repo}#${current.state.binding.branch}; that binding was preserved and no rollback is claimed.`,
-        );
-      }
-      throw new Error(
-        `GitHub create/push did not complete cleanly for ${intendedRepoUrl}. Team ${seedTeamId} remains unbound at branch ${current.state.branch}; the remote repository may exist and no rollback is claimed. Inspect that exact repository before retrying.`,
-      );
     }
 
     let bound = false;
