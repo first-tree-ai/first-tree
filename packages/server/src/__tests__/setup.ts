@@ -73,6 +73,7 @@ const TRUNCATE_TABLES = [
   "agent_chat_sessions",
   "agent_resource_bindings",
   "resources",
+  "agent_templates",
   "agent_configs",
   "agent_presence",
   "invitation_redemptions",
