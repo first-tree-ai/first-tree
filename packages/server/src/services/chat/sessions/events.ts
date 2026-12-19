@@ -13,9 +13,9 @@ import { agents } from "../../../db/schema/agents.js";
 import { chatMembership } from "../../../db/schema/chat-membership.js";
 import { chats } from "../../../db/schema/chats.js";
 import { sessionEvents } from "../../../db/schema/session-events.js";
-import { ServiceUnavailableError } from "../../../errors.js";
 import { uuidv7 } from "../../../uuid.js";
-import { evaluatePendingContextTreeIoBeforeCleanup } from "../../context-tree/io.js";
+import { evaluatePendingContextTreeIoBeforeCleanup, retainedPendingIoFilterSql } from "../../context-tree/io.js";
+import { triageCleanupSessionEvents } from "./session-events-sweep.js";
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 1000;
@@ -239,7 +239,11 @@ export async function listEvents(
   const limit = Math.min(Math.max(options?.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
   const direction = options?.direction ?? "asc";
 
-  const conditions = [eq(sessionEvents.agentId, agentId), eq(sessionEvents.chatId, chatId)];
+  const conditions = [
+    eq(sessionEvents.agentId, agentId),
+    eq(sessionEvents.chatId, chatId),
+    retainedPendingIoFilterSql(),
+  ];
   if (options?.cursor !== undefined) {
     conditions.push(
       direction === "desc" ? lt(sessionEvents.seq, options.cursor) : gt(sessionEvents.seq, options.cursor),
@@ -325,6 +329,7 @@ export async function listChatSpeakerEvents(
             FROM session_events se
            WHERE se.agent_id = sp.agent_id
              AND se.chat_id  = ${chatId}
+             AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`)}
              AND se.kind     = 'turn_end'
         ) last_end ON TRUE
         LEFT JOIN LATERAL (
@@ -332,6 +337,7 @@ export async function listChatSpeakerEvents(
             FROM session_events se
            WHERE se.agent_id = sp.agent_id
              AND se.chat_id  = ${chatId}
+             AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`)}
              AND se.kind     IN ('tool_call', 'thinking', 'assistant_text')
              AND se.seq > coalesce(last_end.last_turn_end_seq, 0)
         ) turn_start ON TRUE
@@ -351,6 +357,7 @@ export async function listChatSpeakerEvents(
           FROM session_events se
          WHERE se.agent_id = sp.agent_id
            AND se.chat_id  = ${chatId}
+           AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`)}
          ORDER BY se.seq ${orderFragment}
          LIMIT ${limit + 1}
       ) w
@@ -422,7 +429,7 @@ function toEventRow(row: SpeakerWindowRow): {
   };
 }
 
-/** Total time a cleanup may spend deciding pending Context Tree IO before failing retryably. */
+/** Total time a cleanup may spend deciding pending Context Tree IO before the best-effort drain stops. */
 export const SESSION_CLEANUP_DRAIN_BUDGET_MS = 3000;
 
 export type ClearEventsOptions = {
@@ -450,14 +457,16 @@ export type ContextTreeDrainFailureReason = "binding_dependent_skip" | "no_progr
 export type ContextTreeDrainOutcome = { drained: true } | { drained: false; reason: ContextTreeDrainFailureReason };
 
 /**
- * Decide every pending Context Tree IO candidate for a session, then delete
- * its events — called on eviction / termination.
+ * Best-effort Context Tree IO drain, then retained-aware cleanup — called on
+ * eviction / termination.
  *
- * Undecided Context Tree IO candidates live only in these rows, so each
- * bounded evaluation slice is drained in a loop before the delete. There is
- * no deferred-delete state: if the total budget runs out or a round makes no
- * progress (for example only binding-dependent skips remain), the call throws
- * ServiceUnavailableError (503) and the caller retries; nothing is deleted.
+ * Pending candidates are decided in bounded rounds while the budget allows.
+ * The drain is best effort: a binding-dependent skip, a stalled evaluation or
+ * an exhausted budget never fails Reset. The cleanup triage then deletes every
+ * decided IO row, terminal skip and non-candidate, while retaining source rows
+ * behind a re-judgeable skip (hidden on read surfaces while the session is
+ * evicted, until a rebind consumes them) and undecided candidates inside the
+ * backfill window for the background tick.
  */
 export async function clearEvents(
   db: Database,
@@ -466,23 +475,21 @@ export async function clearEvents(
   options: ClearEventsOptions = {},
 ): Promise<void> {
   if (options.mode !== "delete") {
-    const outcome = await drainPendingContextTreeIo(
-      db,
-      { agentId, chatId },
-      options.drainBudgetMs ?? SESSION_CLEANUP_DRAIN_BUDGET_MS,
-    );
-    if (!outcome.drained) throw new ServiceUnavailableError(drainFailureMessage(outcome.reason));
+    await drainPendingContextTreeIo(db, { agentId, chatId }, options.drainBudgetMs ?? SESSION_CLEANUP_DRAIN_BUDGET_MS);
   }
   if (options.mode === "drain") return;
-  await db.delete(sessionEvents).where(and(eq(sessionEvents.agentId, agentId), eq(sessionEvents.chatId, chatId)));
+  await triageCleanupSessionEvents(
+    db,
+    sql`${sessionEvents.agentId} = ${agentId} AND ${sessionEvents.chatId} = ${chatId}`,
+  );
 }
 
 /**
  * Decide pending Context Tree IO candidates in bounded rounds until the scope
  * is fully drained or further evaluation cannot help. Returns the outcome
- * instead of throwing so callers choose their own failure semantics: session
- * reset fails retryably (503), while the runtime-switch archive keeps the
- * source rows and completes.
+ * instead of throwing so callers choose their own follow-up: session cleanup
+ * hands what remains to the retained-source triage and completes, while the
+ * runtime-switch archive keeps the rows for the background sweep.
  */
 export async function drainPendingContextTreeIo(
   db: Database,
@@ -496,17 +503,6 @@ export async function drainPendingContextTreeIo(
     if (evaluation.bindingDependentSkip) return { drained: false, reason: "binding_dependent_skip" };
     if (evaluation.decidedEvents === 0) return { drained: false, reason: "no_progress" };
     if (Date.now() >= deadline) return { drained: false, reason: "budget_exhausted" };
-  }
-}
-
-function drainFailureMessage(reason: ContextTreeDrainFailureReason): string {
-  switch (reason) {
-    case "binding_dependent_skip":
-      return "Pending Context Tree IO is blocked by a binding-dependent skip; the reset did not complete and can be retried after the Context Tree binding changes";
-    case "no_progress":
-      return "Pending Context Tree IO could not be decided; the reset did not complete and can be retried";
-    case "budget_exhausted":
-      return "Pending Context Tree IO did not drain within the cleanup budget; the reset did not complete and can be retried";
   }
 }
 
@@ -617,6 +613,7 @@ export async function summarizeContextTreeUsage(
         eq(agents.organizationId, organizationId),
         eq(sessionEvents.kind, "context_tree_usage"),
         gte(sessionEvents.createdAt, since),
+        retainedPendingIoFilterSql(),
       ),
     );
 
@@ -644,6 +641,7 @@ export async function summarizeContextTreeUsage(
         eq(agents.organizationId, organizationId),
         eq(sessionEvents.kind, "context_tree_usage"),
         gte(sessionEvents.createdAt, since),
+        retainedPendingIoFilterSql(),
       ),
     )
     .orderBy(desc(sessionEvents.createdAt))

@@ -10,8 +10,7 @@ import { contextTreeIoSkippedEvents } from "../db/schema/context-tree-io-skipped
 
 import { organizations } from "../db/schema/organizations.js";
 import { sessionEvents } from "../db/schema/session-events.js";
-import { ServiceUnavailableError } from "../errors.js";
-import { appendEvent, clearEvents } from "../services/chat/sessions/events.js";
+import { appendEvent, clearEvents, listEvents } from "../services/chat/sessions/events.js";
 import { archiveAllSessionsForAgent, finalizeTerminatedSession } from "../services/chat/sessions/lifecycle.js";
 import {
   buildContextTreeIoSummary,
@@ -556,7 +555,7 @@ describe("context-tree IO snapshot summary is read-only", () => {
     expect(ioRows).toEqual([{ source: "legacy_context_tree_usage" }]);
   });
 
-  it("re-evaluates the organization's events after the binding changes", async () => {
+  it("re-judges the organization's live events after the binding changes and keeps the source row", async () => {
     const app = getApp();
     const seed = await seedContextTreeChat();
     const event = await appendEvent(app.db, seed.agent.uuid, seed.chatId, {
@@ -622,8 +621,9 @@ describe("context-tree IO snapshot summary is read-only", () => {
       .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
     expect(stillThere).toEqual([{ id: event.id }]);
 
-    // A real rebind to the ref's repository clears the org's skip rows in the
-    // same transaction, so the event is judged again and becomes real IO.
+    // A real rebind to the ref's repository re-judges the retained event in
+    // the same transaction: the IO row is written and the source + skip rows
+    // are consumed so visibility never returns.
     await putOrgSetting(
       app.db,
       seed.organizationId,
@@ -637,16 +637,25 @@ describe("context-tree IO snapshot summary is read-only", () => {
       .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
     expect(cleared).toEqual([]);
 
+    const ioRows = await app.db
+      .select({ source: contextTreeIoEvents.source })
+      .from(contextTreeIoEvents)
+      .where(eq(contextTreeIoEvents.sourceSessionEventId, event.id));
+    expect(ioRows).toEqual([{ source: "claude_read_tool" }]);
+    // A live session keeps its source row and visibility; only evicted
+    // retained rows are consumed.
+    const kept = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.id, event.id));
+    expect(kept).toEqual([{ id: event.id }]);
+    expect((await listEvents(app.db, seed.agent.uuid, seed.chatId)).items.map((item) => item.id)).toEqual([event.id]);
+
     const evaluated = await evaluateContextTreeIoSessionEvents(app.db, {
       organizationId: seed.organizationId,
       windowDays: 7,
     });
-    expect(evaluated).toMatchObject({ evaluatedEvents: 1, recordedEvents: 1, skippedEvents: 0 });
-    const ioRows = await app.db
-      .select({ id: contextTreeIoEvents.sourceSessionEventId })
-      .from(contextTreeIoEvents)
-      .where(eq(contextTreeIoEvents.sourceSessionEventId, event.id));
-    expect(ioRows).toHaveLength(1);
+    expect(evaluated).toMatchObject({ evaluatedEvents: 0, recordedEvents: 0, skippedEvents: 0 });
   });
 
   it("drains a single organization's default backlog on consecutive ticks", async () => {
@@ -746,21 +755,26 @@ describe("context-tree IO snapshot summary is read-only", () => {
     expect(remaining).toHaveLength(0);
   });
 
-  it("fails retryably and keeps the session events when the drain budget is exhausted", async () => {
+  it("stops a best-effort drain on budget exhaustion and keeps only the undecided candidate", async () => {
     const app = getApp();
     const seed = await seedContextTreeChat();
     await seedPendingShellWrites(app, seed, 201);
 
-    await expect(clearEvents(app.db, seed.agent.uuid, seed.chatId, { drainBudgetMs: 0 })).rejects.toBeInstanceOf(
-      ServiceUnavailableError,
-    );
+    // A zero budget stops the drain after one bounded slice (200) instead of
+    // failing Resets: the 200 decided terminal skips are deleted and the one
+    // still-undecided candidate stays for the background evaluator.
+    await clearEvents(app.db, seed.agent.uuid, seed.chatId, { drainBudgetMs: 0 });
 
-    // The single round decided at most one slice (200); nothing was deleted.
+    const decided = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+    expect(decided).toHaveLength(200);
     const retained = await app.db
       .select({ id: sessionEvents.id })
       .from(sessionEvents)
       .where(eq(sessionEvents.agentId, seed.agent.uuid));
-    expect(retained).toHaveLength(201);
+    expect(retained).toHaveLength(1);
 
     // Retrying with the normal budget drains the last candidate and deletes.
     await clearEvents(app.db, seed.agent.uuid, seed.chatId);
@@ -777,11 +791,12 @@ describe("context-tree IO snapshot summary is read-only", () => {
     expect(remaining).toHaveLength(0);
   });
 
-  it("fails retryably on binding-dependent skips until rebind re-judges them", async () => {
+  it("completes cleanup on binding-dependent skips and re-judges the retained source on init", async () => {
     const app = getApp();
     const seed = await createTestAgent(app);
     const chatId = `chat-${crypto.randomUUID()}`;
     await app.db.insert(chats).values({ id: chatId, organizationId: seed.organizationId, type: "direct", topic: "io" });
+    await seedSuspendedSession(app, seed.agent.uuid, chatId, "evicted");
     const event = await appendEvent(app.db, seed.agent.uuid, chatId, {
       kind: "tool_call",
       payload: {
@@ -801,10 +816,10 @@ describe("context-tree IO snapshot summary is read-only", () => {
       },
     });
 
-    // The event decides as a binding-dependent skip, which no further
-    // evaluation can drain: clearEvents fails retryably instead of deleting
-    // the source row.
-    await expect(clearEvents(app.db, seed.agent.uuid, chatId)).rejects.toBeInstanceOf(ServiceUnavailableError);
+    // The event decides as a binding-dependent skip: cleanup succeeds, hides
+    // the source on read surfaces, and keeps both the source and skip rows so
+    // a later binding can re-judge it.
+    await clearEvents(app.db, seed.agent.uuid, chatId);
 
     const skipped = await app.db
       .select({ reason: contextTreeIoSkippedEvents.reason })
@@ -816,17 +831,17 @@ describe("context-tree IO snapshot summary is read-only", () => {
       .from(sessionEvents)
       .where(eq(sessionEvents.id, event.id));
     expect(retained).toEqual([{ id: event.id }]);
+    expect((await listEvents(app.db, seed.agent.uuid, chatId)).items).toEqual([]);
 
-    // Initializing the binding clears the skip row; the retained source event
-    // is re-evaluated and recorded instead of having been deleted.
+    // Initializing the binding re-judges the retained source inside the same
+    // transaction: the IO row is written and both the source and skip rows are
+    // deleted, so visibility never returns.
     await contextTreeSettings.putInitializedOrgContextTreeBinding(
       app.db,
       seed.organizationId,
       { repo: TREE_REPO, branch: "main" },
       { expectedUnboundBranch: "main", updatedBy: seed.userId },
     );
-
-    await clearEvents(app.db, seed.agent.uuid, chatId);
 
     const ioRows = await app.db
       .select({ source: contextTreeIoEvents.source })
@@ -838,51 +853,63 @@ describe("context-tree IO snapshot summary is read-only", () => {
       .from(sessionEvents)
       .where(eq(sessionEvents.id, event.id));
     expect(remaining).toEqual([]);
+    const remainingSkips = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.sourceSessionEventId, event.id));
+    expect(remainingSkips).toEqual([]);
+    expect((await listEvents(app.db, seed.agent.uuid, chatId)).items).toEqual([]);
   });
 
-  it("Reset fails retryably without evicting when pending IO exceeds one evaluation budget", async () => {
+  it("Reset evicts on budget exhaustion and leaves only the undecided candidate", async () => {
     const app = getApp();
     const seed = await seedContextTreeChat();
     await seedSuspendedSession(app, seed.agent.uuid, seed.chatId, "suspended");
     await seedPendingShellWrites(app, seed, 201);
 
-    await expect(
-      finalizeTerminatedSession(app.db, seed.agent.uuid, seed.chatId, seed.organizationId, undefined, undefined, {
-        drainBudgetMs: 0,
-      }),
-    ).rejects.toBeInstanceOf(ServiceUnavailableError);
-
-    // The failed reset committed nothing: the session is still suspended and
-    // every session event is still there.
+    // The reset commits even when the drain stops at its budget: 200 decided
+    // terminal skips are deleted and the one undecided candidate stays for the
+    // background evaluator.
+    const result = await finalizeTerminatedSession(
+      app.db,
+      seed.agent.uuid,
+      seed.chatId,
+      seed.organizationId,
+      undefined,
+      undefined,
+      { drainBudgetMs: 0 },
+    );
+    expect(result).toEqual({ state: "evicted", transitioned: true });
     const [session] = await app.db
       .select({ state: agentChatSessions.state })
       .from(agentChatSessions)
       .where(and(eq(agentChatSessions.agentId, seed.agent.uuid), eq(agentChatSessions.chatId, seed.chatId)));
-    expect(session?.state).toBe("suspended");
+    expect(session?.state).toBe("evicted");
     const retained = await app.db
       .select({ id: sessionEvents.id })
       .from(sessionEvents)
       .where(eq(sessionEvents.agentId, seed.agent.uuid));
-    expect(retained).toHaveLength(201);
+    expect(retained).toHaveLength(1);
+    const decided = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
+    expect(decided).toHaveLength(200);
 
-    // Retrying with the default budget drains the rest, evicts, and clears.
-    const result = await finalizeTerminatedSession(app.db, seed.agent.uuid, seed.chatId, seed.organizationId);
-    expect(result).toEqual({ state: "evicted", transitioned: true });
-    const [evicted] = await app.db
-      .select({ state: agentChatSessions.state })
-      .from(agentChatSessions)
-      .where(and(eq(agentChatSessions.agentId, seed.agent.uuid), eq(agentChatSessions.chatId, seed.chatId)));
-    expect(evicted?.state).toBe("evicted");
+    // A retry (or the background tick) decides the last candidate and the
+    // next cleanup removes it.
+    const retried = await finalizeTerminatedSession(app.db, seed.agent.uuid, seed.chatId, seed.organizationId);
+    expect(retried).toEqual({ state: "evicted", transitioned: false });
     const remaining = await app.db
       .select({ id: sessionEvents.id })
       .from(sessionEvents)
       .where(eq(sessionEvents.agentId, seed.agent.uuid));
     expect(remaining).toHaveLength(0);
-    const decided = await app.db
+    const allDecided = await app.db
       .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
       .from(contextTreeIoSkippedEvents)
       .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
-    expect(decided).toHaveLength(201);
+    expect(allDecided).toHaveLength(201);
   });
 
   it("Reset drains more pending IO than one evaluation budget within the default budget", async () => {
@@ -906,7 +933,7 @@ describe("context-tree IO snapshot summary is read-only", () => {
     expect(decided).toHaveLength(201);
   });
 
-  it("Reset fails retryably when a binding-dependent skip blocks the drain", async () => {
+  it("Reset evicts on a binding-dependent skip and keeps the retained source hidden until init", async () => {
     const app = getApp();
     const seed = await createTestAgent(app);
     const chatId = `chat-${crypto.randomUUID()}`;
@@ -931,20 +958,25 @@ describe("context-tree IO snapshot summary is read-only", () => {
       },
     });
 
-    await expect(
-      finalizeTerminatedSession(app.db, seed.agent.uuid, chatId, seed.organizationId),
-    ).rejects.toBeInstanceOf(ServiceUnavailableError);
+    const result = await finalizeTerminatedSession(app.db, seed.agent.uuid, chatId, seed.organizationId);
+    expect(result).toEqual({ state: "evicted", transitioned: true });
 
     const [session] = await app.db
       .select({ state: agentChatSessions.state })
       .from(agentChatSessions)
       .where(and(eq(agentChatSessions.agentId, seed.agent.uuid), eq(agentChatSessions.chatId, chatId)));
-    expect(session?.state).toBe("suspended");
+    expect(session?.state).toBe("evicted");
     const retained = await app.db
       .select({ id: sessionEvents.id })
       .from(sessionEvents)
       .where(eq(sessionEvents.id, event.id));
     expect(retained).toEqual([{ id: event.id }]);
+    const skipped = await app.db
+      .select({ reason: contextTreeIoSkippedEvents.reason })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.sourceSessionEventId, event.id));
+    expect(skipped).toEqual([{ reason: "no_org_context_tree_binding" }]);
+    expect((await listEvents(app.db, seed.agent.uuid, chatId)).items).toEqual([]);
 
     await contextTreeSettings.putInitializedOrgContextTreeBinding(
       app.db,
@@ -953,8 +985,6 @@ describe("context-tree IO snapshot summary is read-only", () => {
       { expectedUnboundBranch: "main", updatedBy: seed.userId },
     );
 
-    const result = await finalizeTerminatedSession(app.db, seed.agent.uuid, chatId, seed.organizationId);
-    expect(result).toEqual({ state: "evicted", transitioned: true });
     const ioRows = await app.db
       .select({ source: contextTreeIoEvents.source })
       .from(contextTreeIoEvents)
@@ -965,6 +995,7 @@ describe("context-tree IO snapshot summary is read-only", () => {
       .from(sessionEvents)
       .where(eq(sessionEvents.id, event.id));
     expect(remaining).toEqual([]);
+    expect((await listEvents(app.db, seed.agent.uuid, chatId)).items).toEqual([]);
   });
 
   it("still deletes clearEvents source rows whose skip does not depend on the binding", async () => {
@@ -1309,11 +1340,12 @@ describe("context-tree IO snapshot summary is read-only", () => {
     }
   });
 
-  it("clears skip rows when initialization binds the tree so events are re-judged", async () => {
+  it("re-judges and consumes retained skip sources when initialization binds the tree", async () => {
     const app = getApp();
     const seed = await createTestAgent(app);
     const chatId = `chat-${crypto.randomUUID()}`;
     await app.db.insert(chats).values({ id: chatId, organizationId: seed.organizationId, type: "direct", topic: "io" });
+    await seedSuspendedSession(app, seed.agent.uuid, chatId, "evicted");
     const event = await appendEvent(app.db, seed.agent.uuid, chatId, {
       kind: "tool_call",
       payload: {
@@ -1353,19 +1385,25 @@ describe("context-tree IO snapshot summary is read-only", () => {
       .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
     expect(cleared).toEqual([]);
 
+    const ioRows = await app.db
+      .select({ source: contextTreeIoEvents.source })
+      .from(contextTreeIoEvents)
+      .where(eq(contextTreeIoEvents.sourceSessionEventId, event.id));
+    expect(ioRows).toEqual([{ source: "claude_read_tool" }]);
+    const remaining = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.id, event.id));
+    expect(remaining).toEqual([]);
+
     const rejudged = await evaluateContextTreeIoSessionEvents(app.db, {
       organizationId: seed.organizationId,
       windowDays: 7,
     });
-    expect(rejudged).toMatchObject({ evaluatedEvents: 1, recordedEvents: 1, skippedEvents: 0 });
-    const ioRows = await app.db
-      .select({ id: contextTreeIoEvents.sourceSessionEventId })
-      .from(contextTreeIoEvents)
-      .where(eq(contextTreeIoEvents.sourceSessionEventId, event.id));
-    expect(ioRows).toHaveLength(1);
+    expect(rejudged).toMatchObject({ evaluatedEvents: 0, recordedEvents: 0, skippedEvents: 0 });
   });
 
-  it("clears skip rows when deleteOrgSetting removes the Context Tree binding", async () => {
+  it("re-judges retained skips to no_org_context_tree_binding when deleteOrgSetting removes the binding", async () => {
     const app = getApp();
     const seed = await seedContextTreeChat();
     const event = await appendRecordableRead(app, seed);
@@ -1388,21 +1426,24 @@ describe("context-tree IO snapshot summary is read-only", () => {
 
     await deleteOrgSetting(app.db, seed.organizationId, "context_tree");
 
-    const cleared = await app.db
-      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId })
+    // Re-judged inside the settings transaction: without a binding the source
+    // stays retained (hidden) with a `no_org_context_tree_binding` skip row
+    // for a later initialization.
+    const afterDelete = await app.db
+      .select({ id: contextTreeIoSkippedEvents.sourceSessionEventId, reason: contextTreeIoSkippedEvents.reason })
       .from(contextTreeIoSkippedEvents)
       .where(eq(contextTreeIoSkippedEvents.organizationId, seed.organizationId));
-    expect(cleared).toEqual([]);
+    expect(afterDelete).toEqual([{ id: event.id, reason: "no_org_context_tree_binding" }]);
+    const retained = await app.db
+      .select({ id: sessionEvents.id })
+      .from(sessionEvents)
+      .where(eq(sessionEvents.id, event.id));
+    expect(retained).toEqual([{ id: event.id }]);
 
     const rejudged = await evaluateContextTreeIoSessionEvents(app.db, {
       organizationId: seed.organizationId,
       windowDays: 7,
     });
-    expect(rejudged).toMatchObject({ evaluatedEvents: 1, recordedEvents: 0, skippedEvents: 1 });
-    const after = await app.db
-      .select({ reason: contextTreeIoSkippedEvents.reason })
-      .from(contextTreeIoSkippedEvents)
-      .where(eq(contextTreeIoSkippedEvents.sourceSessionEventId, event.id));
-    expect(after).toEqual([{ reason: "no_org_context_tree_binding" }]);
+    expect(rejudged).toMatchObject({ evaluatedEvents: 0, recordedEvents: 0, skippedEvents: 0 });
   });
 });

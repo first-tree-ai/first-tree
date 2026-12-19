@@ -15,9 +15,9 @@ import {
 import { and, eq, ne, sql } from "drizzle-orm";
 import type { Database } from "../../db/connection.js";
 import { agents } from "../../db/schema/agents.js";
-import { contextTreeIoSkippedEvents } from "../../db/schema/context-tree-io-skipped-events.js";
 import { organizationSettings } from "../../db/schema/organization-settings.js";
 import { BadRequestError } from "../../errors.js";
+import { rejudgeRetainedContextTreeIoForOrganization } from "../context-tree/io.js";
 import {
   assertContextReviewerAgentAllowed,
   assertContextTreeBindingTargetAuthorized,
@@ -279,18 +279,24 @@ export async function putOrgSetting<K extends OrgSettingNamespace>(
         },
       });
 
-    // A Context Tree binding change invalidates every skip decision made
-    // against the previous binding (`ref_repo_mismatch`,
-    // `no_org_context_tree_binding`, ...). Drop the org's skip rows in the
-    // same transaction so the background evaluator re-judges those events.
-    // Only a real binding change invalidates decisions; saving the same
+    // A Context Tree binding change invalidates every re-judgeable skip
+    // decision made against the previous binding (`ref_repo_mismatch`,
+    // `no_org_context_tree_binding`). Re-judge those source rows in the same
+    // transaction: evicted sessions have their recordable sources consumed,
+    // while live sessions keep their history visible and only lose the skip
+    // row. Only a real binding change invalidates decisions; saving the same
     // binding again (e.g. an unrelated settings write) must not re-open every
     // already decided event.
     if (
       namespace === "context_tree" &&
       !sameBinding(current as OrgContextTreeStorage | undefined, validated as OrgContextTreeStorage)
     ) {
-      await tx.delete(contextTreeIoSkippedEvents).where(eq(contextTreeIoSkippedEvents.organizationId, orgId));
+      const next = validated as OrgContextTreeStorage;
+      await rejudgeRetainedContextTreeIoForOrganization(
+        txDb,
+        orgId,
+        next.repo ? { repo: next.repo, branch: next.branch ?? "main" } : null,
+      );
     }
 
     return toOutput(txDb, orgId, namespace, validated);
@@ -305,11 +311,12 @@ export async function deleteOrgSetting(db: Database, orgId: string, namespace: s
     await tx
       .delete(organizationSettings)
       .where(and(eq(organizationSettings.organizationId, orgId), eq(organizationSettings.namespace, namespace)));
-    // Removing the Context Tree binding re-opens every skip decision made
-    // against it; clear the org's skip rows in the same transaction so the
-    // background evaluator re-judges those events as `no_org_context_tree_binding`.
+    // Removing the Context Tree binding re-judges every re-judgeable skip in
+    // the same transaction: without a binding the decisions become
+    // `no_org_context_tree_binding` again, evicted source rows stay hidden
+    // for a later initialization, and live session rows stay visible.
     if (namespace === "context_tree") {
-      await tx.delete(contextTreeIoSkippedEvents).where(eq(contextTreeIoSkippedEvents.organizationId, orgId));
+      await rejudgeRetainedContextTreeIoForOrganization(txDb, orgId, null);
     }
   });
 }

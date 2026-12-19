@@ -22,6 +22,7 @@ import {
 } from "@first-tree/shared";
 import { and, desc, eq, gt, gte, inArray, lt, lte, or, type SQL, sql } from "drizzle-orm";
 import type { Database } from "../../db/connection.js";
+import { agentChatSessions } from "../../db/schema/agent-chat-sessions.js";
 import { agents } from "../../db/schema/agents.js";
 import { chatMembership } from "../../db/schema/chat-membership.js";
 import { chats } from "../../db/schema/chats.js";
@@ -119,7 +120,7 @@ export type ContextTreeIoViewer = {
   memberId: string;
 };
 
-type ContextTreeIoBinding = {
+export type ContextTreeIoBinding = {
   repo?: string | null;
   branch?: string | null;
 };
@@ -292,6 +293,59 @@ export function pendingEvaluationSql(): SQL {
     SELECT 1 FROM context_tree_io_skipped_events skipped
     WHERE skipped.source_session_event_id = ${sessionEvents.id}
   )`;
+}
+
+function retainedPendingIoExistsSql(eventId: SQL | typeof sessionEvents.id): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM ${contextTreeIoSkippedEvents}
+    WHERE ${contextTreeIoSkippedEvents.sourceSessionEventId} = ${eventId}
+      AND ${inArray(contextTreeIoSkippedEvents.reason, RETAINED_SOURCE_SKIP_REASONS)}
+  )`;
+}
+
+/**
+ * The session `(agentId, chatId)` is evicted. Shared by the read filter and
+ * the binding-change re-judge split so "retained rows" has one definition:
+ * only evicted sessions hide and consume retained sources.
+ */
+function evictedSessionExistsSql(
+  agentId: SQL | typeof sessionEvents.agentId,
+  chatId: SQL | typeof sessionEvents.chatId,
+): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM ${agentChatSessions}
+    WHERE ${agentChatSessions.agentId} = ${agentId}
+      AND ${agentChatSessions.chatId} = ${chatId}
+      AND ${agentChatSessions.state} = 'evicted'
+  )`;
+}
+
+/**
+ * Read-side filter: an evicted session's `session_events` row backed by a
+ * re-judgeable skip is retained for a later re-judge, but must stay invisible
+ * on every read surface (events, speaker feed, Context Tree usage) so Reset
+ * never leaves old history visible. Live sessions keep every row visible.
+ */
+export function retainedPendingIoFilterSql(
+  eventId: SQL | typeof sessionEvents.id = sessionEvents.id,
+  agentId: SQL | typeof sessionEvents.agentId = sessionEvents.agentId,
+  chatId: SQL | typeof sessionEvents.chatId = sessionEvents.chatId,
+): SQL {
+  return sql`NOT (
+    ${retainedPendingIoExistsSql(eventId)}
+    AND ${evictedSessionExistsSql(agentId, chatId)}
+  )`;
+}
+
+/**
+ * Cleanup-side predicate: the same re-judgeable-skip check used by
+ * `retainedPendingIoFilterSql`, without the evicted-session gate because
+ * cleanup itself only runs on evicted sessions.
+ */
+export function retainedPendingIoRetentionSql(eventId: SQL | typeof sessionEvents.id = sessionEvents.id): SQL {
+  return retainedPendingIoExistsSql(eventId);
 }
 
 function buildContextTreeIoEventRows(input: {
@@ -1260,6 +1314,185 @@ export async function evaluatePendingContextTreeIoBeforeCleanup(
     decidedEvents: evaluated.evaluatedEvents,
     bindingDependentSkip,
   };
+}
+
+export type RejudgeRetainedContextTreeIoResult = {
+  /** Retained skip rows whose source event was still present. */
+  rejudged: number;
+  /** Source events recorded as Context Tree IO and consumed. */
+  recorded: number;
+  /** Source events that stayed on a re-judgeable skip for a later rebind. */
+  retained: number;
+  /** Source events re-judged to a terminal skip and consumed. */
+  terminal: number;
+  /** Retained skip rows dropped because their source event was already gone. */
+  droppedDangling: number;
+};
+
+/**
+ * Re-judge every re-judgeable skip row of one organization against a new
+ * Context Tree binding, inside the caller's settings transaction.
+ *
+ * A source event that is still in `session_events` is re-classified with the
+ * same decision logic as the live/background paths:
+ * - recordable, evicted session: write `context_tree_io_events`, consume the
+ *   source and skip rows (visibility never returns);
+ * - recordable, live session: write `context_tree_io_events`, drop the skip
+ *   row, keep the source row and its visibility;
+ * - re-judgeable skip: update the skip reason and keep the source row hidden;
+ * - terminal skip: update the skip reason; consume the source row only for an
+ *   evicted session (a live session keeps its history).
+ * Retained skip rows whose source row is gone can never be re-judged and are
+ * dropped.
+ */
+export async function rejudgeRetainedContextTreeIoForOrganization(
+  db: Database,
+  organizationId: string,
+  binding: ContextTreeIoBinding | null,
+  options: { now?: Date } = {},
+): Promise<RejudgeRetainedContextTreeIoResult> {
+  const now = options.now ?? new Date();
+  const result: RejudgeRetainedContextTreeIoResult = {
+    rejudged: 0,
+    recorded: 0,
+    retained: 0,
+    terminal: 0,
+    droppedDangling: 0,
+  };
+
+  const rows = await db
+    .select({
+      sourceSessionEventId: contextTreeIoSkippedEvents.sourceSessionEventId,
+      runtimeProvider: contextTreeIoSkippedEvents.runtimeProvider,
+      agentId: sessionEvents.agentId,
+      chatId: sessionEvents.chatId,
+      kind: sessionEvents.kind,
+      payload: sessionEvents.payload,
+      createdAt: sessionEvents.createdAt,
+      sessionEvicted: sql<boolean>`${evictedSessionExistsSql(
+        sql`${sessionEvents.agentId}`,
+        sql`${sessionEvents.chatId}`,
+      )}`,
+    })
+    .from(contextTreeIoSkippedEvents)
+    .innerJoin(sessionEvents, eq(sessionEvents.id, contextTreeIoSkippedEvents.sourceSessionEventId))
+    .where(
+      and(
+        eq(contextTreeIoSkippedEvents.organizationId, organizationId),
+        inArray(contextTreeIoSkippedEvents.reason, RETAINED_SOURCE_SKIP_REASONS),
+      ),
+    );
+
+  const dangling = await db
+    .delete(contextTreeIoSkippedEvents)
+    .where(
+      and(
+        eq(contextTreeIoSkippedEvents.organizationId, organizationId),
+        inArray(contextTreeIoSkippedEvents.reason, RETAINED_SOURCE_SKIP_REASONS),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${sessionEvents}
+          WHERE ${sessionEvents.id} = ${contextTreeIoSkippedEvents.sourceSessionEventId}
+        )`,
+      ),
+    )
+    .returning({ sourceSessionEventId: contextTreeIoSkippedEvents.sourceSessionEventId });
+  result.droppedDangling = dangling.length;
+
+  if (rows.length === 0) return result;
+
+  const chatIds = [...new Set(rows.map((row) => row.chatId))];
+  const chatRows = await db
+    .select({ id: chats.id, organizationId: chats.organizationId })
+    .from(chats)
+    .where(inArray(chats.id, chatIds));
+  const inOrgChatIds = new Set(chatRows.filter((row) => row.organizationId === organizationId).map((row) => row.id));
+  const bindingBranch = binding?.branch ?? "main";
+
+  const ioRows: Array<typeof contextTreeIoEvents.$inferInsert> = [];
+  const consumedSourceIds: string[] = [];
+  const consumedSkipIds: string[] = [];
+  const skipUpdates: Array<{ sourceSessionEventId: string; reason: ContextTreeIoSkipReason; toolName: string | null }> =
+    [];
+
+  for (const row of rows) {
+    result.rejudged += 1;
+    const sessionEvicted = row.sessionEvicted === true;
+    const parsed = sessionEventSchema.safeParse({ kind: row.kind, payload: row.payload });
+    const event = parsed.success ? parsed.data : null;
+    const toolName = event ? toolNameOf(event) : null;
+    const decision: InternalContextTreeIoDecision = event
+      ? buildContextTreeIoDecision({
+          event,
+          runtimeProvider: row.runtimeProvider,
+          bindingRepo: binding?.repo,
+          bindingBranch,
+          chatInOrg: inOrgChatIds.has(row.chatId),
+        })
+      : { recordable: false, reason: "event_kind_not_io" };
+
+    if (!decision.recordable) {
+      const stillRetained = RETAINED_SOURCE_SKIP_REASONS.includes(decision.reason);
+      if (stillRetained) result.retained += 1;
+      else result.terminal += 1;
+      skipUpdates.push({ sourceSessionEventId: row.sourceSessionEventId, reason: decision.reason, toolName });
+      if (!stillRetained && sessionEvicted) consumedSourceIds.push(row.sourceSessionEventId);
+      continue;
+    }
+
+    result.recorded += 1;
+    ioRows.push(
+      ...buildContextTreeIoEventRows({
+        organizationId,
+        agentId: row.agentId,
+        chatId: row.chatId,
+        runtimeProvider: row.runtimeProvider,
+        sessionEventId: row.sourceSessionEventId,
+        createdAt: row.createdAt,
+        decision,
+      }),
+    );
+    if (sessionEvicted) consumedSourceIds.push(row.sourceSessionEventId);
+    consumedSkipIds.push(row.sourceSessionEventId);
+  }
+
+  if (ioRows.length > 0) {
+    await db
+      .insert(contextTreeIoEvents)
+      .values(ioRows)
+      .onConflictDoNothing({
+        target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
+      });
+  }
+
+  if (skipUpdates.length > 0) {
+    const values = sql.join(
+      skipUpdates.map(
+        (update) =>
+          sql`(${update.sourceSessionEventId}::text, ${update.reason}::text, ${update.toolName}::text, ${now.toISOString()}::timestamptz)`,
+      ),
+      sql`, `,
+    );
+    await db.execute(sql`
+      UPDATE context_tree_io_skipped_events AS skipped
+         SET reason = update_row.reason,
+             tool_name = COALESCE(update_row.tool_name, skipped.tool_name),
+             decided_at = update_row.decided_at
+        FROM (VALUES ${values}) AS update_row(source_session_event_id, reason, tool_name, decided_at)
+       WHERE skipped.source_session_event_id = update_row.source_session_event_id
+    `);
+  }
+
+  if (consumedSkipIds.length > 0) {
+    await db
+      .delete(contextTreeIoSkippedEvents)
+      .where(inArray(contextTreeIoSkippedEvents.sourceSessionEventId, consumedSkipIds));
+  }
+
+  if (consumedSourceIds.length > 0) {
+    await db.delete(sessionEvents).where(inArray(sessionEvents.id, consumedSourceIds));
+  }
+
+  return result;
 }
 
 function allEventsSql(organizationId: string, sinceIso: string) {

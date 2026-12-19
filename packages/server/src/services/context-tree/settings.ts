@@ -17,7 +17,6 @@ import {
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Database } from "../../db/connection.js";
 import { agents } from "../../db/schema/agents.js";
-import { contextTreeIoSkippedEvents } from "../../db/schema/context-tree-io-skipped-events.js";
 import { githubAppInstallations } from "../../db/schema/github-app-installations.js";
 import { gitlabConnections } from "../../db/schema/gitlab-connections.js";
 import { members } from "../../db/schema/members.js";
@@ -25,6 +24,7 @@ import { organizationSettings } from "../../db/schema/organization-settings.js";
 import { organizations } from "../../db/schema/organizations.js";
 import { BadRequestError, ConflictError, ForbiddenError } from "../../errors.js";
 import { getRawOrgSettingValue, lockOrganizationForSettingsMutation } from "../settings/store.js";
+import { rejudgeRetainedContextTreeIoForOrganization } from "./io.js";
 
 export async function getRawOrgContextTreeSetting(db: Database, orgId: string): Promise<unknown> {
   const row = await getRawOrgSettingValue(db, orgId, "context_tree");
@@ -403,12 +403,14 @@ export async function putInitializedOrgContextTreeBinding(
     if (!row) {
       throw new ConflictError("Context Tree setting changed after tree initialization began");
     }
-    // Binding the org re-opens every skip decision made while it was unbound
-    // (for example `no_org_context_tree_binding`). Clear them in the same
-    // transaction so the background evaluator re-judges those events against
-    // the new repository.
-    await tx.delete(contextTreeIoSkippedEvents).where(eq(contextTreeIoSkippedEvents.organizationId, orgId));
-    return contextTreeActiveBindingSchema.parse(row.value);
+    // Binding the org re-judges every skip decision made while it was unbound
+    // (for example `no_org_context_tree_binding`) in the same transaction.
+    // Evicted sessions have recordable sources consumed so retained rows never
+    // become visible again; live sessions keep their source history and only
+    // lose the skip row.
+    const persistedBinding = contextTreeActiveBindingSchema.parse(row.value);
+    await rejudgeRetainedContextTreeIoForOrganization(txDb, orgId, persistedBinding);
+    return persistedBinding;
   });
 }
 
