@@ -1835,10 +1835,11 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
       // identifier at all. Issue #246.
       const agent = resolveWebSocketProxyAgent(wsUrl);
       const wsOptions = {
+        maxPayload: 65_536,
         ...(this.userAgent ? { headers: { "User-Agent": this.userAgent } } : {}),
         ...(agent ? { agent } : {}),
       };
-      const ws = new WebSocket(wsUrl, Object.keys(wsOptions).length > 0 ? wsOptions : undefined);
+      const ws = new WebSocket(wsUrl, wsOptions);
       let settled = false;
       let connectTimer: ReturnType<typeof setTimeout> | null = null;
 
