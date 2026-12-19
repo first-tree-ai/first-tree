@@ -402,6 +402,78 @@ describe("Context Tree IO retained sources across Reset, rebind and reads", () =
     expect(usage.recentEvents.map((item) => item.id)).toEqual([usageId]);
   });
 
+  it("keeps live-session terminal skips visible on all three read surfaces", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "active");
+    const toolId = await addEvent(app, seed, chatId, { seq: 1, kind: "tool_call", payload: readPayload() });
+    await addSkipRow(app, seed, chatId, toolId, "unsupported_tool");
+    const usageId = await addEvent(app, seed, chatId, {
+      seq: 2,
+      kind: "context_tree_usage",
+      payload: usagePayload(),
+    });
+    await addSkipRow(app, seed, chatId, usageId, "chat_not_in_org");
+
+    const listed = await listEvents(app.db, seed.agent.uuid, chatId);
+    expect(listed.items.map((item) => item.id)).toEqual([toolId, usageId]);
+
+    const feeds = await listChatSpeakerEvents(app.db, chatId);
+    expect(feeds.feeds.flatMap((feed) => feed.items).map((item) => item.id)).toEqual([toolId, usageId]);
+
+    const usage = await summarizeContextTreeUsage(app.db, seed.organizationId, 30);
+    expect(usage.usageCount).toBe(1);
+    expect(usage.recentEvents.map((item) => item.id)).toEqual([usageId]);
+
+    // Paired control: terminal reasons never hide a live row, while a
+    // retained reason still hides an evicted row.
+    const evictedChatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, evictedChatId, "evicted");
+    const retainedId = await addEvent(app, seed, evictedChatId, {
+      seq: 1,
+      kind: "tool_call",
+      payload: readPayload(),
+    });
+    await addSkipRow(app, seed, evictedChatId, retainedId, "no_org_context_tree_binding");
+    expect((await listEvents(app.db, seed.agent.uuid, evictedChatId)).items).toEqual([]);
+  });
+
+  it("filters a large evicted speaker window without joining session state per row", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = `chat-${randomUUID()}`;
+    await seedChat(app, seed, chatId, "evicted");
+
+    const hiddenIds: string[] = [];
+    const visibleIds: string[] = [];
+    for (let seq = 1; seq <= 205; seq += 1) {
+      const id = await addEvent(app, seed, chatId, {
+        seq,
+        kind: "tool_call",
+        payload: readPayload(),
+      });
+      if (seq % 2 === 0) {
+        await addSkipRow(app, seed, chatId, id, seq % 4 === 0 ? "no_org_context_tree_binding" : "ref_repo_mismatch");
+        hiddenIds.push(id);
+      } else {
+        visibleIds.push(id);
+      }
+    }
+
+    const feeds = await listChatSpeakerEvents(app.db, chatId, { limit: 10, direction: "desc" });
+    const feed = feeds.feeds.find((item) => item.agentId === seed.agent.uuid);
+    expect(feed?.items.map((item) => item.seq)).toEqual([205, 203, 201, 199, 197, 195, 193, 191, 189, 187]);
+    expect(feed?.items.map((item) => item.id)).toEqual(visibleIds.slice(-10).reverse());
+    expect(feed?.nextCursor).toBe(187);
+    expect(feed?.items.some((item) => hiddenIds.includes(item.id))).toBe(false);
+
+    const asc = await listChatSpeakerEvents(app.db, chatId, { limit: 3, direction: "asc" });
+    const ascFeed = asc.feeds.find((item) => item.agentId === seed.agent.uuid);
+    expect(ascFeed?.items.map((item) => item.seq)).toEqual([1, 3, 5]);
+    expect(ascFeed?.nextCursor).toBe(5);
+  });
+
   it("re-judges a live session into IO on bind/rebind without consuming its source history", async () => {
     const app = getApp();
     const seed = await createTestAgent(app);
