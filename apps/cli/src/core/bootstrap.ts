@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { type BigIntStats, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { clientConfigSchema, defaultConfigDir, resolveConfigReadonly } from "@first-tree/shared/config";
 import { channelConfig } from "./channel.js";
@@ -28,6 +28,38 @@ type StoredCredentials = {
   refreshToken: string;
   serverUrl: string;
 };
+
+/**
+ * PERF-042: every HTTP attempt used to re-read credentials.json. The cache is
+ * keyed by path and the OS file identity, not mtime + size alone: an atomic
+ * rename can replace the file with a different generation of the same size
+ * and a restored mtime, and dev + ino (+ ctime/mtime nanoseconds) still
+ * distinguish it. Where ino is unusable (Windows reports 0), the file content
+ * is the identity and is retained for comparison.
+ */
+type CredentialsCacheEntry = {
+  path: string;
+  dev: bigint;
+  ino: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  size: bigint;
+  raw?: string;
+  creds: StoredCredentials | null;
+};
+
+let credentialsCache: CredentialsCacheEntry | null = null;
+let missingCredentialsPath: string | null = null;
+
+// Windows has no stable inode identity; fall back to comparing content.
+function inodeIdentityUsable(stats: BigIntStats): boolean {
+  return process.platform !== "win32" && stats.ino !== 0n;
+}
+
+function clearCredentialsCache(): void {
+  credentialsCache = null;
+  missingCredentialsPath = null;
+}
 
 /**
  * Resolve First Tree server URL from flag, env, or config.
@@ -475,6 +507,7 @@ export function saveCredentials(creds: StoredCredentials): void {
   try {
     writeFileSync(tmp, JSON.stringify(creds, null, 2), { mode: 0o600 });
     renameSync(tmp, credentialsPath());
+    clearCredentialsCache();
   } catch (err) {
     // Best-effort cleanup so a failed write doesn't leave behind orphan
     // temp files. Swallow the unlink error — the original failure is what
@@ -492,16 +525,59 @@ export function saveCredentials(creds: StoredCredentials): void {
  * Load persisted credentials saved by the `connect` command.
  */
 export function loadCredentials(): StoredCredentials | null {
+  const path = credentialsPath();
   try {
-    const raw = JSON.parse(readFileSync(credentialsPath(), "utf-8")) as unknown;
-    const data = raw as StoredCredentials;
-    if (data.accessToken && data.refreshToken && data.serverUrl) {
-      return data;
+    const stats = statSync(path, { bigint: true });
+    if (credentialsCacheMatches(path, stats)) {
+      if (inodeIdentityUsable(stats)) return credentialsCache?.creds ?? null;
+      const raw = readFileSync(path, "utf-8");
+      if (raw === credentialsCache?.raw) return credentialsCache.creds;
+      return cacheCredentials(path, stats, raw);
     }
-    return null;
-  } catch {
+    return cacheCredentials(path, stats, readFileSync(path, "utf-8"));
+  } catch (err) {
+    if (missingCredentialsPath === path) return null;
+    if (err instanceof Error && "code" in err && (err as { code?: unknown }).code === "ENOENT") {
+      missingCredentialsPath = path;
+      credentialsCache = null;
+      return null;
+    }
+    clearCredentialsCache();
     return null;
   }
+}
+
+function credentialsCacheMatches(path: string, stats: BigIntStats): boolean {
+  if (
+    !credentialsCache ||
+    credentialsCache.path !== path ||
+    credentialsCache.size !== stats.size ||
+    credentialsCache.mtimeNs !== stats.mtimeNs ||
+    credentialsCache.ctimeNs !== stats.ctimeNs
+  ) {
+    return false;
+  }
+  if (inodeIdentityUsable(stats)) {
+    return credentialsCache.ino === stats.ino && credentialsCache.dev === stats.dev;
+  }
+  return credentialsCache.raw !== undefined;
+}
+
+function cacheCredentials(path: string, stats: BigIntStats, raw: string): StoredCredentials | null {
+  const data = JSON.parse(raw) as StoredCredentials;
+  const creds = data.accessToken && data.refreshToken && data.serverUrl ? data : null;
+  credentialsCache = {
+    path,
+    dev: stats.dev,
+    ino: stats.ino,
+    mtimeNs: stats.mtimeNs,
+    ctimeNs: stats.ctimeNs,
+    size: stats.size,
+    ...(inodeIdentityUsable(stats) ? {} : { raw }),
+    creds,
+  };
+  missingCredentialsPath = null;
+  return creds;
 }
 
 /**

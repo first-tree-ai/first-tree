@@ -527,6 +527,14 @@ const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30_000;
 const WS_CONNECT_TIMEOUT_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 30_000;
+/**
+ * PERF-042: deadline for a correlated `agent:bind` reply. A healthy socket
+ * that silently loses one response must not keep the promise (and the
+ * pendingBinds entry) alive forever and block startup; on timeout the entry
+ * is cleaned up and the socket is terminated so the close handler runs the
+ * controlled reconnect/rebind path.
+ */
+const BIND_REPLY_TIMEOUT_MS = 15_000;
 const INBOX_ACK_CONFIRM_TIMEOUT_MS = 3_000;
 const INBOX_ACK_MAX_SENDS = 2;
 const INBOX_ACK_PENDING_CAP = 1024;
@@ -758,6 +766,7 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
       runtimeVersion?: string;
       resolve: (agent: BoundAgent) => void;
       reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
     }
   >();
 
@@ -1773,7 +1782,18 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
   private sendBind(agentId: string, runtimeType: string, runtimeVersion?: string): Promise<BoundAgent> {
     return new Promise<BoundAgent>((resolve, reject) => {
       const ref = randomUUID().slice(0, 12);
-      this.pendingBinds.set(ref, { agentId, runtimeType, runtimeVersion, resolve, reject });
+      const timer = setTimeout(() => {
+        if (!this.pendingBinds.has(ref)) return;
+        this.pendingBinds.delete(ref);
+        reject(new Error(`agent:bind timed out after ${BIND_REPLY_TIMEOUT_MS}ms`));
+        // A live socket that never answers the correlated frame is wedged:
+        // terminate it so the close handler rejects the rest and runs the
+        // normal reconnect/rebind decision instead of stalling startup.
+        const socket = this.ws;
+        if (socket && socket.readyState === WebSocket.OPEN) socket.terminate();
+      }, BIND_REPLY_TIMEOUT_MS);
+      timer.unref?.();
+      this.pendingBinds.set(ref, { agentId, runtimeType, runtimeVersion, resolve, reject, timer });
       this.ws?.send(
         JSON.stringify({
           type: "agent:bind",
@@ -2181,6 +2201,7 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
       const agentId = msg.agentId as string;
       const ref = msg.ref as string | undefined;
       const pending = ref ? this.pendingBinds.get(ref) : undefined;
+      if (pending) clearTimeout(pending.timer);
       if (ref) this.pendingBinds.delete(ref);
       if (ref && !pending && !this.desiredBindings.has(agentId)) {
         // A late reply for a bind this client already abandoned (unbind/timeout
@@ -2230,6 +2251,7 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
       const reason = (msg.reason as AgentBindRejectReason) ?? "wrong_client";
       const pending = ref ? this.pendingBinds.get(ref) : undefined;
       if (ref && pending) {
+        clearTimeout(pending.timer);
         this.pendingBinds.delete(ref);
         // Bug 5: classify the reason and update the per-agent retry record.
         // Transient → exponential backoff; degraded/permanent → never retry.
@@ -2603,6 +2625,7 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
       const ref = msg.ref as string | undefined;
       const pending = ref ? this.pendingBinds.get(ref) : undefined;
       if (pending && ref) {
+        clearTimeout(pending.timer);
         this.pendingBinds.delete(ref);
         pending.reject(new Error(errorMsg));
       } else {
@@ -2826,6 +2849,7 @@ export class ClientConnection extends EventEmitter<ClientConnectionEvents> {
 
   private rejectAllPendingBinds(reason: string): void {
     for (const [, pending] of this.pendingBinds) {
+      clearTimeout(pending.timer);
       pending.reject(new Error(reason));
     }
     this.pendingBinds.clear();
