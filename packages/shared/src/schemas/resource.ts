@@ -244,11 +244,7 @@ export const agentResourceBindingInputSchema = z
     mode: agentResourceBindingModeSchema,
     resourceId: z.string().min(1).nullable().optional(),
     replacesResourceId: z.string().min(1).nullable().optional(),
-    inlinePromptBody: z
-      .string()
-      .max(32 * 1024)
-      .nullable()
-      .optional(),
+    inlinePromptBody: z.string().max(PROMPT_RESOURCE_BODY_MAX_CHARS).nullable().optional(),
     agentExtraRepo: agentExtraRepoInputSchema.optional(),
     repoRef: z.string().min(1).nullable().optional(),
     repoLocalPath: z

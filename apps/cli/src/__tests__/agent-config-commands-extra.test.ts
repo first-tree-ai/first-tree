@@ -623,6 +623,27 @@ describe("agent config command behavior", () => {
     });
   });
 
+  it("`prompt set` stops at one byte past the prompt limit for files and stdin", async () => {
+    const oversizedFile = join(tempDir, "oversized.md");
+    writeFileSync(oversizedFile, Buffer.alloc(32 * 1024 + 1, 0x61));
+    await expect(runConfig(["prompt", "set", "nova", "--file", oversizedFile])).rejects.toMatchObject({
+      code: "PROMPT_TOO_LARGE",
+      exitCode: 2,
+    });
+
+    const stdin = new PassThrough();
+    Object.defineProperty(stdin, "isTTY", { value: false });
+    const stdinSpy = vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as unknown as typeof process.stdin);
+    try {
+      const pending = runConfig(["prompt", "set", "nova"]);
+      stdin.write(Buffer.alloc(32 * 1024 + 1, 0x62));
+      await expect(pending).rejects.toMatchObject({ code: "PROMPT_TOO_LARGE", exitCode: 2 });
+    } finally {
+      stdinSpy.mockRestore();
+    }
+    expect(fetcherMocks.patchAgentResources).not.toHaveBeenCalled();
+  });
+
   it("`prompt set` hard-rejects a body carrying the generated-briefing marker (no --force escape)", async () => {
     const promptFile = join(tempDir, "assembled-agents-md.md");
     writeFileSync(promptFile, "<!-- first-tree:generated — rebuilt every session -->\n# Identity\n\nYou are nova.");
