@@ -14,6 +14,8 @@ import { chatMembership } from "../../../db/schema/chat-membership.js";
 import { chats } from "../../../db/schema/chats.js";
 import { sessionEvents } from "../../../db/schema/session-events.js";
 import { uuidv7 } from "../../../uuid.js";
+import { evaluatePendingContextTreeIoBeforeCleanup, retainedPendingIoFilterSql } from "../../context-tree/io.js";
+import { triageCleanupSessionEvents } from "./session-events-sweep.js";
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 1000;
@@ -237,7 +239,11 @@ export async function listEvents(
   const limit = Math.min(Math.max(options?.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
   const direction = options?.direction ?? "asc";
 
-  const conditions = [eq(sessionEvents.agentId, agentId), eq(sessionEvents.chatId, chatId)];
+  const conditions = [
+    eq(sessionEvents.agentId, agentId),
+    eq(sessionEvents.chatId, chatId),
+    retainedPendingIoFilterSql(),
+  ];
   if (options?.cursor !== undefined) {
     conditions.push(
       direction === "desc" ? lt(sessionEvents.seq, options.cursor) : gt(sessionEvents.seq, options.cursor),
@@ -323,6 +329,7 @@ export async function listChatSpeakerEvents(
             FROM session_events se
            WHERE se.agent_id = sp.agent_id
              AND se.chat_id  = ${chatId}
+             AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`)}
              AND se.kind     = 'turn_end'
         ) last_end ON TRUE
         LEFT JOIN LATERAL (
@@ -330,6 +337,7 @@ export async function listChatSpeakerEvents(
             FROM session_events se
            WHERE se.agent_id = sp.agent_id
              AND se.chat_id  = ${chatId}
+             AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`)}
              AND se.kind     IN ('tool_call', 'thinking', 'assistant_text')
              AND se.seq > coalesce(last_end.last_turn_end_seq, 0)
         ) turn_start ON TRUE
@@ -349,6 +357,7 @@ export async function listChatSpeakerEvents(
           FROM session_events se
          WHERE se.agent_id = sp.agent_id
            AND se.chat_id  = ${chatId}
+           AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`)}
          ORDER BY se.seq ${orderFragment}
          LIMIT ${limit + 1}
       ) w
@@ -420,9 +429,81 @@ function toEventRow(row: SpeakerWindowRow): {
   };
 }
 
-/** Delete all events for a session — called on eviction / termination. */
-export async function clearEvents(db: Database, agentId: string, chatId: string): Promise<void> {
-  await db.delete(sessionEvents).where(and(eq(sessionEvents.agentId, agentId), eq(sessionEvents.chatId, chatId)));
+/** Total time a cleanup may spend deciding pending Context Tree IO before the best-effort drain stops. */
+export const SESSION_CLEANUP_DRAIN_BUDGET_MS = 3000;
+
+export type ClearEventsOptions = {
+  /** Total time budget for draining pending Context Tree IO. Defaults to 3000ms. */
+  drainBudgetMs?: number;
+  /**
+   * Phase split for callers whose transaction must validate state before
+   * deleting: `"drain"` decides pending Context Tree IO only, `"delete"`
+   * deletes after the caller already drained. Omit for drain-then-delete.
+   */
+  mode?: "drain" | "delete";
+};
+
+/** Cleanup scope for a Context Tree IO drain: one session, or one whole agent. */
+export type ContextTreeDrainScope = {
+  agentId: string;
+  chatId?: string;
+  organizationId?: string;
+  /** Classify events emitted by a previous runtime (runtime-switch archive). */
+  runtimeProvider?: string;
+};
+
+export type ContextTreeDrainFailureReason = "binding_dependent_skip" | "no_progress" | "budget_exhausted";
+
+export type ContextTreeDrainOutcome = { drained: true } | { drained: false; reason: ContextTreeDrainFailureReason };
+
+/**
+ * Best-effort Context Tree IO drain, then retained-aware cleanup — called on
+ * eviction / termination.
+ *
+ * Pending candidates are decided in bounded rounds while the budget allows.
+ * The drain is best effort: a binding-dependent skip, a stalled evaluation or
+ * an exhausted budget never fails Reset. The cleanup triage then deletes every
+ * decided IO row, terminal skip and non-candidate, while retaining source rows
+ * behind a re-judgeable skip (hidden on read surfaces while the session is
+ * evicted, until a rebind consumes them) and undecided candidates inside the
+ * backfill window for the background tick.
+ */
+export async function clearEvents(
+  db: Database,
+  agentId: string,
+  chatId: string,
+  options: ClearEventsOptions = {},
+): Promise<void> {
+  if (options.mode !== "delete") {
+    await drainPendingContextTreeIo(db, { agentId, chatId }, options.drainBudgetMs ?? SESSION_CLEANUP_DRAIN_BUDGET_MS);
+  }
+  if (options.mode === "drain") return;
+  await triageCleanupSessionEvents(
+    db,
+    sql`${sessionEvents.agentId} = ${agentId} AND ${sessionEvents.chatId} = ${chatId}`,
+  );
+}
+
+/**
+ * Decide pending Context Tree IO candidates in bounded rounds until the scope
+ * is fully drained or further evaluation cannot help. Returns the outcome
+ * instead of throwing so callers choose their own follow-up: session cleanup
+ * hands what remains to the retained-source triage and completes, while the
+ * runtime-switch archive keeps the rows for the background sweep.
+ */
+export async function drainPendingContextTreeIo(
+  db: Database,
+  scope: ContextTreeDrainScope,
+  budgetMs: number = SESSION_CLEANUP_DRAIN_BUDGET_MS,
+): Promise<ContextTreeDrainOutcome> {
+  const deadline = Date.now() + Math.max(0, budgetMs);
+  while (true) {
+    const evaluation = await evaluatePendingContextTreeIoBeforeCleanup(db, scope);
+    if (evaluation.drained) return { drained: true };
+    if (evaluation.bindingDependentSkip) return { drained: false, reason: "binding_dependent_skip" };
+    if (evaluation.decidedEvents === 0) return { drained: false, reason: "no_progress" };
+    if (Date.now() >= deadline) return { drained: false, reason: "budget_exhausted" };
+  }
 }
 
 const CONTEXT_TREE_USAGE_FEED_LIMIT = 50;
@@ -532,6 +613,7 @@ export async function summarizeContextTreeUsage(
         eq(agents.organizationId, organizationId),
         eq(sessionEvents.kind, "context_tree_usage"),
         gte(sessionEvents.createdAt, since),
+        retainedPendingIoFilterSql(),
       ),
     );
 
@@ -559,6 +641,7 @@ export async function summarizeContextTreeUsage(
         eq(agents.organizationId, organizationId),
         eq(sessionEvents.kind, "context_tree_usage"),
         gte(sessionEvents.createdAt, since),
+        retainedPendingIoFilterSql(),
       ),
     )
     .orderBy(desc(sessionEvents.createdAt))
