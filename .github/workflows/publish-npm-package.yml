@@ -267,11 +267,49 @@ jobs:
   publish-command-staging:
     name: Publish Command Staging
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') }}
+    if: >-
+      ${{
+        (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.head_branch == github.event.repository.default_branch) ||
+        (github.event_name == 'workflow_dispatch' &&
+          github.ref_type == 'branch' &&
+          github.ref_name == github.event.repository.default_branch)
+      }}
     steps:
-      - uses: actions/checkout@v4
+      # Never check out an unverified workflow_run SHA. Start from the trusted
+      # default branch and only detach to the triggering commit after proving
+      # it belongs to that branch.
+      - name: Checkout trusted default branch
+        uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Verify triggering commit is on the trusted default branch
+        id: trusted
+        env:
+          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != "workflow_run" ]]; then
+            echo "release_git_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ ! "$TRIGGER_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Refusing to publish invalid workflow_run head SHA '${TRIGGER_SHA}'."
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$TRIGGER_SHA" HEAD; then
+            echo "::error::Refusing to publish workflow_run head SHA ${TRIGGER_SHA}: not on the trusted default branch $(git rev-parse HEAD)."
+            exit 1
+          fi
+
+          git checkout --detach "$TRIGGER_SHA"
+          echo "release_git_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: pnpm/action-setup@v4
 
@@ -289,7 +327,7 @@ jobs:
         env:
           SOURCE_PACKAGE_NAME: "first-tree-dev"
           TARGET_PACKAGE_NAME: "first-tree-staging"
-          RELEASE_GIT_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          RELEASE_GIT_SHA: ${{ steps.trusted.outputs.release_git_sha }}
         run: |
           PACKAGE_JSON_NAME=$(node -p "require('./package.json').name")
           if [[ "$PACKAGE_JSON_NAME" != "$SOURCE_PACKAGE_NAME" ]]; then
@@ -473,11 +511,49 @@ jobs:
   publish-shared:
     name: Publish Shared Alpha
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') }}
+    if: >-
+      ${{
+        (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.head_branch == github.event.repository.default_branch) ||
+        (github.event_name == 'workflow_dispatch' &&
+          github.ref_type == 'branch' &&
+          github.ref_name == github.event.repository.default_branch)
+      }}
     steps:
-      - uses: actions/checkout@v4
+      # Never check out an unverified workflow_run SHA. Start from the trusted
+      # default branch and only detach to the triggering commit after proving
+      # it belongs to that branch.
+      - name: Checkout trusted default branch
+        uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Verify triggering commit is on the trusted default branch
+        id: trusted
+        env:
+          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != "workflow_run" ]]; then
+            echo "release_git_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ ! "$TRIGGER_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Refusing to publish invalid workflow_run head SHA '${TRIGGER_SHA}'."
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$TRIGGER_SHA" HEAD; then
+            echo "::error::Refusing to publish workflow_run head SHA ${TRIGGER_SHA}: not on the trusted default branch $(git rev-parse HEAD)."
+            exit 1
+          fi
+
+          git checkout --detach "$TRIGGER_SHA"
+          echo "release_git_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         with:

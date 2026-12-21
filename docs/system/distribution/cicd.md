@@ -207,9 +207,12 @@ lockfile resolution in the runner, runs check, build, and typecheck, and
 publishes `first-tree@X.Y.Z` with npm dist-tag `latest`.
 
 Staging CLI publishing runs after successful `CI` completion on `main` or from
-manual dispatch. It checks out the CI head SHA for workflow-run events, keeps
-the source-tree identity as `first-tree-dev`, and rewrites only the ephemeral
-runner workspace to publish `first-tree-staging`.
+a manual dispatch on `main`. For `workflow_run` events it only runs when the
+triggering run was a `push` from this repository to the default branch, and it
+never checks out the CI head until it has checked out the trusted default branch
+and verified that the triggering SHA is on that branch. It keeps the
+source-tree identity as `first-tree-dev`, and rewrites only the ephemeral runner
+workspace to publish `first-tree-staging`.
 
 The staging version is computed from the current stable base by bumping the
 patch number before attaching the prerelease suffix:
@@ -234,7 +237,9 @@ X.Y.(Z+1)-alpha.<github_run_number>.<github_run_attempt>
 When `packages/shared/package.json` is `private: true`, the job records
 `publish=false` and exits without publishing. If the package is made public,
 the job sets the alpha version in the ephemeral workspace, installs with the
-frozen lockfile, builds, and publishes with npm dist-tag `alpha`.
+frozen lockfile, builds, and publishes with npm dist-tag `alpha`. The shared
+alpha job uses the same trusted-default-branch trigger and provenance checks as
+staging.
 
 All publish jobs send Feishu notifications for visible release feedback. A
 missing webhook or notification failure is reported as a warning; artifact
