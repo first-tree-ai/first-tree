@@ -48,6 +48,10 @@ export const RETAINED_SOURCE_HIDDEN_KEY = "_retainedSourceHidden";
 function jsonbExtractTextSql(value: SQL | typeof sessionEvents.payload, key: string): SQL {
   return sql`COALESCE(jsonb_extract_path_text(${value}, ${key}::text), '')`;
 }
+
+export function retainedSourceHiddenFilterSql(payload: SQL | typeof sessionEvents.payload): SQL {
+  return sql`${jsonbExtractTextSql(payload, RETAINED_SOURCE_HIDDEN_KEY)} = 'true'`;
+}
 /** Max snapshot window; background evaluation never looks further back. */
 export const CONTEXT_TREE_IO_BACKFILL_WINDOW_DAYS = 30;
 const CONTEXT_TREE_IO_BACKFILL_BATCH_SIZE = 100;
@@ -100,7 +104,7 @@ const OPENCODE_READ_TOOLS = new Set(["read", "grep", "glob"]);
 const OPENCODE_WRITE_TOOLS = new Set(["edit", "write", "patch"]);
 const PI_READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const PI_WRITE_TOOLS = new Set(["write", "edit"]);
-const CONTEXT_TREE_IO_TOOL_NAMES = [
+export const CONTEXT_TREE_IO_TOOL_NAMES = [
   "Bash",
   "Edit",
   "Glob",
@@ -346,7 +350,7 @@ export function retainedPendingIoFilterSql(
   payload: SQL | typeof sessionEvents.payload = sessionEvents.payload,
 ): SQL {
   return sql`NOT (
-    ${jsonbExtractTextSql(payload, RETAINED_SOURCE_HIDDEN_KEY)} = 'true'
+    ${retainedSourceHiddenFilterSql(payload)}
     OR (
       ${retainedPendingIoExistsSql(eventId)}
       AND ${evictedSessionExistsSql(agentId, chatId)}
@@ -1507,14 +1511,18 @@ export async function rejudgeRetainedContextTreeIoForOrganization(
     await db.delete(sessionEvents).where(inArray(sessionEvents.id, consumedSourceIds));
   }
 
-  const retainedIds = rows
-    .filter((row) => !consumedSourceIds.includes(row.sourceSessionEventId))
+  const terminalSourceIds = rows
+    .filter((row) => {
+      if (consumedSourceIds.includes(row.sourceSessionEventId)) return false;
+      const update = skipUpdates.find((item) => item.sourceSessionEventId === row.sourceSessionEventId);
+      return update ? !RETAINED_SOURCE_SKIP_REASONS.includes(update.reason) : true;
+    })
     .map((row) => row.sourceSessionEventId);
-  if (retainedIds.length > 0) {
+  if (terminalSourceIds.length > 0) {
     await db.execute(sql`
       UPDATE session_events
          SET payload = payload - '${sql.raw(RETAINED_SOURCE_HIDDEN_KEY)}'
-       WHERE id IN ${retainedIds}
+       WHERE id IN ${terminalSourceIds}
     `);
   }
 

@@ -491,7 +491,7 @@ export async function clearEvents(
   // `SessionEvent` field, and is consumed by the shared read filter.
   await db.execute(sql`
     UPDATE session_events
-       SET payload = jsonb_set(payload, '{${sql.raw(RETAINED_SOURCE_HIDDEN_KEY)}}', 'true'::jsonb, true)
+       SET payload = jsonb_set(payload, ARRAY[${RETAINED_SOURCE_HIDDEN_KEY}], 'true'::jsonb, true)
      WHERE agent_id = ${agentId}
        AND chat_id = ${chatId}
        AND (kind = 'context_tree_usage' OR kind = 'tool_call')

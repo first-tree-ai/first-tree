@@ -8,7 +8,7 @@ import { chats } from "../../../db/schema/chats.js";
 import { clients } from "../../../db/schema/clients.js";
 import type { OrgScope } from "../../../scope/types.js";
 import { agentVisibilityCondition } from "../../agents/access-control.js";
-import { RETAINED_SOURCE_HIDDEN_KEY } from "../../context-tree/io.js";
+import { CONTEXT_TREE_IO_TOOL_NAMES, RETAINED_SOURCE_HIDDEN_KEY } from "../../context-tree/io.js";
 import type { Notifier } from "../../notifier.js";
 
 const DEADLOCK_DETECTED_SQLSTATE = "40P01";
@@ -100,7 +100,7 @@ export async function upsertSessionState(
                      kind = 'tool_call'
                      AND payload->>'status' = 'ok'
                      AND (
-                       payload->>'name' IN ('Bash', 'Edit', 'Glob', 'Grep', 'MultiEdit', 'NotebookEdit', 'NotebookRead', 'Read', 'Write', 'command', 'edit', 'file_change', 'read', 'read_file', 'run_terminal_cmd', 'search_replace', 'shell', 'write', 'bash', 'patch')
+                       payload->>'name' IN ${CONTEXT_TREE_IO_TOOL_NAMES}
                        OR CASE
                          WHEN jsonb_typeof(payload->'toolFileRefs') = 'array'
                          THEN jsonb_array_length(payload->'toolFileRefs')
