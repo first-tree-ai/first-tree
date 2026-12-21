@@ -30,6 +30,11 @@ function assertSecretsValid(config: Config): void {
   const jwtPreviousSecret = config.secrets.jwtPreviousSecret;
   if (jwtPreviousSecret !== undefined && jwtPreviousSecret.trim().length > 0) {
     assertJwtSecretValid("FIRST_TREE_JWT_PREVIOUS_SECRET", jwtPreviousSecret);
+    if (jwtPreviousSecret === config.secrets.jwtSecret) {
+      throw new Error(
+        "FIRST_TREE_JWT_PREVIOUS_SECRET must differ from FIRST_TREE_JWT_SECRET — a rotation window needs the retired secret, not a copy of the current one.",
+      );
+    }
   }
 
   try {
@@ -81,6 +86,23 @@ const WEAK_JWT_SECRET_MARKERS = [
   "supersecret",
 ];
 
+/**
+ * Canonical well-known weak passphrases. A full dictionary is unbounded and
+ * would only ever catch the phrases it contains, so this stays a small,
+ * targeted list of phrases that operators copy verbatim from public
+ * guidance (xkcd 936, pangrams, lorem ipsum, …). The structural heuristics
+ * below cannot detect these — "correct horse battery staple" satisfies every
+ * entropy check.
+ */
+const KNOWN_WEAK_PASSPHRASES = [
+  "correct horse battery staple",
+  "the quick brown fox jumps over the lazy dog",
+  "lorem ipsum dolor sit amet",
+  "all your base are belong to us",
+  "to be or not to be",
+  "never gonna give you up",
+];
+
 type DecodedJwtSecret = { bytes: Buffer };
 
 function decodeOperatorJwtSecret(encoded: string): DecodedJwtSecret | null {
@@ -103,11 +125,30 @@ function decodeOperatorJwtSecret(encoded: string): DecodedJwtSecret | null {
   return null;
 }
 
-function printableAscii(bytes: Buffer): string | null {
+/**
+ * Normalize decoded secret bytes for weak-value matching.
+ *
+ * The bytes are decoded as latin1 (total, never throws) and every byte
+ * outside printable ASCII (0x20–0x7e) is DROPPED. Dropping (rather than
+ * bailing out) is what stops a well-known phrase from hiding behind a
+ * single appended NUL or high byte: "changeme…" + 0x80 normalizes back to
+ * "changeme…" and is still rejected. Whitespace runs collapse to a single
+ * space so phrase matching is stable.
+ */
+function normalizeDecodedForMatching(bytes: Buffer): string {
+  let out = "";
+  let pendingSpace = false;
   for (const byte of bytes) {
-    if (byte < 0x20 || byte > 0x7e) return null;
+    if (byte === 0x20) {
+      pendingSpace = true;
+      continue;
+    }
+    if (byte < 0x20 || byte > 0x7e) continue;
+    if (pendingSpace && out.length > 0) out += " ";
+    pendingSpace = false;
+    out += String.fromCharCode(byte);
   }
-  return bytes.toString("latin1");
+  return out;
 }
 
 function hasRepeatingPattern(bytes: Buffer): boolean {
@@ -141,28 +182,42 @@ function isSequentialBytes(bytes: Buffer): boolean {
  * Operator JWT secrets must be concrete random key material, not an
  * arbitrary short string: at least 32 random bytes encoded as canonical
  * unpadded base64url (43+ chars) or hex (64+ chars, even length). Reject
- * known weak/default values and low-entropy encodings (single repeated byte,
- * short repeating patterns, sequential bytes, tiny byte alphabet).
+ * known weak/default values, well-known weak passphrases, and low-entropy
+ * encodings (single repeated byte, short repeating patterns, sequential
+ * bytes, tiny byte alphabet).
  */
 export function assertJwtSecretValid(name: string, secret: string): void {
   const decoded = decodeOperatorJwtSecret(secret);
   if (!decoded) {
     throw new Error(
-      `${name} must encode at least 32 random bytes as unpadded base64url (43+ chars) or hex (64+ chars).`,
+      `${name} must be a canonical unpadded base64url (43+ chars) or hex (64+ chars) encoding of at least 32 random bytes.`,
     );
   }
 
-  const printable = printableAscii(decoded.bytes);
-  if (printable !== null) {
-    const normalized = printable.trim().toLowerCase();
-    if (
-      KNOWN_WEAK_JWT_SECRETS.has(normalized) ||
-      WEAK_JWT_SECRET_MARKERS.some((marker) => normalized.includes(marker))
-    ) {
+  // Match weak markers against BOTH representations of the secret:
+  //   1. the configured string itself (an operator may type a weak phrase
+  //      straight into the env var), and
+  //   2. the decoded bytes, normalized so a non-printable byte appended to
+  //      a well-known phrase cannot hide it.
+  const configured = secret.trim().toLowerCase();
+  const normalizedDecoded = normalizeDecodedForMatching(decoded.bytes).trim().toLowerCase();
+  for (const candidate of [configured, normalizedDecoded]) {
+    if (KNOWN_WEAK_JWT_SECRETS.has(candidate) || WEAK_JWT_SECRET_MARKERS.some((marker) => candidate.includes(marker))) {
       throw new Error(
         `${name} matches a known weak/default JWT secret; generate at least 32 random bytes encoded as unpadded base64url (43+ chars) or hex (64+ chars).`,
       );
     }
+  }
+
+  const compactDecoded = normalizedDecoded.replace(/ /g, "");
+  const matchedPassphrase = KNOWN_WEAK_PASSPHRASES.find((phrase) => {
+    const compactPhrase = phrase.replace(/ /g, "");
+    return normalizedDecoded.includes(phrase) || compactDecoded.includes(compactPhrase);
+  });
+  if (matchedPassphrase !== undefined) {
+    throw new Error(
+      `${name} matches a well-known weak passphrase (${matchedPassphrase}); generate at least 32 random bytes encoded as unpadded base64url (43+ chars) or hex (64+ chars).`,
+    );
   }
 
   const counts = new Map<number, number>();
