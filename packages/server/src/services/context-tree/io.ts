@@ -37,6 +37,17 @@ import { getOrgContextTreeBinding } from "./settings.js";
 
 const CONTEXT_TREE_IO_FEED_LIMIT = 50;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * JSONB key stamped on source rows retained by Reset cleanup. The read filter
+ * hides these rows permanently, even after the session is reactivated, until
+ * a rebind consumes them. No schema change is needed: `session_events.payload`
+ * is already a JSONB column.
+ */
+export const RETAINED_SOURCE_HIDDEN_KEY = "_retainedSourceHidden";
+
+function jsonbExtractTextSql(value: SQL | typeof sessionEvents.payload, key: string): SQL {
+  return sql`COALESCE(jsonb_extract_path_text(${value}, ${key}::text), '')`;
+}
 /** Max snapshot window; background evaluation never looks further back. */
 export const CONTEXT_TREE_IO_BACKFILL_WINDOW_DAYS = 30;
 const CONTEXT_TREE_IO_BACKFILL_BATCH_SIZE = 100;
@@ -332,10 +343,14 @@ export function retainedPendingIoFilterSql(
   eventId: SQL | typeof sessionEvents.id = sessionEvents.id,
   agentId: SQL | typeof sessionEvents.agentId = sessionEvents.agentId,
   chatId: SQL | typeof sessionEvents.chatId = sessionEvents.chatId,
+  payload: SQL | typeof sessionEvents.payload = sessionEvents.payload,
 ): SQL {
   return sql`NOT (
-    ${retainedPendingIoExistsSql(eventId)}
-    AND ${evictedSessionExistsSql(agentId, chatId)}
+    ${jsonbExtractTextSql(payload, RETAINED_SOURCE_HIDDEN_KEY)} = 'true'
+    OR (
+      ${retainedPendingIoExistsSql(eventId)}
+      AND ${evictedSessionExistsSql(agentId, chatId)}
+    )
   )`;
 }
 
@@ -1490,6 +1505,17 @@ export async function rejudgeRetainedContextTreeIoForOrganization(
 
   if (consumedSourceIds.length > 0) {
     await db.delete(sessionEvents).where(inArray(sessionEvents.id, consumedSourceIds));
+  }
+
+  const retainedIds = rows
+    .filter((row) => !consumedSourceIds.includes(row.sourceSessionEventId))
+    .map((row) => row.sourceSessionEventId);
+  if (retainedIds.length > 0) {
+    await db.execute(sql`
+      UPDATE session_events
+         SET payload = payload - '${sql.raw(RETAINED_SOURCE_HIDDEN_KEY)}'
+       WHERE id IN ${retainedIds}
+    `);
   }
 
   return result;

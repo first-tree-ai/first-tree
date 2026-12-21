@@ -14,7 +14,11 @@ import { chatMembership } from "../../../db/schema/chat-membership.js";
 import { chats } from "../../../db/schema/chats.js";
 import { sessionEvents } from "../../../db/schema/session-events.js";
 import { uuidv7 } from "../../../uuid.js";
-import { evaluatePendingContextTreeIoBeforeCleanup, retainedPendingIoFilterSql } from "../../context-tree/io.js";
+import {
+  evaluatePendingContextTreeIoBeforeCleanup,
+  RETAINED_SOURCE_HIDDEN_KEY,
+  retainedPendingIoFilterSql,
+} from "../../context-tree/io.js";
 import { triageCleanupSessionEvents } from "./session-events-sweep.js";
 
 const DEFAULT_LIMIT = 200;
@@ -329,7 +333,7 @@ export async function listChatSpeakerEvents(
             FROM session_events se
            WHERE se.agent_id = sp.agent_id
              AND se.chat_id  = ${chatId}
-             AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`)}
+             AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`, sql`se.payload`)}
              AND se.kind     = 'turn_end'
         ) last_end ON TRUE
         LEFT JOIN LATERAL (
@@ -337,7 +341,7 @@ export async function listChatSpeakerEvents(
             FROM session_events se
            WHERE se.agent_id = sp.agent_id
              AND se.chat_id  = ${chatId}
-             AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`)}
+             AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`, sql`se.payload`)}
              AND se.kind     IN ('tool_call', 'thinking', 'assistant_text')
              AND se.seq > coalesce(last_end.last_turn_end_seq, 0)
         ) turn_start ON TRUE
@@ -357,7 +361,7 @@ export async function listChatSpeakerEvents(
           FROM session_events se
          WHERE se.agent_id = sp.agent_id
            AND se.chat_id  = ${chatId}
-           AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`)}
+           AND ${retainedPendingIoFilterSql(sql`se.id`, sql`se.agent_id`, sql`se.chat_id`, sql`se.payload`)}
          ORDER BY se.seq ${orderFragment}
          LIMIT ${limit + 1}
       ) w
@@ -482,6 +486,24 @@ export async function clearEvents(
     db,
     sql`${sessionEvents.agentId} = ${agentId} AND ${sessionEvents.chatId} = ${chatId}`,
   );
+  // Stamp surviving rows so retained sources remain invisible after the
+  // session is reactivated. The tag is internal JSONB metadata, not a new
+  // `SessionEvent` field, and is consumed by the shared read filter.
+  await db.execute(sql`
+    UPDATE session_events
+       SET payload = jsonb_set(payload, '{${sql.raw(RETAINED_SOURCE_HIDDEN_KEY)}}', 'true'::jsonb, true)
+     WHERE agent_id = ${agentId}
+       AND chat_id = ${chatId}
+       AND (kind = 'context_tree_usage' OR kind = 'tool_call')
+       AND NOT EXISTS (
+         SELECT 1 FROM context_tree_io_events io
+          WHERE io.source_session_event_id = session_events.id
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM context_tree_io_skipped_events skipped
+          WHERE skipped.source_session_event_id = session_events.id
+       )
+  `);
 }
 
 /**

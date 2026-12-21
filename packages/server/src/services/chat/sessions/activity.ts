@@ -8,6 +8,7 @@ import { chats } from "../../../db/schema/chats.js";
 import { clients } from "../../../db/schema/clients.js";
 import type { OrgScope } from "../../../scope/types.js";
 import { agentVisibilityCondition } from "../../agents/access-control.js";
+import { RETAINED_SOURCE_HIDDEN_KEY } from "../../context-tree/io.js";
 import type { Notifier } from "../../notifier.js";
 
 const DEADLOCK_DETECTED_SQLSTATE = "40P01";
@@ -77,6 +78,44 @@ export async function upsertSessionState(
         // parents still produce the INSERT's original foreign-key violation.
         await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, chatId)).for("key share");
         await tx.select({ uuid: agents.uuid }).from(agents).where(eq(agents.uuid, agentId)).for("key share");
+
+        // A Reset can leave source rows behind for a later rebind. Stamp them
+        // when an evicted session reactivates; the shared read filter keeps
+        // them hidden from the interactive feed.
+        if (state === "active") {
+          const [existingSession] = await tx
+            .select({ state: agentChatSessions.state })
+            .from(agentChatSessions)
+            .where(and(eq(agentChatSessions.agentId, agentId), eq(agentChatSessions.chatId, chatId)))
+            .for("update");
+          if (existingSession?.state === "evicted") {
+            await tx.execute(sql`
+              UPDATE session_events
+                 SET payload = jsonb_set(payload, ARRAY[${RETAINED_SOURCE_HIDDEN_KEY}], 'true'::jsonb, true)
+               WHERE agent_id = ${agentId}
+                 AND chat_id = ${chatId}
+                 AND (
+                   kind = 'context_tree_usage'
+                   OR (
+                     kind = 'tool_call'
+                     AND payload->>'status' = 'ok'
+                     AND (
+                       payload->>'name' IN ('Bash', 'Edit', 'Glob', 'Grep', 'MultiEdit', 'NotebookEdit', 'NotebookRead', 'Read', 'Write', 'command', 'edit', 'file_change', 'read', 'read_file', 'run_terminal_cmd', 'search_replace', 'shell', 'write', 'bash', 'patch')
+                       OR CASE
+                         WHEN jsonb_typeof(payload->'toolFileRefs') = 'array'
+                         THEN jsonb_array_length(payload->'toolFileRefs')
+                         ELSE 0
+                       END > 0
+                     )
+                   )
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM context_tree_io_events io
+                    WHERE io.source_session_event_id = session_events.id
+                 )
+            `);
+          }
+        }
 
         // Short-circuit when the row is already at the target state: skip the
         // updatedAt refresh so steady-state messaging doesn't churn the row.
