@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { agentChatSessions } from "../db/schema/agent-chat-sessions.js";
 import { chatMembership } from "../db/schema/chat-membership.js";
 import { chats } from "../db/schema/chats.js";
+import { contextTreeIoEvents } from "../db/schema/context-tree-io-events.js";
 import { contextTreeIoSkippedEvents } from "../db/schema/context-tree-io-skipped-events.js";
 import { sessionEvents } from "../db/schema/session-events.js";
 import { upsertSessionState } from "../services/chat/sessions/activity.js";
@@ -14,6 +15,7 @@ import {
   summarizeContextTreeUsage,
 } from "../services/chat/sessions/events.js";
 import { rejudgeRetainedContextTreeIoForOrganization } from "../services/context-tree/io.js";
+import { putOrgSetting } from "../services/settings/organization.js";
 import { createTestAgent, useTestApp } from "./helpers.js";
 
 const TREE_REPO = "https://github.com/acme/first-tree-context.git";
@@ -112,7 +114,7 @@ describe("retained Context Tree sources across reset and reactivation", () => {
     expect(visible.usageCount).toBe(0);
   });
 
-  it("keeps a retained skip source hidden after reactivation and a rebind that still retains it", async () => {
+  it("keeps a recorded IO source hidden after a matching rebind", async () => {
     const app = getApp();
     const seed = await createTestAgent(app);
     const chatId = await seedChat(app, seed, "evicted");
@@ -120,13 +122,31 @@ describe("retained Context Tree sources across reset and reactivation", () => {
     await addSkip(app, seed, chatId, retainedId, "ref_repo_mismatch");
 
     await upsertSessionState(app.db, seed.agent.uuid, chatId, "active", seed.organizationId);
-    await rejudgeRetainedContextTreeIoForOrganization(app.db, seed.organizationId, null);
+    await putOrgSetting(
+      app.db,
+      seed.organizationId,
+      "context_tree",
+      { repo: TREE_REPO, branch: "main" },
+      { updatedBy: seed.userId },
+    );
+    await rejudgeRetainedContextTreeIoForOrganization(app.db, seed.organizationId, {
+      repo: TREE_REPO,
+      branch: "main",
+    });
 
     const skips = await app.db
       .select({ reason: contextTreeIoSkippedEvents.reason })
       .from(contextTreeIoSkippedEvents)
       .where(eq(contextTreeIoSkippedEvents.sourceSessionEventId, retainedId));
-    expect(skips).toEqual([{ reason: "no_org_context_tree_binding" }]);
+    expect(skips).toEqual([]);
+    const ioRows = await app.db
+      .select({ sourceSessionEventId: contextTreeIoEvents.sourceSessionEventId })
+      .from(contextTreeIoEvents)
+      .where(eq(contextTreeIoEvents.sourceSessionEventId, retainedId));
+    expect(ioRows).toEqual([{ sourceSessionEventId: retainedId }]);
+    expect(
+      await app.db.select({ id: sessionEvents.id }).from(sessionEvents).where(eq(sessionEvents.id, retainedId)),
+    ).toEqual([{ id: retainedId }]);
 
     expect(await readSurfaces(app, seed, chatId)).toEqual({ events: [], speakers: [], usage: [], usageCount: 0 });
 
@@ -136,5 +156,96 @@ describe("retained Context Tree sources across reset and reactivation", () => {
     expect(visible.speakers).toEqual([freshId]);
     expect(visible.usage).toEqual([]);
     expect(visible.usageCount).toBe(0);
+  });
+
+  it("keeps a terminal-skip Reset source hidden after rejudging it in an active session", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = await seedChat(app, seed, "evicted");
+    const retainedId = await addEvent(app, seed, chatId, 1, "tool_call", {
+      toolUseId: `tu-${randomUUID()}`,
+      name: "Read",
+      args: {},
+      status: "ok",
+      toolFileRefs: [],
+    });
+    await addSkip(app, seed, chatId, retainedId, "ref_repo_mismatch");
+
+    await upsertSessionState(app.db, seed.agent.uuid, chatId, "active", seed.organizationId);
+    await putOrgSetting(
+      app.db,
+      seed.organizationId,
+      "context_tree",
+      { repo: TREE_REPO, branch: "main" },
+      { updatedBy: seed.userId },
+    );
+    await rejudgeRetainedContextTreeIoForOrganization(app.db, seed.organizationId, {
+      repo: TREE_REPO,
+      branch: "main",
+    });
+
+    const skips = await app.db
+      .select({ reason: contextTreeIoSkippedEvents.reason })
+      .from(contextTreeIoSkippedEvents)
+      .where(eq(contextTreeIoSkippedEvents.sourceSessionEventId, retainedId));
+    expect(skips).toEqual([{ reason: "no_tool_file_refs" }]);
+    expect(
+      await app.db.select({ id: sessionEvents.id }).from(sessionEvents).where(eq(sessionEvents.id, retainedId)),
+    ).toEqual([{ id: retainedId }]);
+    expect(await readSurfaces(app, seed, chatId)).toEqual({ events: [], speakers: [], usage: [], usageCount: 0 });
+
+    const freshId = await addEvent(app, seed, chatId, 2, "assistant_text", { text: "fresh-after-terminal-skip" });
+    const visible = await readSurfaces(app, seed, chatId);
+    expect(visible.events).toEqual([freshId]);
+    expect(visible.speakers).toEqual([freshId]);
+    expect(visible.usage).toEqual([]);
+    expect(visible.usageCount).toBe(0);
+  });
+
+  it("keeps ordinary live-session sources visible after rejudging to IO or a terminal skip", async () => {
+    const app = getApp();
+    const seed = await createTestAgent(app);
+    const chatId = await seedChat(app, seed, "active");
+    const ioId = await addEvent(app, seed, chatId, 1, "context_tree_usage", usagePayload());
+    await addSkip(app, seed, chatId, ioId, "no_org_context_tree_binding");
+    const terminalId = await addEvent(app, seed, chatId, 2, "tool_call", {
+      toolUseId: `tu-${randomUUID()}`,
+      name: "Read",
+      args: {},
+      status: "ok",
+      toolFileRefs: [],
+    });
+    await addSkip(app, seed, chatId, terminalId, "ref_repo_mismatch");
+
+    await putOrgSetting(
+      app.db,
+      seed.organizationId,
+      "context_tree",
+      { repo: TREE_REPO, branch: "main" },
+      { updatedBy: seed.userId },
+    );
+    await rejudgeRetainedContextTreeIoForOrganization(app.db, seed.organizationId, {
+      repo: TREE_REPO,
+      branch: "main",
+    });
+
+    expect(
+      await app.db
+        .select({ sourceSessionEventId: contextTreeIoEvents.sourceSessionEventId })
+        .from(contextTreeIoEvents)
+        .where(eq(contextTreeIoEvents.sourceSessionEventId, ioId)),
+    ).toEqual([{ sourceSessionEventId: ioId }]);
+    expect(
+      await app.db
+        .select({ reason: contextTreeIoSkippedEvents.reason })
+        .from(contextTreeIoSkippedEvents)
+        .where(eq(contextTreeIoSkippedEvents.sourceSessionEventId, terminalId)),
+    ).toEqual([{ reason: "no_tool_file_refs" }]);
+
+    const visible = await readSurfaces(app, seed, chatId);
+    expect(visible.events).toEqual([ioId, terminalId]);
+    expect(visible.speakers).toEqual([ioId, terminalId]);
+    expect(visible.usage).toEqual([ioId]);
+    expect(visible.usageCount).toBe(1);
   });
 });

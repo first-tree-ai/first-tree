@@ -1511,21 +1511,6 @@ export async function rejudgeRetainedContextTreeIoForOrganization(
     await db.delete(sessionEvents).where(inArray(sessionEvents.id, consumedSourceIds));
   }
 
-  const terminalSourceIds = rows
-    .filter((row) => {
-      if (consumedSourceIds.includes(row.sourceSessionEventId)) return false;
-      const update = skipUpdates.find((item) => item.sourceSessionEventId === row.sourceSessionEventId);
-      return update ? !RETAINED_SOURCE_SKIP_REASONS.includes(update.reason) : true;
-    })
-    .map((row) => row.sourceSessionEventId);
-  if (terminalSourceIds.length > 0) {
-    await db.execute(sql`
-      UPDATE session_events
-         SET payload = payload - '${sql.raw(RETAINED_SOURCE_HIDDEN_KEY)}'
-       WHERE id IN ${terminalSourceIds}
-    `);
-  }
-
   return result;
 }
 
