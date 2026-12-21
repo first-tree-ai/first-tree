@@ -150,6 +150,12 @@ FIRST_TREE_CHANNEL=dev
 The local `dev` channel can auto-generate `FIRST_TREE_JWT_SECRET` and
 `FIRST_TREE_ENCRYPTION_KEY` when they are omitted. Set stable values only when
 you need tokens or encrypted local rows to survive config regeneration.
+`FIRST_TREE_JWT_SECRET` must encode at least 32 random bytes as unpadded
+base64url (43+ chars) or hex (64+ chars) — for example `openssl rand -hex 32`;
+weak/default, low-entropy, too-short, or invalidly encoded values fail boot.
+During rotation, keep the old value in `FIRST_TREE_JWT_PREVIOUS_SECRET`
+(verification only, same encoding rules) while new tokens are signed with
+`FIRST_TREE_JWT_SECRET`.
 
 The Vite web dev server proxies `/api/v1` to
 `http://localhost:8000` by default. If your server is on another port or host,

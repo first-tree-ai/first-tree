@@ -1,7 +1,6 @@
 import { AGENT_STATUSES, AGENT_VISIBILITY, type AgentChatStatus } from "@first-tree/shared";
 import { and, eq, inArray, ne, or } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { jwtVerify } from "jose";
 import type { WebSocket } from "ws";
 import type { Database } from "../../db/connection.js";
 import { agents } from "../../db/schema/agents.js";
@@ -14,6 +13,7 @@ import {
   startWsConnectionSpan,
 } from "../../observability/index.js";
 import { registerAdminBroadcaster } from "../../services/admin-broadcast.js";
+import { verifyJwtWithRotation } from "../../services/auth/jwt-secret.js";
 import { getCachedAudience } from "../../services/chat/membership/audience-cache.js";
 import { getChatAgentStatus } from "../../services/chat/sessions/status.js";
 import type { Notifier } from "../../services/notifier.js";
@@ -57,9 +57,12 @@ function filterPulseAgents(agentsMap: Record<string, unknown>, visible: Set<stri
   return out;
 }
 
-export function orgWsRoutes(notifier: Notifier, jwtSecret: string): (app: FastifyInstance) => Promise<void> {
+export function orgWsRoutes(
+  notifier: Notifier,
+  jwtSecret: string,
+  jwtPreviousSecret?: string,
+): (app: FastifyInstance) => Promise<void> {
   const adminSockets = new Map<WebSocket, SocketMeta>();
-  const secret = new TextEncoder().encode(jwtSecret);
 
   function evictMembershipSocket(ws: WebSocket, meta: SocketMeta): void {
     if (!adminSockets.has(ws)) return;
@@ -360,7 +363,7 @@ export function orgWsRoutes(notifier: Notifier, jwtSecret: string): (app: Fastif
               const token = (request.query as Record<string, string | undefined>).token;
               if (token) {
                 try {
-                  const { payload } = await jwtVerify(token, secret);
+                  const payload = await verifyJwtWithRotation(token, jwtSecret, jwtPreviousSecret);
                   if (payload.type === "access" && typeof payload.sub === "string") return `user:${payload.sub}`;
                 } catch {
                   // Invalid and expired credentials remain in the unauthenticated
@@ -390,7 +393,7 @@ export function orgWsRoutes(notifier: Notifier, jwtSecret: string): (app: Fastif
 
         let userId: string;
         try {
-          const { payload } = await jwtVerify(token, secret);
+          const payload = await verifyJwtWithRotation(token, jwtSecret, jwtPreviousSecret);
           if (payload.type !== "access" || typeof payload.sub !== "string") {
             socket.send(JSON.stringify({ type: "error", message: "Invalid token type" }));
             socket.close(4001, "Invalid token");

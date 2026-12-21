@@ -8,7 +8,7 @@ import {
 } from "@first-tree/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { jwtVerify } from "jose";
+import type { JWTPayload } from "jose";
 import type { WebSocket } from "ws";
 import { users } from "../../../db/schema/users.js";
 import {
@@ -18,6 +18,7 @@ import {
   setWsConnectionAttrs,
   untrustedAttrs,
 } from "../../../observability/index.js";
+import { verifyJwtWithKeys } from "../../../services/auth/jwt-secret.js";
 import type { ClientWsConnectionContext } from "./connection-context.js";
 
 type WsAuthPhase =
@@ -146,8 +147,10 @@ export function createClientWsAuthGate(
   socket: WebSocket,
   jwtSecretBytes: Uint8Array,
   context: ClientWsConnectionContext,
+  jwtPreviousSecretBytes?: Uint8Array,
 ) {
   const clearAuthTimeout = context.clearAuthTimeout;
+  const verificationKeys = jwtPreviousSecretBytes ? [jwtSecretBytes, jwtPreviousSecretBytes] : [jwtSecretBytes];
 
   /**
    * Single-attempt, single-outcome state machine.
@@ -283,10 +286,9 @@ export function createClientWsAuthGate(
     validationInFlight = true;
     try {
       const token = authParsed.data.token;
-      let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
+      let payload: JWTPayload;
       try {
-        const verified = await jwtVerify(token, jwtSecretBytes);
-        payload = verified.payload;
+        payload = await verifyJwtWithKeys(token, verificationKeys);
       } catch (err) {
         if (isStaleCompletion()) return true;
         const reason = classifyJoseError(err);

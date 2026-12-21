@@ -5,7 +5,7 @@ import { orgWsRoutes } from "../api/orgs/ws.js";
 import type { Database } from "../db/connection.js";
 import type { Notifier } from "../services/notifier.js";
 
-const JWT_SECRET = "test-jwt-secret-key-for-vitest";
+const JWT_SECRET = "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q";
 
 type RouteHandler = (socket: WebSocket, request: Record<string, unknown>) => Promise<void>;
 

@@ -18,7 +18,7 @@ describe("OIDC callback security", () => {
   });
 
   it("clears cookies on provider error with valid state", async () => {
-    const jwtSecret = "test-jwt-secret-key-for-vitest";
+    const jwtSecret = "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q";
     const encryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     const app = Object.assign(Fastify({ logger: false }), {
@@ -85,7 +85,7 @@ describe("OIDC callback security", () => {
           clientSecret: "test-secret",
         },
         secrets: {
-          jwtSecret: "test-jwt-secret-key-for-vitest",
+          jwtSecret: "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q",
           encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         },
       },
@@ -121,7 +121,7 @@ describe("OIDC callback security", () => {
           clientSecret: "test-secret",
         },
         secrets: {
-          jwtSecret: "test-jwt-secret-key-for-vitest",
+          jwtSecret: "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q",
           encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         },
       },
@@ -153,7 +153,7 @@ describe("OIDC callback security", () => {
           clientSecret: "test-secret",
         },
         secrets: {
-          jwtSecret: "test-jwt-secret-key-for-vitest",
+          jwtSecret: "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q",
           encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         },
       },

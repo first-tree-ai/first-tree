@@ -110,7 +110,12 @@ export async function oidcRoutes(app: FastifyInstance): Promise<void> {
     let verified: Awaited<ReturnType<typeof verifyOAuthState>> | null = null;
     if (rawState) {
       try {
-        const maybeVerified = await verifyOAuthState(app.config.secrets.jwtSecret, rawState, cookieNonce);
+        const maybeVerified = await verifyOAuthState(
+          app.config.secrets.jwtSecret,
+          rawState,
+          cookieNonce,
+          app.config.secrets.jwtPreviousSecret,
+        );
         if (maybeVerified.provider === "oidc") {
           verified = maybeVerified;
         }
@@ -146,7 +151,12 @@ export async function oidcRoutes(app: FastifyInstance): Promise<void> {
     // do it now with the validated state from the schema-parsed query.
     if (!verified) {
       try {
-        const maybeVerified = await verifyOAuthState(app.config.secrets.jwtSecret, state, cookieNonce);
+        const maybeVerified = await verifyOAuthState(
+          app.config.secrets.jwtSecret,
+          state,
+          cookieNonce,
+          app.config.secrets.jwtPreviousSecret,
+        );
         if (maybeVerified.provider !== "oidc") {
           return redirectError(reply, "state-expired");
         }

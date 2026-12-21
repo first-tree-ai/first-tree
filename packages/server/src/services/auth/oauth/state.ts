@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { jwtVerify, SignJWT } from "jose";
+import { SignJWT } from "jose";
+import { encodeJwtSecret, verifyJwtWithRotation } from "../jwt-secret.js";
 
 /**
  * State-token signing for the GitHub OAuth dance.
@@ -80,7 +81,7 @@ export async function signOAuthState(
   opts: SignOAuthStateOptions = {},
 ): Promise<{ token: string; nonce: string }> {
   const nonce = randomBytes(NONCE_BYTES).toString("base64url");
-  const secret = new TextEncoder().encode(jwtSecret);
+  const secret = encodeJwtSecret(jwtSecret);
   const claims: StatePayload = { nonce, next };
   if (opts.targetOrganizationId) {
     claims.targetOrganizationId = opts.targetOrganizationId;
@@ -116,6 +117,7 @@ export async function verifyOAuthState(
   jwtSecret: string,
   token: string,
   cookieNonce: string | null,
+  jwtPreviousSecret?: string,
 ): Promise<{
   next: string;
   targetOrganizationId?: string;
@@ -127,10 +129,9 @@ export async function verifyOAuthState(
   oidcNonce?: string;
   targetIdentityId?: string;
 }> {
-  const secret = new TextEncoder().encode(jwtSecret);
   let payload: StatePayload;
   try {
-    const { payload: p } = await jwtVerify(token, secret);
+    const p = await verifyJwtWithRotation(token, jwtSecret, jwtPreviousSecret);
     payload = p as unknown as StatePayload;
   } catch {
     throw new Error("Invalid or expired OAuth state");

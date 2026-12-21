@@ -9,7 +9,7 @@ import { deactivateMembership, MEMBER_STATUSES, MEMBERSHIP_RECOVERY_POLICIES } f
 import { uuidv7 } from "../uuid.js";
 import { createTestAdmin, useTestApp } from "./helpers.js";
 
-const TEST_JWT_SECRET = "test-jwt-secret-key-for-vitest";
+const TEST_JWT_SECRET = "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q";
 
 function databaseUrlWithApplicationName(url: string, applicationName: string): string {
   const parsed = new URL(url);

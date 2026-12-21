@@ -19,7 +19,7 @@ export async function setup() {
     container = await new PostgreSqlContainer("postgres:17").start();
     baseUrl = container.getConnectionUri();
   }
-  process.env.JWT_SECRET_KEY = "test-jwt-secret-key-for-vitest";
+  process.env.JWT_SECRET_KEY = "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q";
 
   // Create a migrated template database. Each worker (see setup.ts) gets its
   // own pre-cloned DB so file-parallel test files can TRUNCATE independently.

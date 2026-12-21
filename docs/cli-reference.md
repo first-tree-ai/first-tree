@@ -2298,11 +2298,21 @@ package identities, and the server polls the package selected by
 
 | Variable | Purpose | Production |
 |---|---|---|
-| `FIRST_TREE_JWT_SECRET` | JWT signing key. `channel=dev` local development auto-generates a value when omitted. | Required for staging/prod |
+| `FIRST_TREE_JWT_SECRET` | Operator JWT signing key for access, refresh, connect, agent-outbox, and OAuth-state tokens. Must encode at least 32 random bytes as unpadded base64url (43+ chars) or hex (64+ chars); weak/default, low-entropy, too-short, or invalidly encoded values are rejected at boot. `channel=dev` local development auto-generates a value (`random:base64url:32`) when omitted. | Required for staging/prod |
+| `FIRST_TREE_JWT_PREVIOUS_SECRET` | Optional previous JWT secret accepted for verification only during a controlled rotation window. New tokens are always signed with `FIRST_TREE_JWT_SECRET`, while existing tokens signed with this value remain valid until they expire. Same encoding and strength rules as `FIRST_TREE_JWT_SECRET`; never auto-generated. Remove it after the longest token lifetime has elapsed. | Optional |
 | `FIRST_TREE_ENCRYPTION_KEY` | AES-256-GCM key for encrypted server-side secrets (GitHub tokens, org-settings secrets). Must be 32 bytes encoded as 64-char hex or base64url. `channel=dev` local development auto-generates a value when omitted. | Required for staging/prod |
 
 The server Docker image sets `NODE_ENV=production`, which disables generated
 server secrets even if `FIRST_TREE_CHANNEL` is omitted or defaults to `dev`.
+
+To rotate `FIRST_TREE_JWT_SECRET` without invalidating live sessions, move the
+current value into `FIRST_TREE_JWT_PREVIOUS_SECRET`, set a fresh 32-byte value
+(for example `openssl rand -hex 32`) in `FIRST_TREE_JWT_SECRET`, and restart
+every server replica. Verification accepts both secrets while the previous
+value is configured; signing always uses the current secret. Remove
+`FIRST_TREE_JWT_PREVIOUS_SECRET` once the longest token lifetime (default
+refresh token: 30 days; Context session candidate receipt: 24 hours; OAuth
+state: 10 minutes) has elapsed.
 
 **Auth lifetimes:**
 

@@ -544,4 +544,31 @@ describe("server config", () => {
     expect(config.secrets).toEqual({ jwtSecret, encryptionKey });
     expect(existsSync(join(configDir, "server.yaml"))).toBe(false);
   });
+
+  it("resolves an optional previous JWT secret for rotation and never auto-generates one", async () => {
+    const configDir = makeTempConfigDir();
+    stubRequiredProductionConfig();
+    vi.stubEnv("FIRST_TREE_JWT_PREVIOUS_SECRET", "  previous-rotation-secret  ");
+
+    const config = await initConfig({
+      schema: createServerConfigSchema({ autoGenerateSecrets: false }),
+      role: "server",
+      configDir,
+    });
+    expect(config.secrets.jwtPreviousSecret).toBe("previous-rotation-secret");
+
+    resetConfig();
+    const devDir = makeTempConfigDir();
+    vi.stubEnv("FIRST_TREE_DATABASE_URL", "postgres://first-tree:test@localhost:5432/firsttree");
+    vi.stubEnv("FIRST_TREE_JWT_SECRET", "");
+    vi.stubEnv("FIRST_TREE_JWT_PREVIOUS_SECRET", "");
+    const devConfig = await initConfig({
+      schema: createServerConfigSchema(),
+      role: "server",
+      configDir: devDir,
+    });
+
+    expect(devConfig.secrets.jwtSecret).toHaveLength(43);
+    expect(devConfig.secrets.jwtPreviousSecret).toBeUndefined();
+  });
 });

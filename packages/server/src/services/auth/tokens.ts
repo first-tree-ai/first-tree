@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import bcrypt from "bcrypt";
 import { and, eq, gt, isNull } from "drizzle-orm";
-import { jwtVerify, SignJWT } from "jose";
+import { SignJWT } from "jose";
 import type { Database } from "../../db/connection.js";
 import { connectCodes } from "../../db/schema/connect-codes.js";
 import { users } from "../../db/schema/users.js";
@@ -13,6 +13,7 @@ import {
   type MembershipRecoveryPolicy,
   resolveMembershipAfterLifecycleLock,
 } from "../team/membership.js";
+import { encodeJwtSecret, verifyJwtWithRotation } from "./jwt-secret.js";
 
 /**
  * Token lifetime configuration. Driven by `FIRST_TREE_AUTH_*_EXPIRY`
@@ -97,7 +98,7 @@ export async function signTokensForUser(
   userId: string,
   expiries: Pick<AuthTokenExpiries, "accessTokenExpiry" | "refreshTokenExpiry">,
 ): Promise<{ accessToken: string; refreshToken: string }> {
-  const secret = new TextEncoder().encode(jwtSecretKey);
+  const secret = encodeJwtSecret(jwtSecretKey);
   const accessToken = await signToken(secret, { sub: userId, type: "access" }, expiries.accessTokenExpiry);
   const refreshToken = await signToken(secret, { sub: userId, type: "refresh" }, expiries.refreshTokenExpiry);
   return { accessToken, refreshToken };
@@ -109,7 +110,7 @@ export async function signAgentOutboxToken(
   scope: { agentId: string; chatId: string },
   expiry: string,
 ): Promise<string> {
-  const secret = new TextEncoder().encode(jwtSecretKey);
+  const secret = encodeJwtSecret(jwtSecretKey);
   return signToken(secret, { sub: userId, type: "agent_outbox", agentId: scope.agentId, chatId: scope.chatId }, expiry);
 }
 
@@ -149,12 +150,11 @@ export async function refreshAccessToken(
   jwtSecretKey: string,
   expiries: Pick<AuthTokenExpiries, "accessTokenExpiry" | "refreshTokenExpiry">,
   recoveryPolicy: MembershipRecoveryPolicy = MEMBERSHIP_RECOVERY_POLICIES.INVITATION_REQUIRED,
+  jwtPreviousSecret?: string,
 ): Promise<{ accessToken: string; refreshToken: string }> {
-  const secret = new TextEncoder().encode(jwtSecretKey);
-
   let payload: TokenPayload;
   try {
-    const { payload: p } = await jwtVerify(refreshToken, secret);
+    const p = await verifyJwtWithRotation(refreshToken, jwtSecretKey, jwtPreviousSecret);
     payload = p as unknown as TokenPayload;
   } catch (err) {
     // see jwt-trace.ts for the trace-only safety contract

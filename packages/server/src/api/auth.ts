@@ -29,6 +29,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       app.config.secrets.jwtSecret,
       app.config.auth,
       membershipRecoveryPolicy(app.config.access?.allowedOrganizationId),
+      app.config.secrets.jwtPreviousSecret,
     );
     return reply.send(result);
   });

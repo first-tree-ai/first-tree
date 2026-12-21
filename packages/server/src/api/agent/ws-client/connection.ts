@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import { z } from "zod";
 import { endWsConnectionSpan, startWsConnectionSpan, withWsMessageSpan } from "../../../observability/index.js";
+import { encodeJwtSecret } from "../../../services/auth/jwt-secret.js";
 import type { Notifier } from "../../../services/notifier.js";
 import { handleAgentFrame } from "./agent-frames.js";
 import { createClientWsAuthGate } from "./auth.js";
@@ -27,7 +28,10 @@ export function attachClientWsConnection(
   notifier: Notifier,
   instanceId: string,
 ): void {
-  const jwtSecretBytes = new TextEncoder().encode(app.config.secrets.jwtSecret);
+  const jwtSecretBytes = encodeJwtSecret(app.config.secrets.jwtSecret);
+  const jwtPreviousSecret = app.config.secrets.jwtPreviousSecret;
+  const jwtPreviousSecretBytes =
+    jwtPreviousSecret && jwtPreviousSecret.trim().length > 0 ? encodeJwtSecret(jwtPreviousSecret) : undefined;
   const inboxMaxInFlightPerAgent = app.config.inbox?.maxInFlightPerAgent ?? DEFAULT_INBOX_MAX_IN_FLIGHT_PER_AGENT;
   const inboxMaxInFlightPerAgentChat =
     app.config.inbox?.maxInFlightPerAgentChat ?? DEFAULT_INBOX_MAX_IN_FLIGHT_PER_AGENT_CHAT;
@@ -44,7 +48,7 @@ export function attachClientWsConnection(
     clearInboxState: () => inbox?.clearState(),
   });
   inbox = createInboxDeliveryCoordinator(app, socket, context, inboxMaxInFlightPerAgent, inboxMaxInFlightPerAgentChat);
-  const auth = createClientWsAuthGate(app, socket, jwtSecretBytes, context);
+  const auth = createClientWsAuthGate(app, socket, jwtSecretBytes, context, jwtPreviousSecretBytes);
   const handleClientFrame = createClientFrameHandler(app, socket, notifier, instanceId, context, inbox);
   const handleSessionFrame = createSessionFrameHandler(app, socket, notifier, instanceId, context);
   auth.start();

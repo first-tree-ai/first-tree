@@ -26,10 +26,161 @@ function assertSecretsValid(config: Config): void {
     throw new Error(`Missing required server secret env vars: ${missing.join(", ")}.`);
   }
 
+  assertJwtSecretValid("FIRST_TREE_JWT_SECRET", config.secrets.jwtSecret);
+  const jwtPreviousSecret = config.secrets.jwtPreviousSecret;
+  if (jwtPreviousSecret !== undefined && jwtPreviousSecret.trim().length > 0) {
+    assertJwtSecretValid("FIRST_TREE_JWT_PREVIOUS_SECRET", jwtPreviousSecret);
+  }
+
   try {
     assertEncryptionKeyValid(config.secrets.encryptionKey);
   } catch {
     throw new Error("FIRST_TREE_ENCRYPTION_KEY must be 32 bytes, encoded as hex (64 chars) or base64url (43 chars).");
+  }
+}
+
+const MIN_JWT_SECRET_BYTES = 32;
+const MIN_JWT_SECRET_DISTINCT_BYTES = 8;
+
+const KNOWN_WEAK_JWT_SECRETS = new Set([
+  "secret",
+  "changeme",
+  "change-me",
+  "change_me",
+  "password",
+  "default",
+  "insecure",
+  "supersecret",
+  "first-tree",
+  "firsttree",
+  "jwt-secret",
+  "jwt_secret",
+  "dev-secret",
+  "test-secret",
+  "replace-me",
+  "your-secret",
+  "your-jwt-secret",
+  "your-256-bit-secret",
+]);
+
+const WEAK_JWT_SECRET_MARKERS = [
+  "changeme",
+  "change-me",
+  "change_me",
+  "replace-me",
+  "placeholder",
+  "password",
+  "secret",
+  "your-secret",
+  "your-256-bit-secret",
+  "insecure",
+  "example-secret",
+  "dev-secret",
+  "test-secret",
+  "default-secret",
+  "supersecret",
+];
+
+type DecodedJwtSecret = { bytes: Buffer };
+
+function decodeOperatorJwtSecret(encoded: string): DecodedJwtSecret | null {
+  if (encoded.length === 0 || encoded !== encoded.trim()) return null;
+
+  if (/^[0-9a-fA-F]+$/.test(encoded)) {
+    if (encoded.length % 2 !== 0 || encoded.length < MIN_JWT_SECRET_BYTES * 2) return null;
+    return { bytes: Buffer.from(encoded, "hex") };
+  }
+
+  if (/^[A-Za-z0-9_-]+$/.test(encoded)) {
+    const bytes = Buffer.from(encoded, "base64url");
+    if (bytes.length < MIN_JWT_SECRET_BYTES) return null;
+    // Require canonical unpadded base64url so padded, standard-base64, and
+    // non-canonical trailing-bit encodings cannot slip past the guard.
+    if (bytes.toString("base64url") !== encoded) return null;
+    return { bytes };
+  }
+
+  return null;
+}
+
+function printableAscii(bytes: Buffer): string | null {
+  for (const byte of bytes) {
+    if (byte < 0x20 || byte > 0x7e) return null;
+  }
+  return bytes.toString("latin1");
+}
+
+function hasRepeatingPattern(bytes: Buffer): boolean {
+  for (let period = 1; period <= Math.floor(bytes.length / 2); period += 1) {
+    let matches = true;
+    for (let index = period; index < bytes.length; index += 1) {
+      if (bytes[index] !== bytes[index - period]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) return true;
+  }
+  return false;
+}
+
+function isSequentialBytes(bytes: Buffer): boolean {
+  let ascending = true;
+  let descending = true;
+  for (let index = 1; index < bytes.length; index += 1) {
+    const previous = bytes[index - 1] ?? 0;
+    const current = bytes[index] ?? 0;
+    if (current !== (previous + 1) % 256) ascending = false;
+    if (current !== (previous + 255) % 256) descending = false;
+    if (!ascending && !descending) return false;
+  }
+  return ascending || descending;
+}
+
+/**
+ * Operator JWT secrets must be concrete random key material, not an
+ * arbitrary short string: at least 32 random bytes encoded as canonical
+ * unpadded base64url (43+ chars) or hex (64+ chars, even length). Reject
+ * known weak/default values and low-entropy encodings (single repeated byte,
+ * short repeating patterns, sequential bytes, tiny byte alphabet).
+ */
+export function assertJwtSecretValid(name: string, secret: string): void {
+  const decoded = decodeOperatorJwtSecret(secret);
+  if (!decoded) {
+    throw new Error(
+      `${name} must encode at least 32 random bytes as unpadded base64url (43+ chars) or hex (64+ chars).`,
+    );
+  }
+
+  const printable = printableAscii(decoded.bytes);
+  if (printable !== null) {
+    const normalized = printable.trim().toLowerCase();
+    if (
+      KNOWN_WEAK_JWT_SECRETS.has(normalized) ||
+      WEAK_JWT_SECRET_MARKERS.some((marker) => normalized.includes(marker))
+    ) {
+      throw new Error(
+        `${name} matches a known weak/default JWT secret; generate at least 32 random bytes encoded as unpadded base64url (43+ chars) or hex (64+ chars).`,
+      );
+    }
+  }
+
+  const counts = new Map<number, number>();
+  let maxCount = 0;
+  for (const byte of decoded.bytes) {
+    const count = (counts.get(byte) ?? 0) + 1;
+    counts.set(byte, count);
+    if (count > maxCount) maxCount = count;
+  }
+  if (
+    counts.size < MIN_JWT_SECRET_DISTINCT_BYTES ||
+    maxCount > decoded.bytes.length / 2 ||
+    hasRepeatingPattern(decoded.bytes) ||
+    isSequentialBytes(decoded.bytes)
+  ) {
+    throw new Error(
+      `${name} has low entropy; generate at least 32 random bytes encoded as unpadded base64url (43+ chars) or hex (64+ chars).`,
+    );
   }
 }
 
