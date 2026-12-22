@@ -7,7 +7,6 @@ soft_links:
   - /system/cloud/runtime/daemon.md
   - /system/cloud/chat/messaging.md
   - /system/context-management/NODE.md
-  - /system/context-management/external-byo-context.md
 ---
 
 # Agent Behavior Steering

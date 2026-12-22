@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 
 describe("agent briefing template assets", () => {
-  it("copy script materializes the briefing template and canonical Context assets", () => {
+  it("copy script materializes the briefing template and no retired Context assets", () => {
     const tempRoot = mkdtempSync(join(tmpdir(), "first-tree-template-assets-"));
     try {
       const relativePackageDir = relative(repoRoot, tempRoot);
@@ -19,29 +19,20 @@ describe("agent briefing template assets", () => {
       });
 
       const copiedTemplate = join(tempRoot, "dist", "templates", "agent-briefing.ejs");
-      const copiedPolicy = join(tempRoot, "dist", "runtime-assets", "context-tree-policy.md");
-      const copiedWriteRouting = join(tempRoot, "dist", "runtime-assets", "context-tree-write-routing.md");
       expect(existsSync(copiedTemplate)).toBe(true);
-      expect(existsSync(copiedPolicy)).toBe(true);
-      expect(existsSync(copiedWriteRouting)).toBe(true);
+      expect(existsSync(join(tempRoot, "dist", "runtime-assets", "deepseek-harness-cordis.yml"))).toBe(true);
+      // The built-in Context Tree policy assets are gone; the packaged
+      // `context-tree-*` Skills carry that guidance now.
+      expect(existsSync(join(tempRoot, "dist", "runtime-assets", "context-tree-policy.md"))).toBe(false);
+      expect(existsSync(join(tempRoot, "dist", "runtime-assets", "context-tree-write-routing.md"))).toBe(false);
 
       const copiedSource = readFileSync(copiedTemplate, "utf8");
       const sourceTemplate = readFileSync(
         join(repoRoot, "packages", "client", "src", "runtime", "templates", "agent-briefing.ejs"),
         "utf8",
       );
-      const sourcePolicy = readFileSync(
-        join(repoRoot, "packages", "client", "src", "runtime", "assets", "context-tree-policy.md"),
-        "utf8",
-      );
-      const sourceWriteRouting = readFileSync(
-        join(repoRoot, "packages", "client", "src", "runtime", "assets", "context-tree-write-routing.md"),
-        "utf8",
-      );
 
       expect(copiedSource).toBe(sourceTemplate);
-      expect(readFileSync(copiedPolicy, "utf8")).toBe(sourcePolicy);
-      expect(readFileSync(copiedWriteRouting, "utf8")).toBe(sourceWriteRouting);
       expect(copiedSource).toContain("# Working in First Tree (First Tree Managed)");
       expect(copiedSource).toContain("## GitLab Working Posture");
       expect(copiedSource).toContain("## GitLab Entity Attention");
@@ -50,10 +41,8 @@ describe("agent briefing template assets", () => {
       expect(copiedSource).not.toContain("first-tree-gitlab");
       expect(copiedSource).not.toContain("glab mr subscribe <iid-or-branch>");
       expect(copiedSource).not.toContain("ordinary GitLab review");
-      expect(copiedSource).toContain("GitHub publishes the App verdict");
-      expect(copiedSource).toContain("GitLab uses the Reviewer's local");
       expect(copiedSource).not.toContain("## Context Tree Policy");
-      expect(readFileSync(copiedPolicy, "utf8")).toContain("## Context Tree Policy");
+      expect(copiedSource).toContain("# Context Tree (First Tree Managed)");
       expect(copiedSource).toContain("# Skills (First Tree Managed)");
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });

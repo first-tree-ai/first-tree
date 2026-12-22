@@ -53,6 +53,7 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@first-tree-ai/context-tree": "2.1.1",
     "@first-tree/client": "workspace:*",
     "@opentelemetry/context-async-hooks": "^2.7.0",
     "@opentelemetry/sdk-trace-base": "^2.7.0",

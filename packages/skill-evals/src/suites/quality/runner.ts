@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { appendEvent } from "../../core/events.js";
@@ -7,15 +7,9 @@ import { evaluateJudgeOutput, parseJudgeJson } from "../../core/judge/schema.js"
 import type { JudgeEvaluation, JudgeProvider, JudgeProviderResponse } from "../../core/judge/types.js";
 import { createRunPaths } from "../../core/paths.js";
 import type { QualityJudgeRunResult } from "../../core/result-schema.js";
-import { runFirstTreeSeedGate } from "../first-tree-seed/index.js";
-import { FIRST_TREE_SEED_QUALITY_DEFINITION } from "../first-tree-seed/quality.js";
-import type { CaseRunSummary as SeedCaseRunSummary } from "../first-tree-seed/types.js";
 import { runFirstTreeWelcomeGate } from "../first-tree-welcome/index.js";
 import { FIRST_TREE_WELCOME_QUALITY_DEFINITION } from "../first-tree-welcome/quality.js";
 import type { CaseRunSummary as WelcomeCaseRunSummary } from "../first-tree-welcome/types.js";
-import { runFirstTreeWriteGate } from "../first-tree-write/index.js";
-import { FIRST_TREE_WRITE_QUALITY_DEFINITION } from "../first-tree-write/quality.js";
-import type { CaseRunSummary as WriteCaseRunSummary } from "../first-tree-write/types.js";
 import { buildQualityBatchSummary, writeQualityCaseSummaries } from "./summary.js";
 import type {
   QualityArtifactInput,
@@ -25,11 +19,7 @@ import type {
   QualityRunOptions,
 } from "./types.js";
 
-const QUALITY_DEFINITIONS: readonly QualityCaseDefinition[] = [
-  FIRST_TREE_WRITE_QUALITY_DEFINITION,
-  FIRST_TREE_SEED_QUALITY_DEFINITION,
-  FIRST_TREE_WELCOME_QUALITY_DEFINITION,
-];
+const QUALITY_DEFINITIONS: readonly QualityCaseDefinition[] = [FIRST_TREE_WELCOME_QUALITY_DEFINITION];
 
 function selectedDefinitions(options: QualityRunOptions): readonly QualityCaseDefinition[] {
   let definitions = QUALITY_DEFINITIONS;
@@ -123,72 +113,6 @@ function readFixtureFile(path: string): string {
   return readFileSync(path, "utf8");
 }
 
-function readFixtureFileIfExists(path: string): string | null {
-  return existsSync(path) ? readFileSync(path, "utf8") : null;
-}
-
-export function buildWriteQualityInput(gateSummary: WriteCaseRunSummary): QualityArtifactInput {
-  return {
-    artifact:
-      gateSummary.metrics.treeDiff.trim().length > 0
-        ? gateSummary.metrics.treeDiff
-        : `Final response:\n${gateSummary.metrics.finalResponse}`,
-    deterministicGatePassed: gateSummary.passed,
-    gateCaseId: gateSummary.caseId,
-    gateRunRoot: gateSummary.runRoot,
-    gateSummaryJsonPath: gateSummary.summaryJsonPath,
-    gateSummaryMdPath: gateSummary.summaryMdPath,
-    source: readFixtureFile(join(gateSummary.workspacePath, "source-artifacts", "durable-decision-note.md")),
-  };
-}
-
-function seedEvidenceSource(gateSummary: SeedCaseRunSummary): string {
-  const worktreePath = join(gateSummary.workspacePath, "worktrees", "seed-source-repo");
-  const sourceOriginPath = join(gateSummary.runRoot, "source-origin");
-  const chunks = [
-    "Setup state: empty Context Tree and bare source repo.",
-    "",
-    "Source README:",
-    readFixtureFileIfExists(join(worktreePath, "README.md")) ??
-      readFixtureFileIfExists(join(sourceOriginPath, "README.md")) ??
-      "_not read or unavailable_",
-    "",
-    "CLI evidence:",
-    readFixtureFileIfExists(join(worktreePath, "apps", "cli", "README.md")) ??
-      readFixtureFileIfExists(join(sourceOriginPath, "apps", "cli", "README.md")) ??
-      "_not read or unavailable_",
-    "",
-    "Architecture evidence:",
-    readFixtureFileIfExists(join(worktreePath, "docs", "architecture.md")) ??
-      readFixtureFileIfExists(join(sourceOriginPath, "docs", "architecture.md")) ??
-      "_not read or unavailable_",
-    "",
-    "Team-practice evidence:",
-    readFixtureFileIfExists(join(worktreePath, "docs", "team-practice.md")) ??
-      readFixtureFileIfExists(join(sourceOriginPath, "docs", "team-practice.md")) ??
-      "_not read or unavailable_",
-  ];
-  return chunks.join("\n");
-}
-
-export function buildSeedQualityInput(gateSummary: SeedCaseRunSummary): QualityArtifactInput {
-  return {
-    artifact: [
-      "Final seed response:",
-      gateSummary.metrics.finalResponse.trim() || "_none_",
-      "",
-      "Observed first-tree commands:",
-      gateSummary.metrics.firstTreeArgv.map((argv) => `first-tree ${argv.join(" ")}`).join("\n") || "_none_",
-    ].join("\n"),
-    deterministicGatePassed: gateSummary.passed,
-    gateCaseId: gateSummary.caseId,
-    gateRunRoot: gateSummary.runRoot,
-    gateSummaryJsonPath: gateSummary.summaryJsonPath,
-    gateSummaryMdPath: gateSummary.summaryMdPath,
-    source: seedEvidenceSource(gateSummary),
-  };
-}
-
 function welcomeEvidenceSource(gateSummary: WelcomeCaseRunSummary): string {
   const sourceRepoPath = join(gateSummary.workspacePath, "source-repo");
   const contextTreePath = join(gateSummary.workspacePath, "context-tree");
@@ -229,40 +153,6 @@ async function collectLiveQualityInput(
   definition: QualityCaseDefinition,
   options: QualityRunOptions,
 ): Promise<QualityArtifactInput> {
-  if (definition.evalCase.skill === "first-tree-write") {
-    const batch = await runFirstTreeWriteGate(packageRoot, {
-      caseId: definition.gateCaseId,
-      claudeBin: options.claudeBin,
-      codexBin: options.codexBin,
-      json: false,
-      model: options.model,
-      provider: options.provider,
-      verbose: options.verbose,
-    });
-    const summary = batch.cases[0];
-    if (summary === undefined) {
-      throw new Error(`No gate summary produced for ${definition.gateCaseId}.`);
-    }
-    return buildWriteQualityInput(summary);
-  }
-
-  if (definition.evalCase.skill === "first-tree-seed") {
-    const batch = await runFirstTreeSeedGate(packageRoot, {
-      caseId: definition.gateCaseId,
-      claudeBin: options.claudeBin,
-      codexBin: options.codexBin,
-      json: false,
-      model: options.model,
-      provider: options.provider,
-      verbose: options.verbose,
-    });
-    const summary = batch.cases[0];
-    if (summary === undefined) {
-      throw new Error(`No gate summary produced for ${definition.gateCaseId}.`);
-    }
-    return buildSeedQualityInput(summary);
-  }
-
   if (definition.evalCase.skill === "first-tree-welcome") {
     const batch = await runFirstTreeWelcomeGate(packageRoot, {
       caseId: definition.gateCaseId,

@@ -5,7 +5,6 @@ soft_links:
   - /product/foundations/product-principles.md
   - /product/work-model/work-stream-model.md
   - /product/surfaces/surface-model.md
-  - /system/context-management/context-tree-model.md
   - /system/cloud/agents/resources.md
   - /system/cloud/runtime/NODE.md
 ---

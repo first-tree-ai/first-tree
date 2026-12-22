@@ -6,7 +6,7 @@ soft_links: [/system/context-management/NODE.md, /system/cloud/NODE.md, /open-so
 
 # First Tree Architecture
 
-Cross-product architecture spec for First Tree: the unified `first-tree` CLI under `apps/cli/`, the Cloud platform under `system/cloud/`, and the skill topology that guides agents through context reading, source-backed tree writing, empty-tree seeding, Context Tree review, focused stored-tree audit, onboarding welcome routing, First Tree bug reporting, and professional QA. Writers perform ordinary provider follow after creating a pull request or merge request and stop before review; supported GitHub and GitLab webhooks independently create the trusted Context Reviewer run for the bound tree. GitHub keeps the App-published review contract through `first-tree tree review`; GitLab has no synthetic approval or App verdict, and the Reviewer's local identity owns its notes, repair, push, and exact-SHA merge. This document defines product responsibilities, shared runtime invariants, and the contract between the public command surface and runtime-delivered agent guidance. Implementation is TypeScript across the current CLI and Cloud packages; the CLI is one package artifact feeding npm publication and portable distribution. Context Tree management internals live in [system/context-management](context-management/NODE.md); Cloud platform internals live in [system/cloud](cloud/NODE.md).
+Cross-product architecture spec for First Tree: the unified `first-tree` CLI under `apps/cli/`, the Cloud platform under `system/cloud/`, and the skill topology that guides agents through onboarding welcome routing, First Tree bug reporting, and professional QA. Writers perform ordinary provider follow after creating a pull request or merge request and stop before review; supported GitHub and GitLab webhooks independently create the trusted Context Reviewer run for the bound tree. GitHub keeps the App-published review contract through `first-tree tree review`; GitLab has no synthetic approval or App verdict, and the Reviewer's local identity owns its notes, repair, push, and exact-SHA merge. This document defines product responsibilities, shared runtime invariants, and the contract between the public command surface and runtime-delivered agent guidance. Implementation is TypeScript across the current CLI and Cloud packages; the CLI is one package artifact feeding npm publication and portable distribution. Context Tree management internals live in [system/context-management](context-management/NODE.md); Cloud platform internals live in [system/cloud](cloud/NODE.md).
 
 **Repo:** [first-tree](https://github.com/first-tree-ai/first-tree)
 **npm:** [first-tree](https://www.npmjs.com/package/first-tree)
@@ -63,18 +63,9 @@ Agent-private Local source only before any remote observation, while unknown
 or invalid authority selects none. A caller that specifically needs Team
 remote binding still surfaces the unbound state to a human/operator.
 
-External provider integration is a separate delivery model, not a second
-Managed runtime. Global and directory authorization share one user-scoped thin
-Claude Code or Codex Plugin; session-only authorization uses verified loader
-commands with no Plugin, Hook, or persistent grant. The thin Plugin owns stable
-discovery and provider lifecycle adapters only. Each task loads canonical Core
-Skills and Policy from the current immutable exact CLI release, then selects
-among only the applicable Team grants by reading their exact root SCOPE
-definitions before any other Tree content. SessionStart injects a neutral
-router rather than a Team. The provider session has no First Tree Agent, Chat,
-Inbox, presence, or `(Agent, Chat)` session identity. Detailed activation and
-lifecycle constraints live in
-[external-byo-context.md](context-management/external-byo-context.md).
+A coding agent outside First Tree uses a Context Tree through the
+`@first-tree-ai/context-tree` package directly; First Tree has no separate
+external-agent Context integration.
 
 The Managed generated briefing is the always-present routing and
 runtime-contract surface for First Tree Agents. It carries the Communication Principles, chat mechanics, asking
@@ -103,13 +94,13 @@ conflict and explicit `--rebind` move. Bound-tree merge requests may also
 receive a trusted Context Reviewer run through the current inbound connection,
 but they do not inherit the GitHub App publication or approval path.
 
-**Context-management task skills**
+**Context Tree skills**
 
-1. **`first-tree-read`** — task-scoped Context Tree read workflow. External BYO first resolves the complete highest-priority authorized candidate set through exact root SCOPE content, asks when selection is blocked or ambiguous, and uses one exact read-only snapshot of the chosen candidate for the task. Managed workspaces instead resolve remote, Local, or none: remote reads use the manifest-backed clone with pull-before-selector freshness, Local reads use the guarded live filesystem with authority and validity checks at completion, and none disables only Tree-dependent work. Every usable source uses the hierarchy command for focused discovery, and Read never repairs an existing invalid Tree.
-2. **`first-tree-seed`** — one-time bootstrap workflow for an empty Context Tree, through either the normal managed setup chat or a clean explicit-Team portable invocation.
-3. **`first-tree-write`** — source-backed write workflow. It is loaded for an explicit Tree-write request or when the standing route classifies a concrete durable artifact — for example, a PR/MR, forge Issue, design doc, meeting or decision note, commit discussion or review thread, or pasted source. Implementation-only artifacts do not select the workflow, and no source artifact means no write task. The Skill's source gate remains broader than this generic route, including completed source changes admitted by explicit intent and Audit findings admitted through the dedicated Maintenance handoff. It owns target selection, source filtering, the write gate, current-state prose rules, ownership gates, verification, and PR/MR preparation. After creating the pull request or merge request it performs the ordinary provider follow-after-create attention handoff, then stops before review dispatch, repair, publication, or merge. For an eligible GitHub Context Tree PR or GitLab Context Tree MR, the matching supported webhook independently creates or reuses the Server-reserved Reviewer Chat and trusted run.
-4. **`context-tree-review`** — provider-aware Context Tree review workflow. It validates before semantic review and may repair a same-repository branch with the Reviewer's local forge identity. GitHub publishes a formal App verdict through `first-tree tree review` and may then perform one response-head-bound local merge; GitLab publishes no approval and instead uses local notes plus one exact-SHA merge. The configured Reviewer remains the review authority and audit identity in both paths.
-5. **`context-tree-audit`** — manually triggered, focused audit of stored normal content on a stable snapshot of the actual binding branch. The forge default branch is not a substitute. Audit validates before semantic inspection and records evidence and confidence for each finding. Plain audits are report-only; explicit Maintenance may route safe local fixes through `first-tree-write` as a matching-provider draft pull request or merge request, with GitLab merge requests followed into the task Chat, while uncertain or authority-bound findings remain non-mutating unless their follow-up is separately authorized.
+Context Tree reading, writing, creation, connection, cleanup, and migration
+are the `context-tree-*` Skills from `@first-tree-ai/context-tree`, installed
+into connected Claude Code and Codex workspaces at the pinned release. First
+Tree ships no Context Tree Skills of its own; see
+[context-management/](context-management/NODE.md).
 
 **Onboarding task skill**
 

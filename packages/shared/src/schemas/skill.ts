@@ -47,20 +47,27 @@ export const TEAM_SKILL_BUNDLE_LIMITS = {
 export const TEAM_SKILL_OWNERSHIP_MARKER = ".first-tree-managed.json";
 
 // Core identity comes from this exact allowlist, not a `first-tree-*` prefix.
-// The `context-tree-*` names are valid Core Skills; Team Skills conflict only
-// with exact reserved names.
-export const FIRST_TREE_CORE_SKILL_NAMES = [
-  "first-tree-welcome",
+// Team Skills conflict only with exact reserved names.
+export const FIRST_TREE_CORE_SKILL_NAMES = ["first-tree-welcome", "first-tree-file-bug", "first-tree-qa"] as const;
+
+/**
+ * Core Skills earlier releases shipped for First Tree's built-in Context Tree.
+ * The `@first-tree-ai/context-tree` package and its `context-tree-*` Skills
+ * replace them. They stay reserved so a Team Skill can never take a name the
+ * Runtime still recognizes (and prunes) as a retired Core Skill.
+ */
+export const FIRST_TREE_RETIRED_CONTEXT_TREE_SKILL_NAMES = [
   "first-tree-seed",
-  "first-tree-file-bug",
-  "first-tree-qa",
   "first-tree-read",
   "first-tree-write",
   "context-tree-review",
   "context-tree-audit",
 ] as const;
 
-const RESERVED_CORE_SKILL_SLUGS = new Set<string>(FIRST_TREE_CORE_SKILL_NAMES);
+const RESERVED_CORE_SKILL_SLUGS = new Set<string>([
+  ...FIRST_TREE_CORE_SKILL_NAMES,
+  ...FIRST_TREE_RETIRED_CONTEXT_TREE_SKILL_NAMES,
+]);
 const WINDOWS_RESERVED_NAMES = new Set<string>([
   "con",
   "prn",

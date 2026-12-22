@@ -10,7 +10,6 @@ soft_links:
   - /system/cloud/team/NODE.md
   - /system/cloud/agents/NODE.md
   - /system/cloud/runtime/NODE.md
-  - /system/context-management/external-byo-context.md
 ---
 
 # Surface Model

@@ -121,10 +121,6 @@ describe("bootstrapWorkspace — codex briefing + workspace marker", () => {
       chatContext,
       "/workspaces/codex-developer",
       [],
-      // Tree-bound case so we can assert that the Skill Map + First Tree
-      // Family map are emitted. Tree-less Skill Map gating is exercised in
-      // `agent-briefing.test.ts`.
-      "/var/lib/context-trees/codex",
     );
 
     // Section names follow the AGENTS.md restructure: `# Identity`, the
@@ -161,8 +157,7 @@ describe("bootstrapWorkspace — codex briefing + workspace marker", () => {
     // briefing — pin both so a regenerator dropping them doesn't slip past
     // review.
     expect(briefing).toContain("# Context Tree");
-    expect(briefing).toContain("## Reading the Tree");
-    expect(briefing).toContain("## Writing the Tree");
+    expect(briefing).toContain("## Tree Location");
     expect(briefing).toContain("# Skills");
     expect(briefing).toContain("## First Tree Family");
     // Stale pointer at the retired first-tree-cloud skill must stay gone.
@@ -199,8 +194,8 @@ describe("bootstrapWorkspace — codex briefing + workspace marker", () => {
       participants: [{ name: "bob", displayName: "Bob", type: "human" }],
     };
 
-    const briefingA = buildCodexAgentBriefing(identity, payload, chatA, "/workspaces/codex-developer", [], null);
-    const briefingB = buildCodexAgentBriefing(identity, payload, chatB, "/workspaces/codex-developer", [], null);
+    const briefingA = buildCodexAgentBriefing(identity, payload, chatA, "/workspaces/codex-developer", []);
+    const briefingB = buildCodexAgentBriefing(identity, payload, chatB, "/workspaces/codex-developer", []);
 
     expect(briefingA).toBe(briefingB);
     expect(briefingA).not.toContain("chat-a");

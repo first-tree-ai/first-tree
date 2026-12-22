@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,7 +16,6 @@ const doctorCoreMocks = vi.hoisted(() => ({
   checkWebSocket: vi.fn(),
   ensureFreshAccessToken: vi.fn(),
   inspectContextTreeCli: vi.fn(),
-  inspectLocalContextTree: vi.fn(),
   listLocalContextDataLoss: vi.fn(),
   reconcileAgentConfigs: vi.fn(),
   resolveContextTreeCli: vi.fn(),
@@ -48,10 +47,6 @@ const outputMocks = vi.hoisted(() => ({
   }),
 }));
 
-const doctorVerifyMocks = vi.hoisted(() => ({
-  verifyTreeRoot: vi.fn(),
-}));
-
 const printMocks = vi.hoisted(() => ({
   blank: vi.fn(),
   line: vi.fn(),
@@ -66,7 +61,6 @@ vi.mock("@first-tree/shared/config", () => configMocks);
 vi.mock("../core/cli-fetch.js", () => ({ cliFetch: cliFetchMock }));
 vi.mock("../cli/output.js", () => outputMocks);
 vi.mock("../core/output.js", () => ({ print: printMocks }));
-vi.mock("../commands/tree/verify.js", () => doctorVerifyMocks);
 
 let tempDir = "";
 const originalExit = process.exit;
@@ -96,13 +90,11 @@ beforeEach(() => {
   doctorCoreMocks.checkWebSocket.mockResolvedValue({ label: "WebSocket", ok: true, detail: "ok" });
   doctorCoreMocks.ensureFreshAccessToken.mockResolvedValue("token");
   doctorCoreMocks.listLocalContextDataLoss.mockReturnValue([]);
-  // External Context Tree mode off — the default for a machine that has not set
-  // `context_tree.repository`. The check reports that as healthy.
+  // No machine-wide `context_tree.repository`: Agents use their Team binding.
   configMocks.readContextTreeRepositorySetting.mockReturnValue({ raw: null, repository: null });
   doctorCoreMocks.reconcileAgentConfigs.mockResolvedValue({ label: "Agents", ok: true, detail: "reconciled" });
   doctorCoreMocks.resolveServerUrl.mockReturnValue("https://hub.example");
   doctorCoreMocks.runtimeProviderChecks.mockReturnValue([{ label: "codex", ok: true, detail: "ok — bundled" }]);
-  doctorVerifyMocks.verifyTreeRoot.mockReturnValue({ ok: true });
   clientMocks.probeCapabilities.mockResolvedValue({});
   configMocks.initConfig.mockResolvedValue({ client: { id: "client-1" } });
   configMocks.defaultDataDir.mockReturnValue(join(tempDir, "data"));
@@ -166,18 +158,14 @@ describe("command context and command groups", () => {
 });
 
 describe("doctor checks and agent resolver", () => {
-  function validLocalIdentity(workspace: string): Record<string, unknown> {
-    return {
-      agentId: "agent-uuid",
-      agentName: "agent-local",
-      contextSourceKind: "local",
-      contextTreePath: join(workspace, "local-context"),
-      serverUrl: "https://hub.example",
-    };
-  }
-
   it("runs server-aware daemon checks and falls back to local agent checks", async () => {
     const { runDaemonChecks } = await import("../commands/_shared/doctor-checks.js");
+    doctorCoreMocks.resolveContextTreeCli.mockReturnValue({ command: "node", args: ["/cli.mjs"] });
+    doctorCoreMocks.inspectContextTreeCli.mockReturnValue({
+      version: "2.1.1",
+      shimPath: "/home/data/context-tree/bin/context-tree",
+      shimPresent: true,
+    });
 
     await expect(runDaemonChecks()).resolves.toEqual([
       { label: "Node", ok: true, detail: "v24" },
@@ -187,8 +175,12 @@ describe("doctor checks and agent resolver", () => {
       { label: "WebSocket", ok: true, detail: "ok" },
       { label: "Service", ok: true, detail: "running" },
       { label: "Owner", ok: true, detail: "pid 123" },
-      { label: "Local Context", ok: true, detail: "no Agent Local Context directories" },
-      { label: "Context Tree CLI", ok: true, detail: "external mode off (context_tree.repository unset)" },
+      { label: "Local Context", ok: true, detail: "no leftover Agent Local Context directories" },
+      {
+        label: "Context Tree CLI",
+        ok: true,
+        detail: "Team Context Tree binding per Agent (context-tree 2.1.1)",
+      },
       { label: "codex", ok: true, detail: "ok — bundled" },
     ]);
     expect(configMocks.resetConfig).toHaveBeenCalled();
@@ -199,20 +191,24 @@ describe("doctor checks and agent resolver", () => {
     expect(fallback[3]).toEqual({ label: "Agents", ok: true, detail: "local" });
   });
 
-  it("fails the Context Tree check when external mode is configured but the CLI is unresolvable", async () => {
+  it("fails the Context Tree check when the bundled CLI is unresolvable, configured or not", async () => {
     const { runDaemonChecks } = await import("../commands/_shared/doctor-checks.js");
-    configMocks.readContextTreeRepositorySetting.mockReturnValue({ raw: "acme/context", repository: "acme/context" });
     doctorCoreMocks.resolveContextTreeCli.mockReturnValue(null);
 
-    const checks = await runDaemonChecks();
-    const contextTree = checks.find((check) => check.label === "Context Tree CLI");
-    expect(contextTree?.ok).toBe(false);
-    expect(contextTree?.detail).toContain("acme/context");
-    expect(contextTree?.detail).toContain("not installed");
+    for (const setting of [
+      { raw: null, repository: null },
+      { raw: "acme/context", repository: "acme/context" },
+    ]) {
+      configMocks.readContextTreeRepositorySetting.mockReturnValue(setting);
+      const checks = await runDaemonChecks();
+      const contextTree = checks.find((check) => check.label === "Context Tree CLI");
+      expect(contextTree?.ok).toBe(false);
+      expect(contextTree?.detail).toContain("not installed");
+    }
     expect(doctorCoreMocks.inspectContextTreeCli).not.toHaveBeenCalled();
   });
 
-  it("reports external mode on with the bundled CLI version when the shim is in place", async () => {
+  it("reports the configured repository with the bundled CLI version when the shim is in place", async () => {
     const { runDaemonChecks } = await import("../commands/_shared/doctor-checks.js");
     configMocks.readContextTreeRepositorySetting.mockReturnValue({ raw: "acme/context", repository: "acme/context" });
     doctorCoreMocks.resolveContextTreeCli.mockReturnValue({ command: "node", args: ["/cli.mjs"] });
@@ -226,7 +222,7 @@ describe("doctor checks and agent resolver", () => {
     expect(checks.find((check) => check.label === "Context Tree CLI")).toEqual({
       label: "Context Tree CLI",
       ok: true,
-      detail: "external mode on (acme/context, context-tree 1.0.1)",
+      detail: "acme/context (context-tree 1.0.1)",
     });
   });
 
@@ -255,129 +251,27 @@ describe("doctor checks and agent resolver", () => {
     expect(checks.find((check) => check.label === "Context Tree CLI")).toEqual({
       label: "Context Tree CLI",
       ok: false,
-      detail: 'context_tree.repository value "owner/.hidden" is unusable; external mode is off',
+      detail: 'context_tree.repository value "owner/.hidden" is unusable',
     });
     expect(doctorCoreMocks.resolveContextTreeCli).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      label: "dangling symlink",
-      setup: (path: string) => symlinkSync(`${path}.missing`, path),
-    },
-    {
-      label: "directory",
-      setup: (path: string) => mkdirSync(path),
-    },
-  ])("reports a source-state.json $label as unhealthy instead of active", async ({ setup }) => {
-    const workspace = join(tempDir, "workspaces", "agent-local");
-    const localContext = join(workspace, "local-context");
-    const runtimeState = join(workspace, ".first-tree-workspace");
-    mkdirSync(localContext, { recursive: true });
-    mkdirSync(runtimeState, { recursive: true });
-    writeFileSync(join(runtimeState, "identity.json"), JSON.stringify(validLocalIdentity(workspace)));
-    setup(join(runtimeState, "source-state.json"));
+  it("lists leftover Local Context directories without failing doctor", async () => {
     doctorCoreMocks.listLocalContextDataLoss.mockReturnValue([
-      { agentName: "agent-local", path: localContext, storage: "active" },
-    ]);
-    const { checkLocalContexts } = await import("../commands/_shared/doctor-checks.js");
-
-    expect(checkLocalContexts()).toMatchObject({
-      ok: false,
-      detail: expect.stringContaining("source-state.json is not a trusted regular file"),
-    });
-  });
-
-  it.each([
-    {
-      label: "dangling",
-      setup: (identityPath: string) => symlinkSync(`${identityPath}.missing`, identityPath),
-    },
-    {
-      label: "externally valid",
-      setup: (identityPath: string) => {
-        const externalIdentity = join(tempDir, "external-identity.json");
-        writeFileSync(externalIdentity, JSON.stringify(validLocalIdentity(join(tempDir, "workspaces", "agent-local"))));
-        symlinkSync(externalIdentity, identityPath);
+      {
+        agentName: "agent-local",
+        path: join(tempDir, "workspaces", "agent-local", "local-context"),
+        storage: "active",
       },
-    },
-  ])("reports an $label identity symlink as unhealthy even when its target is readable", async ({ setup }) => {
-    const workspace = join(tempDir, "workspaces", "agent-local");
-    const localContext = join(workspace, "local-context");
-    const runtimeState = join(workspace, ".first-tree-workspace");
-    mkdirSync(localContext, { recursive: true });
-    mkdirSync(runtimeState, { recursive: true });
-    setup(join(runtimeState, "identity.json"));
-    doctorCoreMocks.listLocalContextDataLoss.mockReturnValue([
-      { agentName: "agent-local", path: localContext, storage: "active" },
     ]);
     const { checkLocalContexts } = await import("../commands/_shared/doctor-checks.js");
 
     expect(checkLocalContexts()).toMatchObject({
-      ok: false,
-      detail: expect.stringContaining("identity.json is not a trusted regular file"),
+      label: "Local Context",
+      ok: true,
+      detail: expect.stringContaining("agent-local"),
     });
-  });
-
-  it("reports an incomplete identity instead of counting Local Context as active", async () => {
-    const workspace = join(tempDir, "workspaces", "agent-local");
-    const localContext = join(workspace, "local-context");
-    const runtimeState = join(workspace, ".first-tree-workspace");
-    mkdirSync(localContext, { recursive: true });
-    mkdirSync(runtimeState, { recursive: true });
-    writeFileSync(
-      join(runtimeState, "identity.json"),
-      JSON.stringify({ agentName: "agent-local", contextSourceKind: "local" }),
-    );
-    doctorCoreMocks.listLocalContextDataLoss.mockReturnValue([
-      { agentName: "agent-local", path: localContext, storage: "active" },
-    ]);
-    const { checkLocalContexts } = await import("../commands/_shared/doctor-checks.js");
-
-    expect(checkLocalContexts()).toMatchObject({
-      ok: false,
-      detail: expect.stringContaining("identity.json is malformed or incomplete"),
-    });
-  });
-
-  it("reports an active Local identity whose contextTreePath does not name that workspace tree", async () => {
-    const workspace = join(tempDir, "workspaces", "agent-local");
-    const localContext = join(workspace, "local-context");
-    const runtimeState = join(workspace, ".first-tree-workspace");
-    mkdirSync(localContext, { recursive: true });
-    mkdirSync(runtimeState, { recursive: true });
-    writeFileSync(
-      join(runtimeState, "identity.json"),
-      JSON.stringify({ ...validLocalIdentity(workspace), contextTreePath: join(workspace, "other-context") }),
-    );
-    doctorCoreMocks.listLocalContextDataLoss.mockReturnValue([
-      { agentName: "agent-local", path: localContext, storage: "active" },
-    ]);
-    const { checkLocalContexts } = await import("../commands/_shared/doctor-checks.js");
-
-    expect(checkLocalContexts()).toMatchObject({
-      ok: false,
-      detail: expect.stringContaining("Local identity contextTreePath mismatch"),
-    });
-  });
-
-  it("reports an incomplete V1 latch instead of counting Local Context as frozen", async () => {
-    const workspace = join(tempDir, "workspaces", "agent-local");
-    const localContext = join(workspace, "local-context");
-    const runtimeState = join(workspace, ".first-tree-workspace");
-    mkdirSync(localContext, { recursive: true });
-    mkdirSync(runtimeState, { recursive: true });
-    writeFileSync(join(runtimeState, "identity.json"), JSON.stringify(validLocalIdentity(workspace)));
-    writeFileSync(join(runtimeState, "source-state.json"), JSON.stringify({ schemaVersion: 1, remoteObserved: true }));
-    doctorCoreMocks.listLocalContextDataLoss.mockReturnValue([
-      { agentName: "agent-local", path: localContext, storage: "active" },
-    ]);
-    const { checkLocalContexts } = await import("../commands/_shared/doctor-checks.js");
-
-    expect(checkLocalContexts()).toMatchObject({
-      ok: false,
-      detail: expect.stringContaining("corrupt or unsupported source-state.json"),
-    });
+    expect(checkLocalContexts().detail).toContain("context-tree-migrate");
   });
 
   it("resolves managed agents by name or uuid and maps fetch/not-found failures", async () => {

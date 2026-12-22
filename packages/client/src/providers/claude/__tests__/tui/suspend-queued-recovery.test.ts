@@ -75,6 +75,12 @@ vi.mock("../../../../runtime/source-repos.js", () => ({
   declaredSourceRepos: vi.fn(() => []),
 }));
 
+// Connecting the workspace would spawn the context-tree CLI and reach GitHub.
+vi.mock("../../../../runtime/external-context-tree.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../runtime/external-context-tree.js")>()),
+  prepareExternalContextTreeForSession: vi.fn(async () => {}),
+}));
+
 vi.mock("../../../../runtime/workspace.js", () => ({
   acquireAgentHome: vi.fn(() => state.workspaceRoot),
   markWorkspaceInitComplete: vi.fn((workspace: string) => {
@@ -231,10 +237,9 @@ describe("claude-code-tui suspend queued recovery", () => {
       workspaceRoot: state.workspaceRoot,
       agentName: "test-agent",
       clientId: "client-test",
-      contextSourceKind: "remote",
-      contextTreePath: join(state.workspaceRoot, "context-tree"),
-      contextTreeRepoUrl: repoA,
-      contextTreeBranch: "main",
+      contextSourceKind: "external",
+      contextTreeRepository: "acme/tree-a",
+      contextTreeRef: "main",
     });
     const ctx = makeContext({
       getAgentContextTreeConfig: async () => ({

@@ -2,7 +2,7 @@
 title: "Managed Git source freshness"
 description: "How the context-tree package keeps agents in every host on fresh Context from GitHub-backed trees: the read skill as the one sync contract, treeless partial clones that make each sync cheap, immutable revision snapshots, and bounded snapshot retention."
 soft_links:
-  - /system/context-management/task-skill-design.md
+  - /system/context-management/NODE.md
 ---
 
 # Managed Git source freshness

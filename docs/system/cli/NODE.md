@@ -8,8 +8,7 @@ soft_links: [/system/architecture.md, /system/context-management/NODE.md, /syste
 
 `first-tree` is the published unified CLI in
 `first-tree-ai/first-tree` under `apps/cli/`. It is the
-user-facing command surface across local Context Tree management and First Tree
-Cloud workflows, installed as `first-tree` with the short alias `ft`.
+user-facing command surface for First Tree Cloud workflows, installed as `first-tree` with the short alias `ft`.
 
 This node owns CLI namespace routing, cross-namespace behavior, compatibility
 expectations, runtime shell contracts, and command discoverability. Product
@@ -55,8 +54,7 @@ not duplicate product rules that belong below:
 | --- | --- |
 | `first-tree login <code>` / `logout` / `status` / `doctor` / `upgrade` | [onboarding.md](../cloud/onboarding.md) for first-run login handoff, [runtime/](../cloud/runtime/NODE.md) for local runtime/auth state, and [release/channels-and-updates.md](../cloud/release/channels-and-updates.md) for upgrade/channel behavior. |
 | `first-tree doc *` | [document-review.md](../cloud/document-review.md) |
-| `first-tree context *` | [external-byo-context.md](../context-management/external-byo-context.md) |
-| `first-tree tree *` | [system/context-management/](../context-management/NODE.md); `tree review` additionally belongs to [context-tree-pr-reviewer.md](../cloud/github/context-tree-pr-reviewer.md), and `tree io` to [context-tab.md](../cloud/context-tree/context-tab.md) |
+| `first-tree tree *` / `first-tree context *` | Removed; hidden stubs that point to `@first-tree-ai/context-tree` ([system/context-management/](../context-management/NODE.md)) |
 | `first-tree agent *` | [system/cloud/agents/](../cloud/agents/NODE.md), [onboarding.md](../cloud/onboarding.md), and [runtime/](../cloud/runtime/NODE.md) |
 | `first-tree chat *` | [system/cloud/chat/](../cloud/chat/NODE.md) |
 | `first-tree cron *` | [scheduled-jobs.md](../cloud/chat/scheduled-jobs.md) |

@@ -2,8 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FirstTreeHubSDK } from "../cloud/sdk.js";
-import { migrateLegacyRuntimeLayout, resolveAgentContextTreeBinding } from "../runtime/bootstrap.js";
+import { migrateLegacyRuntimeLayout } from "../runtime/bootstrap.js";
 
 const originalPlatform = process.platform;
 
@@ -23,105 +22,6 @@ describe("bootstrap edge coverage", () => {
     vi.doUnmock("node:fs");
     vi.resetModules();
     rmSync(tmpBase, { recursive: true, force: true });
-  });
-
-  it("resolves only bound payloads that include an explicit valid branch", async () => {
-    const logs: string[] = [];
-    const workspace = join(tmpBase, "bound-workspace");
-    const nullBranchSdk = {
-      getAgentContextTreeConfig: vi.fn(async () => ({
-        bindingState: "bound",
-        repo: "git@github.com:acme/context-tree.git",
-        branch: null,
-        provider: "github",
-      })),
-    } as unknown as FirstTreeHubSDK;
-
-    await expect(resolveAgentContextTreeBinding(nullBranchSdk, workspace, (msg) => logs.push(msg))).resolves.toBeNull();
-
-    const missingBranchSdk = {
-      getAgentContextTreeConfig: vi.fn(async () => ({
-        bindingState: "bound",
-        repo: "ssh://git@github.com/acme/context-tree.git",
-        provider: "github",
-      })),
-    } as unknown as FirstTreeHubSDK;
-    await expect(
-      resolveAgentContextTreeBinding(missingBranchSdk, workspace, (msg) => logs.push(msg)),
-    ).resolves.toBeNull();
-
-    const namedBranchSdk = {
-      getAgentContextTreeConfig: vi.fn(async () => ({
-        bindingState: "bound",
-        repo: "https://github.com/acme/context-tree.git",
-        branch: "release/2026-07",
-        provider: "github",
-      })),
-    } as unknown as FirstTreeHubSDK;
-    await expect(resolveAgentContextTreeBinding(namedBranchSdk, workspace, (msg) => logs.push(msg))).resolves.toEqual({
-      path: join(workspace, "context-tree"),
-      repoUrl: "https://github.com/acme/context-tree.git",
-      branch: "release/2026-07",
-    });
-
-    expect(logs).toEqual([
-      "Context source unresolved: missing, conflicting, or unreadable bindingState",
-      "Context source unresolved: missing, conflicting, or unreadable bindingState",
-    ]);
-  });
-
-  it("skips unconfigured, invalid, and unreachable context tree bindings without logging raw values", async () => {
-    const logs: string[] = [];
-    const workspace = join(tmpBase, "skip-workspace");
-
-    const unconfiguredSdk = {
-      getAgentContextTreeConfig: vi.fn(async () => ({ bindingState: "unbound", repo: null, branch: null })),
-    } as unknown as FirstTreeHubSDK;
-    await expect(
-      resolveAgentContextTreeBinding(unconfiguredSdk, workspace, (msg) => logs.push(msg)),
-    ).resolves.toBeNull();
-
-    const invalidRepo = "http://private.example.invalid/secret-tree.git";
-    const invalidRepoSdk = {
-      getAgentContextTreeConfig: vi.fn(async () => ({
-        bindingState: "bound",
-        repo: invalidRepo,
-        branch: "main",
-        provider: null,
-      })),
-    } as unknown as FirstTreeHubSDK;
-    await expect(
-      resolveAgentContextTreeBinding(invalidRepoSdk, workspace, (msg) => logs.push(msg)),
-    ).resolves.toBeNull();
-
-    const invalidBranch = "private..branch";
-    const invalidBranchSdk = {
-      getAgentContextTreeConfig: vi.fn(async () => ({
-        bindingState: "bound",
-        repo: "git@github.com:acme/context-tree.git",
-        branch: invalidBranch,
-        provider: null,
-      })),
-    } as unknown as FirstTreeHubSDK;
-    await expect(
-      resolveAgentContextTreeBinding(invalidBranchSdk, workspace, (msg) => logs.push(msg)),
-    ).resolves.toBeNull();
-
-    const failingSdk = {
-      getAgentContextTreeConfig: vi.fn(async () => {
-        throw new Error(`server returned ${invalidRepo} on ${invalidBranch}`);
-      }),
-    } as unknown as FirstTreeHubSDK;
-    await expect(resolveAgentContextTreeBinding(failingSdk, workspace, (msg) => logs.push(msg))).resolves.toBeNull();
-
-    expect(logs).toEqual([
-      "Context source unresolved: missing, conflicting, or unreadable bindingState",
-      "Context source unresolved: missing, conflicting, or unreadable bindingState",
-      "Context source unresolved: missing, conflicting, or unreadable bindingState",
-      "Context source unresolved: failed to fetch agent Context Tree config",
-    ]);
-    expect(logs.join("\n")).not.toContain(invalidRepo);
-    expect(logs.join("\n")).not.toContain(invalidBranch);
   });
 
   it("merges legacy runtime directories recursively without overwriting newer target files", () => {

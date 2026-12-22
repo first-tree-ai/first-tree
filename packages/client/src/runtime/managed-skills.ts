@@ -18,6 +18,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
   type AgentRuntimeConfig,
+  FIRST_TREE_RETIRED_CONTEXT_TREE_SKILL_NAMES,
   foldPortableTeamSkillPath,
   getPortableTeamSkillRelativePathError,
   getPortableTeamSkillSegmentError,
@@ -33,12 +34,7 @@ import {
 import { parseDocument } from "yaml";
 import yauzl, { type Entry, type ZipFile } from "yauzl";
 import type { ContextSourceKind } from "./context-source.js";
-import {
-  CORE_SKILL_NAMES,
-  type CoreSkillName,
-  localContextVariantSourcePath,
-  resolveBundledSkillsRoot,
-} from "./first-tree-skills/installer.js";
+import { CORE_SKILL_NAMES, type CoreSkillName, resolveBundledSkillsRoot } from "./first-tree-skills/installer.js";
 import {
   clearManagedSkillsJournal,
   emptyManagedState,
@@ -55,7 +51,6 @@ import {
   writeManagedState,
 } from "./managed-state.js";
 import { acquireWorkspaceFileLock, type WorkspaceFileLock } from "./workspace-file-lock.js";
-import { workspaceHasRemoteLatch } from "./workspace-manifest.js";
 
 const OWNERSHIP_MARKER = TEAM_SKILL_OWNERSHIP_MARKER;
 const LEGACY_RESOURCE_SKILLS_ROOT = ".first-tree/resources/skills";
@@ -72,43 +67,31 @@ export function allowedTargetRootsFromProjection(projection: ProviderSkillRootPr
   return new Set([...Object.values(projection), LEGACY_RESOURCE_SKILLS_ROOT]);
 }
 
-const RETIRED_CORE_SKILL_NAMES = ["first-tree-guide", "first-tree-kickoff", "first-tree-gitlab"] as const;
+/**
+ * Core Skills earlier releases projected. Listing them here lets the
+ * adoption/prune path recognize and REMOVE an already-installed copy on the next
+ * session. The built-in Context Tree Skills are retired in favour of the
+ * packaged `context-tree-*` family.
+ */
+const RETIRED_CORE_SKILL_NAMES = [
+  "first-tree-guide",
+  "first-tree-kickoff",
+  "first-tree-gitlab",
+  ...FIRST_TREE_RETIRED_CONTEXT_TREE_SKILL_NAMES,
+] as const;
 const ALL_KNOWN_CORE_SKILL_NAMES = [...CORE_SKILL_NAMES, ...RETIRED_CORE_SKILL_NAMES] as const;
 
 /**
- * Core Skills the external `context-tree-*` family supersedes.
- *
- * In external mode these are not projected, so the Agent is never offered two
- * ways to read or write a Context Tree. They are stood down, not retired: the
- * payloads still ship and a machine with `context_tree.repository` unset keeps
- * projecting them. Because `ALL_KNOWN_CORE_SKILL_NAMES` still lists them, the
- * adoption/prune path below recognizes and REMOVES any already-installed copy on
- * the next session — that is what makes the switch clean rather than additive.
- *
- * Review and Audit are here for a second reason: both operate on a First Tree
- * Team binding that external mode bypasses, and both SKILL.md bodies route
- * through `first-tree-read` / `first-tree-write`. Leaving them projected would
- * hand the Agent instructions pointing at Skills this machine just removed.
- */
-const EXTERNAL_SUPERSEDED_CORE_SKILL_NAMES: readonly string[] = [
-  "first-tree-read",
-  "first-tree-write",
-  "first-tree-seed",
-  "context-tree-review",
-  "context-tree-audit",
-];
-const EXTERNAL_SUPERSEDED_CORE_SKILLS = new Set<string>(EXTERNAL_SUPERSEDED_CORE_SKILL_NAMES);
-
-/**
- * Core Skills projected for one context-source mode.
+ * Core Skills projected into every workspace. Context Tree Skills are not Core
+ * Skills: the packaged `context-tree-*` family is installed per workspace by
+ * `external-context-tree.ts`.
  *
  * `buildDesiredSkills` and `verifyManagedSkillsProjectionForAdmission` MUST both
  * go through this. If they disagree, a workspace projects a ledger its own
  * admission proof then rejects, and the Agent fails to start.
  */
-function activeCoreSkillNames(contextSourceKind: ContextSourceKind | undefined): readonly CoreSkillName[] {
-  if (contextSourceKind !== "external") return CORE_SKILL_NAMES;
-  return CORE_SKILL_NAMES.filter((name) => !EXTERNAL_SUPERSEDED_CORE_SKILLS.has(name));
+function activeCoreSkillNames(): readonly CoreSkillName[] {
+  return CORE_SKILL_NAMES;
 }
 const WINDOWS_RESERVED_NAMES = new Set<string>([
   "con",
@@ -227,7 +210,7 @@ export async function verifyManagedSkillsProjectionForAdmission(options: {
 }): Promise<VerifiedManagedSkillsProjection | null> {
   const { workspace, provider, providerSkillRoots } = options;
   const allowedRoots = allowedTargetRootsFromProjection(providerSkillRoots);
-  const expectedCoreNames = activeCoreSkillNames(options.contextSourceKind);
+  const expectedCoreNames = activeCoreSkillNames();
 
   try {
     const workspaceStat = await lstat(workspace);
@@ -495,14 +478,6 @@ export function isManagedSkillsStateError(error: unknown): error is ManagedSkill
   return error instanceof ManagedSkillsStateError;
 }
 
-function assertLocalSkillPublicationAuthorized(options: ReconcileManagedSkillsOptions): void {
-  if (options.contextSourceKind !== "local") return;
-  if (!workspaceHasRemoteLatch(options.workspace)) return;
-  throw new ManagedSkillsUnsafeDiscoveryError(
-    "Local Context Read/Write Skill variants cannot be published after a remote binding has been observed",
-  );
-}
-
 const processMutexTails = new Map<string, Promise<void>>();
 
 export function providerSkillRoot(provider: RuntimeProvider, projection: ProviderSkillRootProjection): string {
@@ -533,7 +508,7 @@ export async function reconcileManagedSkillsForConfig(
   config: AgentRuntimeConfig | null | undefined,
   log?: (message: string) => void,
   bundleResolver?: TeamSkillBundleResolver,
-  contextSourceKind: ContextSourceKind = "remote",
+  contextSourceKind: ContextSourceKind = "none",
   bundledSkillsRoot?: string,
 ): Promise<ReconcileManagedSkillsResult> {
   return reconcileManagedSkills({
@@ -565,7 +540,6 @@ export async function reconcileManagedSkills(
     try {
       assertManagedWorkspaceRootsSafe(options.workspace, allowedTargetRootsFromProjection(options.providerSkillRoots));
       lock = await acquireWorkspaceLock(options);
-      assertLocalSkillPublicationAuthorized(options);
       await recoverPendingJournal(options);
       let state = await loadOrMigrateManagedState(options);
 
@@ -609,19 +583,6 @@ export async function reconcileManagedSkills(
       }
 
       const desiredSkills = await buildDesiredSkills(options, state, authoritative);
-      if (options.contextSourceKind === "local") {
-        const missingLocal = desiredSkills.filter(
-          (skill) =>
-            (skill.key === "core:first-tree-read" || skill.key === "core:first-tree-write") && skill.validationError,
-        );
-        if (missingLocal.length > 0) {
-          throw new ManagedSkillsUnsafeDiscoveryError(
-            `Local Context Read/Write Skill variants are required before admission: ${missingLocal
-              .map((skill) => skill.key)
-              .join(", ")}`,
-          );
-        }
-      }
       const allocations = await allocateTargets(options, state, desiredSkills);
       const successfulTargets = new Map<ManagedSkillEntry["key"], string>();
       const desiredKeys = new Set<ManagedSkillEntry["key"]>(desiredSkills.map((skill) => skill.key));
@@ -686,7 +647,6 @@ export async function reconcileManagedSkills(
               }
             }
           }
-          assertLocalSkillPublicationAuthorized(options);
           const staged = await stageManagedSkill(options, allocated);
           state = await installStagedSkill(options, state, staged);
           mutable.installed.push(staged.entry.key);
@@ -743,7 +703,6 @@ export async function reconcileManagedSkills(
       }
 
       await (options.testBeforePublication ?? options.testBeforeTeamRows)?.();
-      assertLocalSkillPublicationAuthorized(options);
       const publication = await verifyLedgerTargetsForPublication(options, state);
       for (const invalidated of publication.invalidated) {
         mutable.installed = mutable.installed.filter((key) => key !== invalidated.key);
@@ -1052,15 +1011,13 @@ async function buildDesiredSkills(
     options.log?.(`Managed Core Skill bundle unavailable: ${error instanceof Error ? error.message : String(error)}`);
   }
   const desired: DesiredManagedSkill[] = [];
-  const localVariants = options.contextSourceKind === "local";
-  for (const name of activeCoreSkillNames(options.contextSourceKind)) {
-    const useLocalVariant = localVariants && (name === "first-tree-read" || name === "first-tree-write");
-    const sourcePath = useLocalVariant ? localContextVariantSourcePath(bundledRoot, name) : join(bundledRoot, name);
+  for (const name of activeCoreSkillNames()) {
+    const sourcePath = join(bundledRoot, name);
     let revision = "unavailable";
     let validationError: string | null = null;
     try {
       const version = await readRequiredVersion(sourcePath, name);
-      revision = useLocalVariant ? `local-context:${version}` : version;
+      revision = version;
     } catch (error) {
       validationError = error instanceof Error ? error.message : String(error);
       options.log?.(`Managed Core Skill rejected (core:${name}): ${validationError}`);

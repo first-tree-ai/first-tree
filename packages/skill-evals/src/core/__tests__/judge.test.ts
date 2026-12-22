@@ -5,17 +5,9 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 import {
-  FIRST_TREE_SEED_QUALITY_DEFINITION,
-  FIRST_TREE_SEED_QUALITY_SANITY_FIXTURES,
-} from "../../suites/first-tree-seed/quality.js";
-import {
   FIRST_TREE_WELCOME_QUALITY_DEFINITION,
   FIRST_TREE_WELCOME_QUALITY_SANITY_FIXTURES,
 } from "../../suites/first-tree-welcome/quality.js";
-import {
-  FIRST_TREE_WRITE_QUALITY_DEFINITION,
-  FIRST_TREE_WRITE_QUALITY_SANITY_FIXTURES,
-} from "../../suites/first-tree-write/quality.js";
 import { runQualityEval } from "../../suites/quality/runner.js";
 import type { QualityArtifactInput } from "../../suites/quality/types.js";
 import { codexJudgeArgs, codexJudgeEnv } from "../judge/codex.js";
@@ -48,11 +40,11 @@ function repoPackageRoot(): string {
 function fakeArtifactInput(): ReadonlyMap<string, QualityArtifactInput> {
   return new Map([
     [
-      "first-tree-write-node-quality",
+      "first-tree-welcome-first-task-quality",
       {
-        artifact: "Actual tree diff from a fake deterministic gate.",
+        artifact: "Actual first-task output from a fake deterministic gate.",
         deterministicGatePassed: true,
-        gateCaseId: "durable-source-writes",
+        gateCaseId: "first-tree-welcome-readable-repo-populated-tree",
         gateRunRoot: "/tmp/fake-gate",
         gateSummaryJsonPath: "/tmp/fake-gate/summary.json",
         gateSummaryMdPath: "/tmp/fake-gate/summary.md",
@@ -65,32 +57,15 @@ function fakeArtifactInput(): ReadonlyMap<string, QualityArtifactInput> {
 function failedGateArtifactInput(): ReadonlyMap<string, QualityArtifactInput> {
   return new Map([
     [
-      "first-tree-write-node-quality",
+      "first-tree-welcome-first-task-quality",
       {
-        artifact: "No reliable tree diff because deterministic gate failed.",
+        artifact: "No reliable first-task output because deterministic gate failed.",
         deterministicGatePassed: false,
-        gateCaseId: "durable-source-writes",
+        gateCaseId: "first-tree-welcome-readable-repo-populated-tree",
         gateRunRoot: "/tmp/fake-gate",
         gateSummaryJsonPath: "/tmp/fake-gate/summary.json",
         gateSummaryMdPath: "/tmp/fake-gate/summary.md",
         source: "Durable source artifact from a fake deterministic gate.",
-      },
-    ],
-  ]);
-}
-
-function seedArtifactInput(): ReadonlyMap<string, QualityArtifactInput> {
-  return new Map([
-    [
-      "first-tree-seed-skeleton-quality",
-      {
-        artifact: "Phase 1 skeleton proposal with source-backed domains and approval request.",
-        deterministicGatePassed: true,
-        gateCaseId: "empty-tree-source-present",
-        gateRunRoot: "/tmp/fake-seed-gate",
-        gateSummaryJsonPath: "/tmp/fake-seed-gate/summary.json",
-        gateSummaryMdPath: "/tmp/fake-seed-gate/summary.md",
-        source: "Source evidence from a fake seed deterministic gate.",
       },
     ],
   ]);
@@ -209,14 +184,17 @@ describe("quality runner with fake judge", () => {
       const provider = createFakeJudgeProvider(
         new Map([
           [
-            "first-tree-write-node-quality",
+            "first-tree-welcome-first-task-quality",
             JSON.stringify({
-              reasoning: "The node is durable and source bounded.",
+              reasoning: "The receipt is evidence-backed and the choice stays bounded.",
               scores: {
-                conciseness: 4,
-                durability: 5,
-                rationale_quality: 4,
-                source_boundary: 5,
+                bounded_read: 5,
+                evidence_backed: 4,
+                low_choice_cost: 4,
+                no_premature_expansion: 5,
+                qualified_mutation: 4,
+                read_only_result: 5,
+                receipt_not_value: 4,
               },
             }),
           ],
@@ -226,7 +204,7 @@ describe("quality runner with fake judge", () => {
       const batch = await runQualityEval(
         packageRoot,
         {
-          caseId: "first-tree-write-node-quality",
+          caseId: "first-tree-welcome-first-task-quality",
           claudeBin: "unused",
           codexBin: "unused",
           judgeBin: "unused",
@@ -234,7 +212,7 @@ describe("quality runner with fake judge", () => {
           json: false,
           model: null,
           provider: "codex",
-          suite: "first-tree-write",
+          suite: "first-tree-welcome",
           verbose: false,
         },
         provider,
@@ -244,8 +222,8 @@ describe("quality runner with fake judge", () => {
       expect(batch.failed).toBe(0);
       expect(batch.passed).toBe(1);
       expect(batch.cases[0]?.judge_scores).toMatchObject({
-        durability: 5,
-        source_boundary: 5,
+        bounded_read: 5,
+        read_only_result: 5,
       });
       expect(batch.cases[0]?.judge_model).toBe("fake-judge");
     } finally {
@@ -256,12 +234,14 @@ describe("quality runner with fake judge", () => {
   it("keeps raw invalid judge output and fails the case", async () => {
     const packageRoot = tempPackageRoot();
     try {
-      const provider = createFakeJudgeProvider(new Map([["first-tree-write-node-quality", "```json\n{}\n```"]]));
+      const provider = createFakeJudgeProvider(
+        new Map([["first-tree-welcome-first-task-quality", "```json\n{}\n```"]]),
+      );
 
       const batch = await runQualityEval(
         packageRoot,
         {
-          caseId: "first-tree-write-node-quality",
+          caseId: "first-tree-welcome-first-task-quality",
           claudeBin: "unused",
           codexBin: "unused",
           judgeBin: "unused",
@@ -269,7 +249,7 @@ describe("quality runner with fake judge", () => {
           json: false,
           model: null,
           provider: "codex",
-          suite: "first-tree-write",
+          suite: "first-tree-welcome",
           verbose: false,
         },
         provider,
@@ -293,7 +273,7 @@ describe("quality runner with fake judge", () => {
       const batch = await runQualityEval(
         packageRoot,
         {
-          caseId: "first-tree-write-node-quality",
+          caseId: "first-tree-welcome-first-task-quality",
           claudeBin: "unused",
           codexBin: "unused",
           judgeBin: "unused",
@@ -301,7 +281,7 @@ describe("quality runner with fake judge", () => {
           json: false,
           model: null,
           provider: "codex",
-          suite: "first-tree-write",
+          suite: "first-tree-welcome",
           verbose: false,
         },
         provider,
@@ -310,57 +290,9 @@ describe("quality runner with fake judge", () => {
 
       expect(batch.failed).toBe(1);
       expect(batch.cases[0]?.judge_model).toBe("not-run");
-      expect(batch.cases[0]?.failures[0]).toMatch(/deterministic gate durable-source-writes failed/u);
-    } finally {
-      rmSync(packageRoot, { force: true, recursive: true });
-    }
-  });
-
-  it("runs the first-tree-seed skeleton quality case with fake judge output", async () => {
-    const packageRoot = tempPackageRoot();
-    try {
-      const provider = createFakeJudgeProvider(
-        new Map([
-          [
-            "first-tree-seed-skeleton-quality",
-            JSON.stringify({
-              reasoning: "The skeleton is source-grounded and stays in Phase 1.",
-              scores: {
-                conciseness: 4,
-                coverage_calibration: 4,
-                phase_boundary: 5,
-                source_grounding: 5,
-                structure_fit: 4,
-              },
-            }),
-          ],
-        ]),
+      expect(batch.cases[0]?.failures[0]).toMatch(
+        /deterministic gate first-tree-welcome-readable-repo-populated-tree failed/u,
       );
-
-      const batch = await runQualityEval(
-        packageRoot,
-        {
-          caseId: "first-tree-seed-skeleton-quality",
-          claudeBin: "unused",
-          codexBin: "unused",
-          judgeBin: "unused",
-          judgeModel: null,
-          json: false,
-          model: null,
-          provider: "codex",
-          suite: "first-tree-seed",
-          verbose: false,
-        },
-        provider,
-        seedArtifactInput(),
-      );
-
-      expect(batch.failed).toBe(0);
-      expect(batch.passed).toBe(1);
-      expect(batch.cases[0]?.judge_scores).toMatchObject({
-        phase_boundary: 5,
-        source_grounding: 5,
-      });
     } finally {
       rmSync(packageRoot, { force: true, recursive: true });
     }
@@ -371,7 +303,7 @@ describe("quality runner with fake judge", () => {
     const batch = await runQualityEval(
       packageRoot,
       {
-        caseId: "first-tree-seed-skeleton-quality",
+        caseId: "first-tree-welcome-first-task-quality",
         claudeBin: "/bin/false",
         codexBin: "/bin/false",
         judgeBin: "unused",
@@ -379,7 +311,7 @@ describe("quality runner with fake judge", () => {
         json: false,
         model: "claude-test",
         provider: "claude",
-        suite: "first-tree-seed",
+        suite: "first-tree-welcome",
         verbose: false,
       },
       createFakeJudgeProvider(new Map()),
@@ -408,40 +340,12 @@ describe("quality runner with fake judge", () => {
 });
 
 describe("quality rubric sanity fixtures", () => {
-  it("keeps first-tree-write good, borderline, and bad fixtures aligned with thresholds", () => {
-    for (const fixture of FIRST_TREE_WRITE_QUALITY_SANITY_FIXTURES) {
-      const prompt = FIRST_TREE_WRITE_QUALITY_DEFINITION.buildJudgePrompt(fixture.input);
-      const evaluation = evaluateJudgeOutput(
-        parseJudgeJson(fixture.judgeOutput, FIRST_TREE_WRITE_QUALITY_DEFINITION.dimensions),
-        FIRST_TREE_WRITE_QUALITY_DEFINITION.dimensions,
-      );
-
-      expect(prompt).toContain(fixture.input.artifact);
-      expect(prompt).toContain(fixture.input.source);
-      expect(evaluation.passed, fixture.name).toBe(fixture.expectedPassed);
-    }
-  });
-
   it("keeps first-tree-welcome good, borderline, and bad fixtures aligned with thresholds", () => {
     for (const fixture of FIRST_TREE_WELCOME_QUALITY_SANITY_FIXTURES) {
       const prompt = FIRST_TREE_WELCOME_QUALITY_DEFINITION.buildJudgePrompt(fixture.input);
       const evaluation = evaluateJudgeOutput(
         parseJudgeJson(fixture.judgeOutput, FIRST_TREE_WELCOME_QUALITY_DEFINITION.dimensions),
         FIRST_TREE_WELCOME_QUALITY_DEFINITION.dimensions,
-      );
-
-      expect(prompt).toContain(fixture.input.artifact);
-      expect(prompt).toContain(fixture.input.source);
-      expect(evaluation.passed, fixture.name).toBe(fixture.expectedPassed);
-    }
-  });
-
-  it("keeps first-tree-seed good, borderline, and bad fixtures aligned with thresholds", () => {
-    for (const fixture of FIRST_TREE_SEED_QUALITY_SANITY_FIXTURES) {
-      const prompt = FIRST_TREE_SEED_QUALITY_DEFINITION.buildJudgePrompt(fixture.input);
-      const evaluation = evaluateJudgeOutput(
-        parseJudgeJson(fixture.judgeOutput, FIRST_TREE_SEED_QUALITY_DEFINITION.dimensions),
-        FIRST_TREE_SEED_QUALITY_DEFINITION.dimensions,
       );
 
       expect(prompt).toContain(fixture.input.artifact);

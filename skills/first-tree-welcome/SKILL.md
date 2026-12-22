@@ -22,8 +22,8 @@ or "你好" do not establish First Tree onboarding intent.
 Two look-alikes that are NOT this launcher, and one that routes by shape:
 
 - **A dedicated tree-build / single-task chat** (you were placed in it, or it IS
-  one) — run that task's own skill (`first-tree-seed` to build/seed a tree,
-  `first-tree-read` / `first-tree-write` as appropriate), not this launcher flow.
+  one) — run that task's own skill (`context-tree-init` to build a tree,
+  `context-tree-read` / `context-tree-write` as appropriate), not this launcher flow.
 - **A repo-scan chat** — it can open with the same "welcome aboard" line but then
   asks for a repository scan or readiness report; run its own bound scan skill.
 - **A production-scan FIX chat** — the opening message references an
@@ -283,11 +283,11 @@ GitHub App), not the goal-first ask or the first microtask.
 You do not create or bind the tree yourself in this chat, and a result never
 earns a tree offer. Route only explicit user requests, by tree state: build or
 set up the Context Tree on a missing or empty tree → SPAWN a dedicated chat
-and let `first-tree-seed` own repo creation, binding, and seeding there (see
-Spawning Task Chats); read the Context Tree → `first-tree-read`; persist
-current decisions as shared team context on a populated tree →
-`first-tree-write`, a source-backed write still behind its own source gate —
-never Seed, which refuses non-empty trees. Never silently create, bind, or
+and let that chat own repo creation, binding, and initialization with
+`context-tree-init` (see Spawning Task Chats); read the Context Tree →
+`context-tree-read`; persist current decisions as shared team context on a
+populated tree → `context-tree-write` — never `context-tree-init`, which is for
+a new tree. Never silently create, bind, or
 duplicate team-wide setup from this launcher chat.
 
 ## The First In-Chat Work Loop
@@ -479,14 +479,14 @@ Key mechanics — read these carefully, they are easy to get wrong:
   Reviewer-handoff sentence is part of the brief only for the admin tree-build
   path launched here; it lets the dedicated task preserve the contract across
   Phase 1 and Phase 2 without guessing from chat provenance. When you are woken
-  in that chat, recognize the tree-build task and load `first-tree-seed` from
-  the task itself; it resolves the tree's state and owns creating + binding +
-  seeding — this launcher does none of that.
+  in that chat, recognize the tree-build task and load `context-tree-init` from
+  the task itself; that chat owns creating + binding + filling the tree — this
+  launcher does none of that.
 - Give each chat a clear, stable topic.
 
 Then, back in THIS chat, post a short line naming the later chats you opened
 so the user can see the parallel streams. As each spawned chat produces a result
-(a PR/MR, a passing test, the seed PRs/MRs), note it here so the launcher stays the
+(a PR/MR, a passing test, the tree PRs/MRs), note it here so the launcher stays the
 map of what is in flight.
 
 ### After a value PR/MR opens
@@ -538,7 +538,7 @@ it.
 
 Lead with the result, be brief, say only what helps the user act next. Do not
 narrate process, and do not surface this skill's internals (the state table,
-skill names like `first-tree-seed`, "binding", "kickoff", "systemSender") — say
+skill names like `context-tree-init`, "binding", "kickoff", "systemSender") — say
 it in plain product terms or not at all. Do not claim; show.
 
 For the first microtask, the onboarding payoff is that the user *sees* it work
@@ -681,10 +681,9 @@ admin-only surface; involve the responsible admin.
   exposed a lasting cross-module decision, and regardless of role or tree
   state. A missing or empty tree is background state, not a bridge. Only an
   explicit user request routes, by tree state: build or set up the Context
-  Tree on a missing or empty tree → the dedicated tree chat (`first-tree-seed`);
-  read the Context Tree → `first-tree-read`; persist current decisions as
-  shared team context on a populated tree → `first-tree-write` behind its
-  source gate.
+  Tree on a missing or empty tree → the dedicated tree chat (`context-tree-init`);
+  read the Context Tree → `context-tree-read`; persist current decisions as
+  shared team context on a populated tree → `context-tree-write`.
 - A first-result diff makes the PR/MR consent question the one bridge. Only
   after the user authorizes creation and live GitHub PR tracking reports missing
   coverage does the GitHub App become relevant. GitLab uses
@@ -716,8 +715,8 @@ admin-only surface; involve the responsible admin.
   Context, Deliverable, Verification, and Progress communication, because it is
   all the context the woken agent has and it reads as if the user sent it. Long
   tasks reuse chat status/description and the ordinary completion message.
-- Do not create, bind, or seed the Context Tree in this launcher chat —
-  `first-tree-seed` owns that in the spawned tree chat.
+- Do not create, bind, or initialize the Context Tree in this launcher chat —
+  the spawned tree chat owns that with `context-tree-init`.
 - Finish each task against its own check and show the evidence; never claim it
   works without verifying.
 - Do not perform authorization, repo creation, pushes, or PR/MR creation without

@@ -19,9 +19,7 @@ const HUMAN_ONLY_NOTE =
 
 describe("skill eval selection", () => {
   it.each([
-    ["skills/first-tree-write/SKILL.md", "first-tree-write"],
-    ["skills/first-tree-read/SKILL.md", "first-tree-read"],
-    ["skills/first-tree-seed/SKILL.md", "first-tree-seed"],
+    ["skills/first-tree-welcome/SKILL.md", "first-tree-welcome"],
     ["skills/first-tree-qa/SKILL.md", "first-tree-qa"],
   ])("selects only the no-model floor for %s", (path, skill) => {
     const summary = selectSkillEvalRecommendations([path], "main");
@@ -57,15 +55,13 @@ describe("skill eval selection", () => {
 
   it("selects only suite-scoped floors when several skills change", () => {
     const summary = selectSkillEvalRecommendations([
-      "skills/first-tree-write/SKILL.md",
-      "skills/first-tree-seed/SKILL.md",
+      "skills/first-tree-welcome/SKILL.md",
       "packages/qa/templates/qa-report.md",
     ]);
 
     expect(summary.recommendations.map((recommendation) => recommendation.command)).toEqual([
       "pnpm --filter @first-tree/skill-evals eval:floor -- --suite first-tree-qa",
-      "pnpm --filter @first-tree/skill-evals eval:floor -- --suite first-tree-seed",
-      "pnpm --filter @first-tree/skill-evals eval:floor -- --suite first-tree-write",
+      "pnpm --filter @first-tree/skill-evals eval:floor -- --suite first-tree-welcome",
     ]);
     expect(summary.recommendations.every((recommendation) => recommendation.kind === "floor")).toBe(true);
     expect(summary.notes).toEqual([HUMAN_ONLY_NOTE]);

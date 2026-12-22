@@ -388,7 +388,6 @@ describe("Pi handler → SessionRuntime custody", () => {
       concurrency: 5,
       handlerFactory: () => handler,
       handlerConfig: { workspaceRoot, agentName: "pi-custody-test-agent", runtimeProvider: "pi" },
-      resolveContextTreeBinding: async () => null,
       agentIdentity: {
         agentId: "agent-1",
         inboxId: "inbox-agent-1",
@@ -467,7 +466,6 @@ describe("Pi handler → SessionRuntime custody", () => {
         return handler;
       },
       handlerConfig: { workspaceRoot, agentName: "pi-custody-test-agent", runtimeProvider: "pi" },
-      resolveContextTreeBinding: async () => null,
       agentIdentity: {
         agentId: "agent-1",
         inboxId: "inbox-agent-1",
@@ -623,7 +621,6 @@ describe("Pi handler → SessionRuntime custody", () => {
           piRetrySleep: gatedSleep,
         }),
       handlerConfig: { workspaceRoot, agentName: "pi-custody-test-agent", runtimeProvider: "pi" },
-      resolveContextTreeBinding: async () => null,
       agentIdentity: {
         agentId: "agent-1",
         inboxId: "inbox-agent-1",
@@ -753,7 +750,6 @@ describe("Pi handler → SessionRuntime custody", () => {
       concurrency: 5,
       handlerFactory: () => deferredHandler,
       handlerConfig: { workspaceRoot, agentName: "pi-custody-test-agent", runtimeProvider: "pi" },
-      resolveContextTreeBinding: async () => null,
       agentIdentity: {
         agentId: "agent-1",
         inboxId: "inbox-agent-1",
@@ -973,7 +969,6 @@ describe("Pi handler → SessionRuntime custody", () => {
       concurrency: 5,
       handlerFactory: () => deferredHandler,
       handlerConfig: { workspaceRoot, agentName: "pi-custody-test-agent", runtimeProvider: "pi" },
-      resolveContextTreeBinding: async () => null,
       agentIdentity: {
         agentId: "agent-1",
         inboxId: "inbox-agent-1",
@@ -1142,7 +1137,6 @@ describe("Pi handler → SessionRuntime custody", () => {
           providerProcessSupervisor: createSyntheticSupervisor(specs),
         }),
       handlerConfig: { workspaceRoot, agentName: "pi-custody-test-agent", runtimeProvider: "pi" },
-      resolveContextTreeBinding: async () => null,
       agentIdentity: {
         agentId: "agent-1",
         inboxId: "inbox-agent-1",
@@ -1562,7 +1556,6 @@ describe("Pi handler → SessionRuntime custody", () => {
           providerProcessSupervisor: createSyntheticSupervisor(specs),
         }),
       handlerConfig: { workspaceRoot, agentName: "pi-custody-test-agent", runtimeProvider: "pi" },
-      resolveContextTreeBinding: async () => null,
       agentIdentity: {
         agentId: "agent-1",
         inboxId: "inbox-agent-1",
@@ -1661,7 +1654,6 @@ describe("Pi handler → SessionRuntime custody", () => {
           providerProcessSupervisor: createSyntheticSupervisor(specs),
         }),
       handlerConfig: { workspaceRoot, agentName: "pi-custody-test-agent", runtimeProvider: "pi" },
-      resolveContextTreeBinding: async () => null,
       agentIdentity: {
         agentId: "agent-1",
         inboxId: "inbox-agent-1",

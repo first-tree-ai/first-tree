@@ -751,10 +751,33 @@ function configurationReason(text: string, base: Classification, provider: Runti
 }
 
 function isCodexServiceTierConfiguration(text: string): boolean {
-  return (
-    /configured service tier .* is not advertised as supported .* will be omitted from requests/.test(text) ||
-    /configured service tier .* was not activated by codex .* will not be used for requests/.test(text)
-  );
+  // Linear scans instead of `.*` regexes, which backtrack polynomially on
+  // provider-controlled text (CodeQL js/polynomial-redos). Same per-line match.
+  return text
+    .split("\n")
+    .some(
+      (line) =>
+        containsInOrder(line, [
+          "configured service tier ",
+          " is not advertised as supported ",
+          " will be omitted from requests",
+        ]) ||
+        containsInOrder(line, [
+          "configured service tier ",
+          " was not activated by codex ",
+          " will not be used for requests",
+        ]),
+    );
+}
+
+function containsInOrder(text: string, parts: readonly string[]): boolean {
+  let from = 0;
+  for (const part of parts) {
+    const at = text.indexOf(part, from);
+    if (at < 0) return false;
+    from = at + part.length;
+  }
+  return true;
 }
 
 function isDeterministicInput(text: string, base: Classification): boolean {
