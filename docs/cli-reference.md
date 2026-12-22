@@ -2299,22 +2299,46 @@ package identities, and the server polls the package selected by
 | Variable | Purpose | Production |
 |---|---|---|
 | `FIRST_TREE_JWT_SECRET` | Operator JWT signing key for access, refresh, connect, agent-outbox, and OAuth-state tokens. The value is used **verbatim** as the HS256 key (its UTF-8 bytes). To boot, it must be a well-formed encoding of at least 32 random bytes — canonical unpadded base64url (43+ chars) or hex (64+ chars, upper or lower case) — otherwise boot fails with a weak/default, well-known passphrase, low-entropy, too-short, or invalidly encoded error. `channel=dev` local development auto-generates a value (`random:base64url:32`) when omitted. | Required for staging/prod |
-| `FIRST_TREE_JWT_PREVIOUS_SECRET` | Optional previous JWT secret accepted for verification only during a controlled rotation window. New tokens are always signed with `FIRST_TREE_JWT_SECRET`, while existing tokens signed with this value remain valid until they expire. Same encoding and strength rules as `FIRST_TREE_JWT_SECRET`; never auto-generated; it must differ from `FIRST_TREE_JWT_SECRET` (an identical value is rejected at boot because it creates no rotation window). Remove it after the longest token lifetime has elapsed. | Optional |
+| `FIRST_TREE_JWT_PREVIOUS_SECRET` | Optional previous JWT secret accepted for verification only during a controlled rotation window. New tokens are always signed with `FIRST_TREE_JWT_SECRET`, while existing tokens signed with this value remain valid until they expire. Same encoding and strength rules as `FIRST_TREE_JWT_SECRET`; never auto-generated; it must differ from `FIRST_TREE_JWT_SECRET` (an identical value is rejected at boot because it creates no rotation window). Remove it after the longest token lifetime has elapsed. See the two-phase rotation procedure below. | Optional |
 | `FIRST_TREE_ENCRYPTION_KEY` | AES-256-GCM key for encrypted server-side secrets (GitHub tokens, org-settings secrets). Must be 32 bytes encoded as 64-char hex or base64url. `channel=dev` local development auto-generates a value when omitted. | Required for staging/prod |
 
 The server Docker image sets `NODE_ENV=production`, which disables generated
 server secrets even if `FIRST_TREE_CHANNEL` is omitted or defaults to `dev`.
 
-To rotate `FIRST_TREE_JWT_SECRET` without invalidating live sessions, move the
-current value into `FIRST_TREE_JWT_PREVIOUS_SECRET`, set a fresh 32-byte value
-(for example `openssl rand -hex 32`) in `FIRST_TREE_JWT_SECRET`, and restart
-every server replica. Verification accepts both secrets while the previous
-value is configured; signing always uses the current secret. Remove
-`FIRST_TREE_JWT_PREVIOUS_SECRET` once the longest token lifetime (default
-refresh token: 30 days; Context session candidate receipt: 24 hours; OAuth
-state: 10 minutes) has elapsed. The two values must differ: setting both to
-the same secret fails the boot instead of silently running without a
-rotation window.
+Rotating `FIRST_TREE_JWT_SECRET` requires a two-phase rollout. Switching the
+signing key on each replica as it restarts is **not** safe: a restarted replica
+would issue access and refresh tokens signed with the new key while replicas
+still awaiting restart only know the old key, so requests routed to them fail
+with 401. Generate a fresh compliant secret first (`openssl rand -hex 32`), then:
+
+**Phase 1 — install the new verifier key everywhere.** Set
+`FIRST_TREE_JWT_PREVIOUS_SECRET` to the **new** secret on every replica and
+leave `FIRST_TREE_JWT_SECRET` at its **old** value, then roll the replicas one
+at a time. As each replica restarts it verifies tokens signed with either key,
+while signing still uses the old key. Because the signing key does not change
+during Phase 1, the rolling restart cannot produce tokens that a replica
+awaiting restart would reject with 401. Confirm every replica has restarted
+and accepts both keys before continuing.
+
+**Phase 2 — switch signing to the new key.** Once all replicas verify both
+keys, set `FIRST_TREE_JWT_SECRET` to the new secret and move the old value into
+`FIRST_TREE_JWT_PREVIOUS_SECRET` (set both together; leaving the new secret in
+both slots is rejected at boot because the two values must differ), then roll
+the replicas. Signing now uses the new key while every replica still verifies
+tokens signed with the old key, so rolling restarts during Phase 2 do not
+invalidate live sessions. Remove `FIRST_TREE_JWT_PREVIOUS_SECRET` once the
+longest token lifetime (default refresh token: 30 days; Context session
+candidate receipt: 24 hours; OAuth state: 10 minutes) has elapsed.
+
+**Initial upgrade from a non-compliant secret.** Existing installations whose
+current key would be rejected by the boot guard (too short, weak/default,
+low-entropy, well-known passphrase, or invalidly encoded) cannot put that same
+value in the previous slot (`FIRST_TREE_JWT_PREVIOUS_SECRET`): validation
+applies identically to both variables, so an invalid previous secret still
+prevents startup. Upgrade the server and set a new compliant
+`FIRST_TREE_JWT_SECRET` at the same time — sessions issued under the old key
+stop verifying and clients must re-authenticate — then use the two-phase
+rotation above for subsequent rotations.
 
 **Auth lifetimes:**
 
