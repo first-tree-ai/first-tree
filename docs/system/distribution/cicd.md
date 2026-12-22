@@ -208,11 +208,13 @@ publishes `first-tree@X.Y.Z` with npm dist-tag `latest`.
 
 Staging CLI publishing runs after successful `CI` completion on `main` or from
 a manual dispatch on `main`. For `workflow_run` events it only runs when the
-triggering run was a `push` from this repository to the default branch, and it
-never checks out the CI head until it has checked out the trusted default branch
-and verified that the triggering SHA is on that branch. It keeps the
-source-tree identity as `first-tree-dev`, and rewrites only the ephemeral runner
-workspace to publish `first-tree-staging`.
+triggering run was a `push` from this repository to the default branch. Both
+event paths check out the trusted default branch, verify that the triggering
+SHA (`workflow_run.head_sha` for CI runs, the dispatch's `github.sha` for
+manual runs) is on that branch, and detach to it before building, so a manual
+run whose branch advances before checkout still packages its original dispatch
+commit. It keeps the source-tree identity as `first-tree-dev`, and rewrites only
+the ephemeral runner workspace to publish `first-tree-staging`.
 
 The staging version is computed from the current stable base by bumping the
 patch number before attaching the prerelease suffix:

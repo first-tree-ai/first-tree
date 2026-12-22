@@ -279,7 +279,7 @@ jobs:
           github.ref_name == github.event.repository.default_branch)
       }}
     steps:
-      # Never check out an unverified workflow_run SHA. Start from the trusted
+      # Never check out an unverified triggering SHA. Start from the trusted
       # default branch and only detach to the triggering commit after proving
       # it belongs to that branch.
       - name: Checkout trusted default branch
@@ -291,20 +291,29 @@ jobs:
       - name: Verify triggering commit is on the trusted default branch
         id: trusted
         env:
-          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          DISPATCH_SHA: ${{ github.sha }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" != "workflow_run" ]]; then
-            echo "release_git_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          case "$GITHUB_EVENT_NAME" in
+            workflow_run)
+              TRIGGER_SHA="$WORKFLOW_RUN_SHA"
+              ;;
+            workflow_dispatch)
+              TRIGGER_SHA="$DISPATCH_SHA"
+              ;;
+            *)
+              echo "::error::Refusing to publish for unexpected event '${GITHUB_EVENT_NAME}'."
+              exit 1
+              ;;
+          esac
 
           if [[ ! "$TRIGGER_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Refusing to publish invalid workflow_run head SHA '${TRIGGER_SHA}'."
+            echo "::error::Refusing to publish invalid triggering SHA '${TRIGGER_SHA}'."
             exit 1
           fi
 
           if ! git merge-base --is-ancestor "$TRIGGER_SHA" HEAD; then
-            echo "::error::Refusing to publish workflow_run head SHA ${TRIGGER_SHA}: not on the trusted default branch $(git rev-parse HEAD)."
+            echo "::error::Refusing to publish triggering SHA ${TRIGGER_SHA}: not on the trusted default branch $(git rev-parse HEAD)."
             exit 1
           fi
 
@@ -523,7 +532,7 @@ jobs:
           github.ref_name == github.event.repository.default_branch)
       }}
     steps:
-      # Never check out an unverified workflow_run SHA. Start from the trusted
+      # Never check out an unverified triggering SHA. Start from the trusted
       # default branch and only detach to the triggering commit after proving
       # it belongs to that branch.
       - name: Checkout trusted default branch
@@ -535,20 +544,29 @@ jobs:
       - name: Verify triggering commit is on the trusted default branch
         id: trusted
         env:
-          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          DISPATCH_SHA: ${{ github.sha }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" != "workflow_run" ]]; then
-            echo "release_git_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          case "$GITHUB_EVENT_NAME" in
+            workflow_run)
+              TRIGGER_SHA="$WORKFLOW_RUN_SHA"
+              ;;
+            workflow_dispatch)
+              TRIGGER_SHA="$DISPATCH_SHA"
+              ;;
+            *)
+              echo "::error::Refusing to publish for unexpected event '${GITHUB_EVENT_NAME}'."
+              exit 1
+              ;;
+          esac
 
           if [[ ! "$TRIGGER_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Refusing to publish invalid workflow_run head SHA '${TRIGGER_SHA}'."
+            echo "::error::Refusing to publish invalid triggering SHA '${TRIGGER_SHA}'."
             exit 1
           fi
 
           if ! git merge-base --is-ancestor "$TRIGGER_SHA" HEAD; then
-            echo "::error::Refusing to publish workflow_run head SHA ${TRIGGER_SHA}: not on the trusted default branch $(git rev-parse HEAD)."
+            echo "::error::Refusing to publish triggering SHA ${TRIGGER_SHA}: not on the trusted default branch $(git rev-parse HEAD)."
             exit 1
           fi
 
