@@ -14,7 +14,8 @@ create your agent — then hands off to your first chat, where the agent helps
 you finish getting set up. A progress rail on the left tracks where you are,
 and you can leave and resume later. This page mirrors that flow.
 
-> **Self-hosting?** Use your own deployment's URL wherever this guide says
+> **Self-hosting?** Set up the server with the
+> [self-hosting guide](self-hosting.md) first. Then use your own deployment's URL wherever this guide says
 > <https://first-tree.ai>. The rest is identical — the page gives you a short
 > connect code, and `FIRST_TREE_SERVER_URL` can point the CLI at a custom
 > deployment when you are not using the channel default.

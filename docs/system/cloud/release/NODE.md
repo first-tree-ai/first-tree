@@ -10,9 +10,9 @@ soft_links:
 
 # Release
 
-Release owns how First Tree Cloud is shipped, versioned, and verified. It does
-not publish customer self-hosting instructions; First Tree provides the Cloud
-service, and users connect their computers and teams to that service.
+Release owns how First Tree Cloud is shipped, versioned, and verified. It
+describes the hosted service. Operators who run their own server use the
+[self-hosting guide](../../../self-hosting.md).
 
 - **[hosted-service.md](hosted-service.md)** - managed Cloud service boundary,
   server image purpose, and what First Tree operates versus what user machines

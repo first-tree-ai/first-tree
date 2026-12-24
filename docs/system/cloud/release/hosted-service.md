@@ -10,8 +10,8 @@ soft_links:
 
 # Hosted Service
 
-First Tree Cloud is a managed service operated by the First Tree team. Users do
-not self-host Hub as part of the current product. Their operational surface is
+First Tree Cloud is a managed service operated by the First Tree team. Users of
+the managed service do not operate a server. Their operational surface is
 to sign in, connect local computers, configure team resources and Context Tree
 bindings, and connect the GitHub App only when the team wants GitHub-specific
 automation such as installation-backed repo catalogs, webhook delivery, Context
@@ -24,9 +24,9 @@ Reviewer, or private GitHub-hosted Context Tree snapshots.
 **Deployment documentation in the Context Tree describes the managed-service
 boundary, not customer runbooks.**
 
-The source repo still contains server packaging because First Tree needs to
-build and run its own environments. That packaging is not a promise that users
-deploy their own Cloud server.
+The source repo contains server packaging because First Tree builds and runs its
+own environments. The same image can run on a user's infrastructure; the
+[self-hosting guide](../../../self-hosting.md) is the runbook for that case.
 
 ## Service Boundary
 

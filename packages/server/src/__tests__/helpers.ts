@@ -81,6 +81,8 @@ export type CreateTestAppOptions = {
   oidc?: Config["oidc"];
   /** Document review (docloop) routes. Defaults to enabled in tests. */
   docsEnabled?: boolean;
+  /** Shutdown time (FIRST_TREE_SUNSET_AT). Unset by default. */
+  sunsetAt?: string;
   growthLandingPagesEnabled?: boolean;
   landingCampaignServiceUserId?: string;
   landingCampaignServiceOrgId?: string;
@@ -147,6 +149,7 @@ export async function createTestApp(opts: CreateTestAppOptions = {}): Promise<Fa
           }
         : {}),
     },
+    ...(opts.sunsetAt !== undefined ? { sunset: { shutdownAt: opts.sunsetAt } } : {}),
     docs: {
       // Docloop is off by default in production config but on in tests so
       // the document routes are exercised without per-test wiring.
