@@ -10,6 +10,7 @@ import { ToastProvider } from "./components/ui/toast.js";
 import { PulseProvider } from "./hooks/pulse-context.js";
 import { useMobileExperienceState } from "./hooks/use-mobile-experience.js";
 import { useContextTreeSetupPreviewBootstrapState } from "./hooks/use-server-channel.js";
+import { SUNSET_ANNOUNCEMENT_PATH } from "./lib/sunset.js";
 import { ProfileTab } from "./pages/agent-detail/profile-tab.js";
 import { PromptTab } from "./pages/agent-detail/prompt-tab.js";
 import { RepositoriesTab } from "./pages/agent-detail/repositories-tab.js";
@@ -35,6 +36,7 @@ import { QuickstartPage } from "./pages/quickstart/quickstart-page.js";
 import { SettingsAccountPage } from "./pages/settings/account.js";
 import { SettingsComputersPage } from "./pages/settings/computers.js";
 import { SettingsContextTreePage } from "./pages/settings/context-tree.js";
+import { SettingsDataPage } from "./pages/settings/data.js";
 import { SettingsGithubPage } from "./pages/settings/github.js";
 import { SettingsGitlabPage } from "./pages/settings/gitlab.js";
 import { SettingsIntegrationsLayout } from "./pages/settings/integrations.js";
@@ -42,6 +44,7 @@ import { SettingsRepositoriesPage } from "./pages/settings/repositories.js";
 import { SettingsResourcesPage } from "./pages/settings/resources.js";
 import { SettingsSetupPage } from "./pages/settings/setup.js";
 import { SettingsLayout } from "./pages/settings.js";
+import { SunsetAnnouncementPage } from "./pages/sunset-announcement.js";
 import { TeamPage } from "./pages/team/index.js";
 import { TemplateDetailPage } from "./pages/templates/template-detail-page.js";
 import { TemplateLibraryPage } from "./pages/templates/template-library-page.js";
@@ -228,6 +231,8 @@ export function App() {
                   onboarding or an explicit Team choice. */}
               <Route path="/templates" element={<TemplateLibraryPage />} />
               <Route path="/templates/:slug" element={<TemplateDetailPage />} />
+              {/* Public: the notice on the landing page links here before sign-in. */}
+              <Route path={SUNSET_ANNOUNCEMENT_PATH} element={<SunsetAnnouncementPage />} />
               <Route path="/m/install" element={<MobileInstallRoute />} />
               <Route path="/preview/context-tree-setup" element={<ContextTreeSetupPreviewRoute />} />
               {ContextPreviewPage ? (
@@ -527,6 +532,7 @@ export function App() {
                     <Route path="context" element={<SettingsContextTreePage />} />
                     <Route path="resources" element={<SettingsResourcesPage />} />
                     <Route path="computers" element={<SettingsComputersPage />} />
+                    <Route path="data" element={<SettingsDataPage />} />
                     <Route path="integrations" element={<SettingsIntegrationsLayout />}>
                       <Route index element={<Navigate to="github" replace />} />
                       <Route path="github" element={<SettingsGithubPage />} />

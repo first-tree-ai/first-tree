@@ -196,6 +196,25 @@ describe("server config", () => {
     expect(enabledConfig.growth.landingCampaignMaxTrialsPerUserPer24Hours).toBe(7);
   });
 
+  it("has no shutdown time by default and accepts only a time with a zone", async () => {
+    const load = () =>
+      initConfig({
+        schema: createServerConfigSchema({ autoGenerateSecrets: false }),
+        role: "server",
+        configDir: makeTempConfigDir(),
+      });
+    stubRequiredProductionConfig();
+    expect((await load()).sunset).toBeUndefined();
+
+    resetConfig();
+    vi.stubEnv("FIRST_TREE_SUNSET_AT", "2026-12-31T00:00:00+08:00");
+    expect((await load()).sunset?.shutdownAt).toBe("2026-12-31T00:00:00+08:00");
+
+    resetConfig();
+    vi.stubEnv("FIRST_TREE_SUNSET_AT", "in seven days");
+    await expect(load()).rejects.toThrow();
+  });
+
   it("resolves landing campaign official service ids only when configured", async () => {
     const defaultConfigDir = makeTempConfigDir();
     stubRequiredProductionConfig();

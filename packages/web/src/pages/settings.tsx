@@ -45,6 +45,11 @@ const ACCOUNT_ITEM: Item = {
 };
 const SETUP_ITEM: Item = { to: "/settings/setup", label: "Getting Started" };
 const COMPUTERS_ITEM: Item = { to: "/settings/computers", label: "Computers" };
+const DATA_ITEM: Item = {
+  to: "/settings/data",
+  label: "Import & Export",
+  description: "Move your own chat history and agents between First Tree servers.",
+};
 const REPOSITORIES_ITEM: Item = {
   to: "/settings/repositories",
   label: "Repositories",
@@ -74,6 +79,7 @@ const ITEMS: Item[] = [
   CONTEXT_TREE_ITEM,
   RESOURCES_ITEM,
   INTEGRATIONS_ITEM,
+  DATA_ITEM,
 ];
 
 // Preserve the existing narrow Settings scope groups while placing Context
@@ -82,7 +88,7 @@ const ITEMS: Item[] = [
 const NARROW_GROUPS: ItemGroup[] = [
   {
     label: "Personal",
-    items: [ACCOUNT_ITEM, COMPUTERS_ITEM],
+    items: [ACCOUNT_ITEM, COMPUTERS_ITEM, DATA_ITEM],
   },
   {
     label: "Team",

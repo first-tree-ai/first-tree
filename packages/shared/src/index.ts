@@ -779,6 +779,27 @@ export {
   type UpdateCronJobRequest,
   updateCronJobRequestSchema,
 } from "./schemas/cron-job.js";
+export {
+  DATA_EXPORT_FILE_EXTENSION,
+  DATA_EXPORT_FORMAT,
+  DATA_EXPORT_ID_REGEX,
+  DATA_EXPORT_VERSION,
+  type DataExportAgent,
+  type DataExportAttachment,
+  type DataExportChat,
+  type DataExportChatOrigin,
+  type DataExportEnd,
+  type DataExportHeader,
+  type DataExportMessage,
+  type DataExportRecord,
+  type DataImportResult,
+  dataExportChatOriginSchema,
+  dataExportEndSchema,
+  dataExportHeaderSchema,
+  dataExportRecordSchema,
+  dataImportResultSchema,
+  MAX_DATA_IMPORT_BYTES,
+} from "./schemas/data-transfer.js";
 // -- Document review (docloop): org document library with versioned publishes and anchored comments --
 export {
   type CreateDocCommentRequest,

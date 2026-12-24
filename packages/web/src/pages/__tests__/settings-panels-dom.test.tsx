@@ -415,6 +415,7 @@ describe("settings panels", () => {
       "Context Tree",
       "Resources",
       "GitHub & GitLab",
+      "Import & Export",
     ]);
     expect(desktop.container.textContent).toContain("Integrations child");
     await act(async () => desktop.root.unmount());
