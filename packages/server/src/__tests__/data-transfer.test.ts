@@ -187,7 +187,10 @@ describe("data transfer", () => {
 
     const records = parseRecords(res.body);
     expect(records[0]?.type).toBe("header");
-    expect(records.at(-1)).toEqual({ type: "end", counts: { agents: 2, chats: 1, messages: 3, attachments: 1 } });
+    expect(records.at(-1)).toEqual({
+      type: "end",
+      counts: { agents: 2, chats: 1, messages: 3, attachments: 1, documents: 0, skills: 0 },
+    });
     const helper = records.find((record) => record.type === "agent" && record.id === seeded.agent.uuid);
     expect(helper).toMatchObject({ managed: { name: seeded.agentName, prompt: "Always answer briefly." } });
     const otherHuman = records.find((record) => record.type === "agent" && record.id === other.humanAgentUuid);
@@ -209,6 +212,8 @@ describe("data transfer", () => {
       chats: { created: 1, skipped: 0 },
       messages: { created: 3, skipped: 0 },
       attachments: { created: 1, skipped: 0, failed: 0 },
+      documents: { created: 0, skipped: 0, disabled: 0 },
+      skills: { created: 0, skipped: 0, failed: 0, forbidden: 0 },
     });
 
     const [chat] = await app.db.select().from(chats).where(eq(chats.organizationId, target.organizationId));
@@ -279,6 +284,8 @@ describe("data transfer", () => {
       chats: { created: 0, skipped: 1 },
       messages: { created: 0, skipped: 3 },
       attachments: { created: 0, skipped: 1, failed: 0 },
+      documents: { created: 0, skipped: 0, disabled: 0 },
+      skills: { created: 0, skipped: 0, failed: 0, forbidden: 0 },
     });
   });
 

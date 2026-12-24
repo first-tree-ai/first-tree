@@ -48,7 +48,7 @@ const COMPUTERS_ITEM: Item = { to: "/settings/computers", label: "Computers" };
 const DATA_ITEM: Item = {
   to: "/settings/data",
   label: "Import & Export",
-  description: "Move your own chat history and agents between First Tree servers.",
+  description: "Move your chats, agents, team documents, and skills between First Tree servers.",
 };
 const REPOSITORIES_ITEM: Item = {
   to: "/settings/repositories",

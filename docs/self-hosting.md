@@ -78,6 +78,11 @@ Each member does these steps:
 You can import the same file again after an interruption. Data that is already
 present is skipped. The largest import file is 1 GB.
 
+The file also contains the team documents and skills. Set
+`FIRST_TREE_DOCS_ENABLED=true` on the new server before you import documents, and
+import as a team admin to add skills. If an agent used a skill that is not
+recommended for all agents, select that skill for the agent again.
+
 [Data Transfer](system/cloud/data-transfer.md) lists the exact file contents.
 
 ## Backups

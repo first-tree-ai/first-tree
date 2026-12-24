@@ -18,7 +18,8 @@ import { importMemberData } from "../../services/data-transfer/import.js";
  *   POST /api/v1/orgs/:orgId/data-transfer/import   upload that file (octet-stream)
  *
  * Both directions stream. The response set depends on the membership only, not
- * on the caller's role: an admin does not export other members' chats.
+ * on the caller's role: an admin does not export other members' chats. The
+ * import adds Team skills only for an admin, the same as the resources route.
  */
 export async function orgDataTransferRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { orgId: string } }>("/export", async (request, reply) => {
@@ -31,7 +32,9 @@ export async function orgDataTransferRoutes(app: FastifyInstance): Promise<void>
         `attachment; filename="${DATA_EXPORT_FORMAT}-${date}.${DATA_EXPORT_FILE_EXTENSION}"`,
       )
       .header("Cache-Control", "no-store");
-    return reply.send(Readable.from(exportMemberData(app.db, app.attachmentBlobStore, scope)));
+    return reply.send(
+      Readable.from(exportMemberData(app.db, app.attachmentBlobStore, scope, { docsEnabled: app.config.docs.enabled })),
+    );
   });
 
   app.post<{ Params: { orgId: string } }>(
@@ -49,7 +52,10 @@ export async function orgDataTransferRoutes(app: FastifyInstance): Promise<void>
       }
       try {
         return await importMemberData(app.db, scope, body, {
-          maxOrganizationAttachments: app.config.attachments.organizationObjectQuota,
+          blobStore: app.attachmentBlobStore,
+          quota: { maxOrganizationAttachments: app.config.attachments.organizationObjectQuota },
+          resourcesService: app.resourcesService,
+          docsEnabled: app.config.docs.enabled,
         });
       } catch (error) {
         // Discard the remaining upload. Otherwise the socket closes while the

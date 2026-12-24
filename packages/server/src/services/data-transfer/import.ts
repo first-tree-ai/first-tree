@@ -42,10 +42,14 @@ import { BadRequestError, ForbiddenError } from "../../errors.js";
 import { createLogger } from "../../observability/index.js";
 import type { OrgScope } from "../../scope/types.js";
 import { uuidv7 } from "../../uuid.js";
+import type { ResourcesService } from "../agents/resources/catalog.js";
 import { type AttachmentObjectQuota, createAttachment } from "../attachment.js";
+import type { AttachmentBlobStore } from "../attachment-blob-store.js";
 import { lockWatcherProjectionMemberMutation } from "../chat/membership/lock.js";
 import { recomputeChatWatchers } from "../chat/membership/watcher.js";
 import { ImportIdMapper } from "./id-mapping.js";
+import { DocumentImporter } from "./import-documents.js";
+import { SkillImporter } from "./import-skills.js";
 import { readNdjson } from "./ndjson.js";
 
 const log = createLogger("data-import");
@@ -72,6 +76,13 @@ const SERVER_OWNED_METADATA_KEYS: ReadonlySet<string> = new Set([
 ]);
 const SERVER_OWNED_METADATA_PREFIXES = ["contextReview", "githubTask"] as const;
 
+export type DataImportDependencies = {
+  blobStore: AttachmentBlobStore;
+  quota: AttachmentObjectQuota;
+  resourcesService: Pick<ResourcesService, "createTeamResource">;
+  docsEnabled: boolean;
+};
+
 /**
  * Import one export file into the caller's membership.
  *
@@ -86,7 +97,7 @@ export async function importMemberData(
   db: Database,
   scope: OrgScope,
   body: Readable,
-  quota: AttachmentObjectQuota,
+  deps: DataImportDependencies,
 ): Promise<DataImportResult> {
   const startedAt = Date.now();
   const context = { organizationId: scope.organizationId, memberId: scope.memberId };
@@ -114,7 +125,7 @@ export async function importMemberData(
       if (record.source.organizationId === scope.organizationId) {
         throw new BadRequestError("This export comes from the current Team, which already has this data");
       }
-      session = new ImportSession(db, scope, new ImportIdMapper(scope, record.source.humanAgentId), quota);
+      session = new ImportSession(db, scope, new ImportIdMapper(scope, record.source.humanAgentId), deps);
       continue;
     }
     switch (record.type) {
@@ -128,6 +139,20 @@ export async function importMemberData(
         break;
       case "message":
         await session.addMessage(record);
+        break;
+      case "document":
+        await session.flushMessages();
+        await session.documents.addDocument(record);
+        break;
+      case "documentVersion":
+        await session.documents.addVersion(record);
+        break;
+      case "documentComment":
+        await session.documents.addComment(record);
+        break;
+      case "skill":
+        await session.flushMessages();
+        await session.skills.addSkill(record);
         break;
       case "attachment":
         await session.addAttachment(record);
@@ -158,7 +183,11 @@ class ImportSession {
     chats: { created: 0, skipped: 0 },
     messages: { created: 0, skipped: 0 },
     attachments: { created: 0, skipped: 0, failed: 0 },
+    documents: { created: 0, skipped: 0, disabled: 0 },
+    skills: { created: 0, skipped: 0, failed: 0, forbidden: 0 },
   };
+  readonly documents: DocumentImporter;
+  readonly skills: SkillImporter;
   private readonly chatIds = new Set<string>();
   private messageBatch: MessageRow[] = [];
   private messageBatchBytes = 0;
@@ -167,8 +196,11 @@ class ImportSession {
     private readonly db: Database,
     private readonly scope: OrgScope,
     private readonly ids: ImportIdMapper,
-    private readonly quota: AttachmentObjectQuota,
-  ) {}
+    private readonly deps: DataImportDependencies,
+  ) {
+    this.documents = new DocumentImporter(db, scope, ids, deps.docsEnabled, this.result.documents);
+    this.skills = new SkillImporter(db, scope, deps, this.result.skills);
+  }
 
   async addAgent(record: DataExportAgent): Promise<void> {
     const uuid = this.ids.map(record.id);
@@ -440,7 +472,7 @@ class ImportSession {
           contentLength: bytes.byteLength,
           uploadedBy: this.scope.humanAgentId,
         },
-        this.quota,
+        this.deps.quota,
       );
       this.result.attachments.created++;
     } catch (error) {

@@ -46,11 +46,11 @@ function ExportSection({ organizationId, teamName }: { organizationId: string; t
         <dl className="m-0 grid gap-3 text-body sm:grid-cols-[auto_1fr] sm:gap-x-6">
           <Term label="Included">
             Chats you take part in or watch, with all messages and available attachments. Agents you manage, with their
-            instructions and model.
+            instructions and model. Team documents with their versions and comments, and team skills.
           </Term>
           <Term label="Not included">
-            Environment variables, MCP servers, and other credentials. Team repositories, skills, documents, and
-            scheduled jobs. Chats you deleted.
+            Environment variables, MCP servers, and other credentials. Team repositories, shared prompts, and scheduled
+            jobs. Chats you deleted.
           </Term>
         </dl>
         <p className="m-0 text-body text-fg-2">
@@ -65,7 +65,8 @@ function ExportSection({ organizationId, teamName }: { organizationId: string; t
         {counts ? (
           <Callout kind="success">
             Exported {plural(counts.chats, "chat")}, {plural(counts.messages, "message")},{" "}
-            {plural(counts.attachments, "attachment")}, and{" "}
+            {plural(counts.attachments, "attachment")}, {plural(counts.documents, "document")},{" "}
+            {plural(counts.skills, "skill")}, and{" "}
             {plural(counts.agents, "agent or participant", "agents and participants")}.
           </Callout>
         ) : null}
@@ -113,6 +114,10 @@ function ImportSection({ organizationId, teamName }: { organizationId: string; t
           Imported chats are visible only to you. Your agents arrive without a computer; connect one to continue working
           with them. You can import the same file again without creating duplicates.
         </p>
+        <p className="m-0 text-body text-fg-2">
+          Documents and skills are shared with everyone in {teamName}. Only a team admin can import skills. If the team
+          already has a document or skill with the same name, it is kept.
+        </p>
         <input
           ref={inputRef}
           type="file"
@@ -138,13 +143,16 @@ function ImportSection({ organizationId, teamName }: { organizationId: string; t
               onClick={() => importMutation.mutate(selected.file)}
               disabled={importMutation.isPending}
             >
-              {importMutation.isPending ? "Importing…" : `Import ${plural(selected.summary.end.counts.chats, "chat")}`}
+              {importMutation.isPending ? "Importing…" : "Import data"}
             </Button>
           ) : null}
         </div>
         {selected ? (
           <p className="m-0 break-words text-body text-fg-2">
-            {selected.file.name}: {plural(selected.summary.end.counts.messages, "message")} from{" "}
+            {selected.file.name}: {plural(selected.summary.end.counts.chats, "chat")},{" "}
+            {plural(selected.summary.end.counts.messages, "message")},{" "}
+            {plural(selected.summary.end.counts.documents, "document")}, and{" "}
+            {plural(selected.summary.end.counts.skills, "skill")} from{" "}
             {selected.summary.header.source.organizationName || "an unnamed team"}, exported on{" "}
             {new Date(selected.summary.header.exportedAt).toLocaleDateString("en-US", { dateStyle: "long" })}.
           </p>
@@ -165,14 +173,24 @@ function ImportSection({ organizationId, teamName }: { organizationId: string; t
 }
 
 function ImportSummary({ result }: { result: DataImportResult }) {
-  const skipped = result.chats.skipped + result.messages.skipped + result.attachments.skipped + result.agents.skipped;
+  const skipped = Object.values(result).reduce((total, count) => total + count.skipped, 0);
   return (
     <Callout kind="success">
-      Imported {plural(result.chats.created, "chat")}, {plural(result.messages.created, "message")}, and{" "}
-      {plural(result.attachments.created, "attachment")}.
-      {skipped > 0 ? ` Skipped ${plural(skipped, "item")} that you imported before.` : ""}
+      Imported {plural(result.chats.created, "chat")}, {plural(result.messages.created, "message")},{" "}
+      {plural(result.attachments.created, "attachment")}, {plural(result.documents.created, "document")}, and{" "}
+      {plural(result.skills.created, "skill")}.
+      {skipped > 0 ? ` Skipped ${plural(skipped, "item")} already in this team.` : ""}
       {result.attachments.failed > 0
         ? ` ${plural(result.attachments.failed, "attachment")} did not fit the size or storage limit of this server.`
+        : ""}
+      {result.documents.disabled > 0
+        ? ` ${plural(result.documents.disabled, "document")} not imported: set FIRST_TREE_DOCS_ENABLED=true on this server, then import the file again.`
+        : ""}
+      {result.skills.forbidden > 0
+        ? ` ${plural(result.skills.forbidden, "skill")} not imported: ask a team admin to import skills.`
+        : ""}
+      {result.skills.failed > 0
+        ? ` ${plural(result.skills.failed, "skill")} not imported: this server rejected the skill package or has no storage left for it.`
         : ""}{" "}
       <Link to="/" className="font-medium underline underline-offset-2">
         Open workspace

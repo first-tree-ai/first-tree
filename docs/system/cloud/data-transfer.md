@@ -18,8 +18,9 @@ deployment that is going to stop can tell its users before it stops.
 ## Decision
 
 **Export is member-scoped, not Team-scoped.** One export contains the data that
-the member can already read in one Team. The Team role has no effect, so an
-admin cannot use export to read the chats of other members.
+the member can already read in one Team. This includes the Team documents and
+skills, which each member can read. The Team role has no effect, so an admin
+cannot use export to read the chats of other members.
 
 **An import file is untrusted input.** The Server never uses an id, an identity,
 or an authority marker from the file directly.
@@ -27,7 +28,8 @@ or an authority marker from the file directly.
 ## File Contents
 
 The file is NDJSON with one record per line. The records are a header, agents,
-chats with their messages, attachments, and an end record. A file without an end
+chats with their messages, documents with their versions and comments, skills,
+attachments, and an end record. A file without an end
 record is incomplete. The record schemas are in
 `packages/shared/src/schemas/data-transfer.ts`.
 
@@ -37,7 +39,8 @@ record is incomplete. The record schemas are in
 | Attachments that still have bytes | Expired attachments |
 | Agents that the member manages: name, instructions, provider, model | Env values, MCP servers, and all credentials |
 | Display names of other participants | Accounts and profile data of other participants |
-| | Team resources, documents, scheduled jobs, and Context Tree bindings |
+| Team documents with all versions and comments, when the source Server has documents on | Scheduled jobs and Context Tree bindings |
+| Team skills that are not retired, as complete ZIP bundles | Team repositories and shared prompts, and the skill selection of each agent |
 
 ## Import Contract
 
@@ -57,7 +60,21 @@ record is incomplete. The record schemas are in
 - **Batches commit separately.** An interrupted import keeps its completed
   batches. The member repeats the import to add the remaining rows.
 
-Two members who import the same shared chat each get a separate copy.
+Two members who import the same shared chat each get a separate copy. Team
+documents and skills are different, because the whole Team shares them:
+
+- **The existing item stays.** An import skips a document whose slug, or a skill
+  whose name, is already in the target Team. When teammates import the same
+  source Team, the first import adds the items.
+- **A repeated import adds new document versions.** This applies only to a
+  document from an earlier import by the same member. If someone published a
+  different version in the target Team, the import stops at that version.
+- **Imported authors are marked.** An author other than the importing member gets
+  the suffix `(imported)`, because the Server cannot verify the name.
+- **Permissions stay the same.** Any member can add documents. Only a Team admin
+  can add skills; for other members the import counts them as forbidden.
+- **Documents need the feature.** If `FIRST_TREE_DOCS_ENABLED` is off, the import
+  counts the documents as disabled. The member can turn it on and import again.
 
 ## Shutdown Notice
 

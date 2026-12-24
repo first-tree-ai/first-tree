@@ -26,7 +26,7 @@ const HEADER = {
   exportedAt: "2026-12-24T00:00:00.000Z",
   source: { organizationId: "org-source", organizationName: "Old Team", humanAgentId: "human" },
 };
-const END = { type: "end", counts: { agents: 1, chats: 2, messages: 1200, attachments: 0 } };
+const END = { type: "end", counts: { agents: 1, chats: 2, messages: 1200, attachments: 0, documents: 3, skills: 1 } };
 
 function exportFile(records: unknown[]): File {
   return new File([records.map((record) => `${JSON.stringify(record)}\n`).join("")], "export.ndjson");
@@ -105,14 +105,16 @@ describe("SettingsDataPage", () => {
         chats: { created: 2, skipped: 0 },
         messages: { created: 1200, skipped: 0 },
         attachments: { created: 0, skipped: 0, failed: 1 },
+        documents: { created: 0, skipped: 0, disabled: 3 },
+        skills: { created: 0, skipped: 0, failed: 0, forbidden: 1 },
       }),
     );
     const file = exportFile([HEADER, END]);
     await choose(file);
-    expect(container.textContent).toContain("1,200 messages from Old Team");
+    expect(container.textContent).toContain("2 chats, 1,200 messages, 3 documents, and 1 skill from Old Team");
     expect(clientMocks.apiFetchRaw).not.toHaveBeenCalled();
 
-    await act(async () => button("Import 2 chats")?.click());
+    await act(async () => button("Import data")?.click());
     await flush();
     expect(clientMocks.apiFetchRaw).toHaveBeenCalledWith(
       "/orgs/org-target/data-transfer/import",
@@ -120,6 +122,14 @@ describe("SettingsDataPage", () => {
     );
     expect(container.textContent).toContain("Imported 2 chats, 1,200 messages");
     expect(container.textContent).toContain("1 attachment did not fit");
+    expect(container.textContent).toContain("3 documents not imported: set FIRST_TREE_DOCS_ENABLED=true");
+    expect(container.textContent).toContain("1 skill not imported: ask a team admin");
+  });
+
+  it("accepts a file from before documents and skills were exported", async () => {
+    await choose(exportFile([HEADER, { type: "end", counts: { agents: 1, chats: 2, messages: 5, attachments: 0 } }]));
+    expect(container.textContent).toContain("0 documents, and 0 skills from Old Team");
+    expect(button("Import data")).toBeDefined();
   });
 
   it("rejects wrong files before the upload", async () => {
@@ -127,13 +137,13 @@ describe("SettingsDataPage", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("not a First Tree export");
     await choose(exportFile([{ ...HEADER, source: { ...HEADER.source, organizationId: "org-target" } }, END]));
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("current team");
-    expect(button("Import 2 chats")).toBeUndefined();
+    expect(button("Import data")).toBeUndefined();
   });
 
   it("shows the server's reason when an import fails", async () => {
     clientMocks.apiFetchRaw.mockRejectedValue(new ApiError(403, "This Team has reached its agent limit (1)"));
     await choose(exportFile([HEADER, END]));
-    await act(async () => button("Import 2 chats")?.click());
+    await act(async () => button("Import data")?.click());
     await flush();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("agent limit (1).");
   });

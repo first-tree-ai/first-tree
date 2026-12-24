@@ -24,8 +24,9 @@ import { messages } from "../../db/schema/messages.js";
 import { organizations } from "../../db/schema/organizations.js";
 import { createLogger } from "../../observability/index.js";
 import type { OrgScope } from "../../scope/types.js";
-import { loadAttachmentMeta, openAttachmentStream } from "../attachment.js";
+import { loadAttachmentMeta } from "../attachment.js";
 import type { AttachmentBlobStore } from "../attachment-blob-store.js";
+import { exportTeamDocuments, exportTeamSkills, readAttachmentBytes } from "./export-library.js";
 
 const log = createLogger("data-export");
 
@@ -37,15 +38,17 @@ const AGENT_PAGE_SIZE = 500;
  *
  * Scope: chats where the caller is a speaker or a watcher (the same set that
  * the Workspace lists), the messages and attachments of those chats, and the
- * agents that the caller manages. The caller's Team role has no effect.
+ * agents that the caller manages. Team documents and skills are also included,
+ * because each member can read them. The caller's Team role has no effect.
  */
 export async function* exportMemberData(
   db: Database,
   blobStore: AttachmentBlobStore,
   scope: OrgScope,
+  options: { docsEnabled: boolean },
 ): AsyncGenerator<string> {
   const startedAt = Date.now();
-  const counts = { agents: 0, chats: 0, messages: 0, attachments: 0 };
+  const counts = { agents: 0, chats: 0, messages: 0, attachments: 0, documents: 0, skills: 0 };
   log.info({ organizationId: scope.organizationId, memberId: scope.memberId }, "data export started");
 
   const [organization] = await db
@@ -138,17 +141,24 @@ export async function* exportMemberData(
     }
   }
 
+  if (options.docsEnabled) {
+    for await (const record of exportTeamDocuments(db, scope.organizationId)) {
+      if (record.type === "document") counts.documents++;
+      yield toLine(record);
+    }
+  }
+  for await (const record of exportTeamSkills(db, blobStore, scope.organizationId)) {
+    counts.skills++;
+    yield toLine(record);
+  }
+
   for (const id of attachmentIds) {
     const meta = await loadAttachmentMeta(db, id);
     // Expired attachments have no bytes. An attachment of another Team is not
     // the caller's data, even when a message quotes its id.
     if (!meta || (meta.organizationId !== null && meta.organizationId !== scope.organizationId)) continue;
-    const stream = await openAttachmentStream(db, blobStore, id);
-    if (!stream) continue;
-    const chunks: Buffer[] = [];
-    for await (const chunk of stream) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    const bytes = Buffer.concat(chunks);
-    if (bytes.byteLength === 0) continue;
+    const bytes = await readAttachmentBytes(db, blobStore, id);
+    if (!bytes) continue;
     counts.attachments++;
     yield toLine({
       type: "attachment",

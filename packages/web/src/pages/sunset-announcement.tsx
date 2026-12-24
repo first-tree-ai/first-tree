@@ -85,7 +85,7 @@ export function SunsetAnnouncementPage() {
         <AnnouncementSection title="What the export leaves out">
           <p className="m-0">
             Credentials never leave the server, so enter environment variables and MCP servers again. Team repositories,
-            skills, documents, and scheduled jobs are not part of the file. Write down the ones you need.
+            shared prompts, and scheduled jobs are not part of the file. Write down the ones you need.
           </p>
         </AnnouncementSection>
 
