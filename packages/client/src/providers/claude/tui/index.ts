@@ -45,6 +45,7 @@ import {
 import { type RawTranscriptEntry, TranscriptTailer, transcriptPathFor } from "./transcript-tail.js";
 import { WORKING_MARKER } from "./tui-markers.js";
 import { resolveTurnDisposition } from "./turn-disposition.js";
+import { createTurnPollCadence } from "./turn-poll.js";
 
 const TURN_TIMEOUT_MS = 10 * 60 * 1000;
 const TURN_POLL_MS = 250;
@@ -395,6 +396,8 @@ export const createClaudeCodeTuiHandler: HandlerFactory = (config) => {
       sessionCtx.recordProviderActivity();
 
       const startTs = Date.now();
+      const cadence = createTurnPollCadence(TURN_POLL_MS);
+      let lastSignature: string | null = null;
       while (Date.now() - startTs < TURN_TIMEOUT_MS) {
         if (turnAborted) break;
         sessionCtx.recordProviderActivity();
@@ -402,6 +405,13 @@ export const createClaudeCodeTuiHandler: HandlerFactory = (config) => {
         await drainAndConsume(sessionCtx, state);
 
         const pane = await capturePane(tmuxSessionName);
+        // PERF-043: a new tmux client is spawned per capture, so back the
+        // poll interval off while nothing changed (transcript first -- the
+        // pane itself can be unchanged while the turn streams) and reset on
+        // any change. TURN_TIMEOUT still bounds the whole window.
+        const signature = `${state.finalTexts.length}:${pane}`;
+        cadence.observe(lastSignature === null || signature !== lastSignature);
+        lastSignature = signature;
         const working = pane.includes(WORKING_MARKER);
         if (working) everSawWorking = true;
         // A turn that finishes between two polls may never paint the working
@@ -423,7 +433,7 @@ export const createClaudeCodeTuiHandler: HandlerFactory = (config) => {
           break;
         }
 
-        await sleep(TURN_POLL_MS);
+        await sleep(cadence.nextDelayMs());
       }
 
       // One last pass in case the timeout-or-break left entries behind.
