@@ -468,6 +468,8 @@ describe("chat service edge coverage", () => {
 
     await app.db.update(agents).set({ managerId: other.memberId }).where(eq(agents.uuid, other.humanAgentUuid));
 
-    await expect(listChatsForMember(app.db, seed.memberId, other.humanAgentUuid)).resolves.toEqual([]);
+    await expect(
+      listChatsForMember(app.db, seed.memberId, other.humanAgentUuid, { legacyArray: true }),
+    ).resolves.toEqual([]);
   });
 });

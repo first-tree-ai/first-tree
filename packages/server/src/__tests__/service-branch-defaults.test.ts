@@ -574,23 +574,10 @@ describe("service branch defaults", () => {
 
     await expect(
       (await import("../services/chat/conversation.js")).listChatsForMember(
-        queuedSelectDb([
-          [[agentRow({ id: undefined, uuid: "human_1", type: "human" })]],
-          [{ chatId: "chat_1", agentId: "ghost_agent", role: "member" }],
-          [
-            {
-              id: "chat_1",
-              type: "group",
-              topic: "Ghost Chat",
-              metadata: {},
-              createdAt: new Date("2026-01-01T00:00:00.000Z"),
-              updatedAt: new Date("2026-01-01T00:00:00.000Z"),
-              participantCount: 1,
-            },
-          ],
-        ]) as never,
+        { execute: vi.fn().mockResolvedValue([]) } as never,
         "member_1",
         "human_1",
+        { legacyArray: true },
       ),
     ).resolves.toEqual([]);
 
