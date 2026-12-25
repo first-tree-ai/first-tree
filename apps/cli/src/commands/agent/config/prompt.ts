@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import {
   type AgentResourceBindingInput,
   type EffectiveResourceRow,
   findAssembledBriefingFingerprint,
+  PROMPT_RESOURCE_BODY_MAX_CHARS,
 } from "@first-tree/shared";
 import type { Command } from "commander";
 import { fail, success } from "../../../cli/output.js";
@@ -72,7 +74,7 @@ export function registerAgentConfigPromptCommands(config: Command): void {
     .option("-f, --file <path>", "Read prompt text from this file")
     .option("--force", "Override the assembled-briefing heading heuristic (the generated marker is never overridable)")
     .action(async (agentName: string, opts: { file?: string; force?: boolean }) => {
-      const text = await readPromptInput(opts.file);
+      const text = await readPromptInputForCommand(opts.file);
       guardAgainstAssembledBriefing(text, opts.force === true);
       await replaceInlineFragment(agentName, text);
     });
@@ -90,10 +92,25 @@ export function registerAgentConfigAppendPromptCommand(config: Command): void {
     .option("-f, --file <path>", "Read prompt text from this file")
     .option("--force", "Override the assembled-briefing heading heuristic")
     .action(async (agentName: string, opts: { file?: string; force?: boolean }) => {
-      const text = await readPromptInput(opts.file);
+      const text = await readPromptInputForCommand(opts.file);
       guardAgainstAssembledBriefing(text, opts.force === true);
       await replaceInlineFragment(agentName, text);
     });
+}
+
+async function readPromptInputForCommand(file: string | undefined): Promise<string> {
+  try {
+    return await readPromptInput(file);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error as Error & { code?: unknown }).code === "PROMPT_TOO_LARGE"
+    ) {
+      fail("PROMPT_TOO_LARGE", error.message, 2);
+    }
+    throw error;
+  }
 }
 
 /** Inline-fragment predicate — the binding rows `prompt set` owns. */
@@ -133,16 +150,73 @@ function describePromptRow(row: EffectiveResourceRow): string {
 }
 
 async function readPromptInput(file: string | undefined): Promise<string> {
-  if (file) return readFileSync(file, "utf-8");
+  if (file) return readBoundedFile(file);
   if (!process.stdin.isTTY) {
     return new Promise<string>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      process.stdin.on("data", (c: Buffer) => chunks.push(c));
-      process.stdin.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
-      process.stdin.on("error", reject);
+      const decoder = new StringDecoder("utf-8");
+      const chunks: string[] = [];
+      let total = 0;
+      const onData = (chunk: Buffer) => {
+        const text = decoder.write(chunk);
+        total += text.length;
+        if (total > PROMPT_RESOURCE_BODY_MAX_CHARS) {
+          process.stdin.destroy();
+          reject(promptTooLargeError());
+          return;
+        }
+        chunks.push(text);
+      };
+      const onEnd = () => {
+        process.stdin.off("data", onData);
+        process.stdin.off("error", onError);
+        const tail = decoder.end();
+        if (total + tail.length > PROMPT_RESOURCE_BODY_MAX_CHARS) {
+          reject(promptTooLargeError());
+          return;
+        }
+        resolve(chunks.join("") + tail);
+      };
+      const onError = (error: Error) => {
+        process.stdin.off("data", onData);
+        process.stdin.off("end", onEnd);
+        reject(error);
+      };
+      process.stdin.on("data", onData);
+      process.stdin.once("end", onEnd);
+      process.stdin.once("error", onError);
     });
   }
   fail("MISSING_INPUT", "Provide -f <file> or pipe prompt text via stdin", 2);
+}
+
+function readBoundedFile(file: string): string {
+  const descriptor = openSync(file, "r");
+  const decoder = new StringDecoder("utf-8");
+  const chunks: string[] = [];
+  let total = 0;
+  const buffer = Buffer.allocUnsafe(PROMPT_RESOURCE_BODY_MAX_CHARS + 1);
+  try {
+    for (;;) {
+      const bytesRead = readSync(descriptor, buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      const text = decoder.write(buffer.subarray(0, bytesRead));
+      total += text.length;
+      if (total > PROMPT_RESOURCE_BODY_MAX_CHARS) throw promptTooLargeError();
+      chunks.push(text);
+    }
+  } finally {
+    closeSync(descriptor);
+  }
+  const tail = decoder.end();
+  if (total + tail.length > PROMPT_RESOURCE_BODY_MAX_CHARS) throw promptTooLargeError();
+  return chunks.join("") + tail;
+}
+
+function promptTooLargeError(): Error & { code: string; exitCode: number } {
+  return Object.assign(new Error(`PROMPT_TOO_LARGE: prompt exceeds ${PROMPT_RESOURCE_BODY_MAX_CHARS} characters`), {
+    code: "PROMPT_TOO_LARGE",
+    exitCode: 2,
+  });
 }
 
 /**

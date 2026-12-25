@@ -460,6 +460,8 @@ export {
   type CapabilityEntry,
   type CapabilityRuntimeSource,
   type CapabilityState,
+  CLIENT_CAPABILITIES_MAX_ENTRIES,
+  CLIENT_CAPABILITY_KEY_MAX_CHARS,
   type ClientCapabilities,
   capabilityEntrySchema,
   capabilityRuntimeSourceSchema,
