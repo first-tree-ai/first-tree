@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { logFormatSchema, logLevelSchema } from "../observability/logger-core.js";
 import { CRON_POLLING_INTERVAL_MAX_SECONDS, CRON_POLLING_INTERVAL_MIN_SECONDS } from "../schemas/cron-job.js";
+import { INBOX_DELIVER_FRAME_MAX_BYTES } from "../schemas/inbox-frames.js";
 import { runtimeProviderSchema } from "../schemas/runtime-provider.js";
 import { trustedInstallerUrlSchema } from "../url-policy.js";
 import { defaultDataDir } from "./resolver.js";
@@ -516,6 +517,23 @@ export const serverConfigSchema = defineConfig({
      */
     maxInFlightPerAgentChat: field(z.number().int().min(1).max(1024).default(8), {
       env: "FIRST_TREE_INBOX_MAX_IN_FLIGHT_PER_AGENT_CHAT",
+    }),
+    /**
+     * Operational override for the serialized `inbox:deliver` frame bound the
+     * sender enforces (`INBOX_DELIVER_FRAME_MAX_BYTES` when unset). The sender
+     * physically clamps this to the protocol constant — `INBOX_DELIVER_FRAME_MAX_BYTES`
+     * is what the receiver's `maxPayload` is derived from, so a one-sided
+     * raise would break the negotiation and put the sender into an endless
+     * oversized-frame replay loop. This setting can therefore only equal or
+     * narrow the bound (tightening, tests); it is NOT a recovery lever for
+     * an over-cap trigger. Recovery for an already-stored trigger that no
+     * longer fits is an explicit management action on the message body
+     * (drop it, or shrink it via a new message and a new inbox entry); the
+     * trigger itself reaches the terminal `undeliverable` status after
+     * `INBOX_DELIVER_MAX_ATTEMPTS` cycles and is never reclaimed by config.
+     */
+    deliverFrameMaxBytes: field(z.number().int().min(1024).default(INBOX_DELIVER_FRAME_MAX_BYTES), {
+      env: "FIRST_TREE_INBOX_DELIVER_FRAME_MAX_BYTES",
     }),
   }),
   observability: {

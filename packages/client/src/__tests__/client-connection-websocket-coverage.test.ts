@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { WS_CLIENT_MAX_PAYLOAD_BYTES } from "@first-tree/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BoundAgent } from "../runtime/client-connection.js";
 
@@ -34,6 +35,7 @@ type ClientConnectionPrivate = {
 
 type FakeWebSocketOptions = {
   headers?: Record<string, string>;
+  maxPayload?: number;
 };
 
 class FakeWebSocket extends EventEmitter {
@@ -173,7 +175,10 @@ describe("ClientConnection — WebSocket edge coverage", () => {
     const socket = await waitForLatestSocket();
 
     expect(socket.url).toBe("ws://ws.test/api/v1/agent/ws/client");
-    expect(socket.options).toEqual({ headers: { "User-Agent": "first-tree-test" } });
+    expect(socket.options).toEqual({
+      maxPayload: WS_CLIENT_MAX_PAYLOAD_BYTES,
+      headers: { "User-Agent": "first-tree-test" },
+    });
 
     socket.emitMessage("{bad json");
     socket.emitPong();
@@ -195,7 +200,7 @@ describe("ClientConnection — WebSocket edge coverage", () => {
     const openPromise = internal.openWebSocket();
     const socket = await waitForLatestSocket();
 
-    expect(socket.options).toBeUndefined();
+    expect(socket.options).toEqual({ maxPayload: WS_CLIENT_MAX_PAYLOAD_BYTES });
 
     const rejection = expect(openPromise).rejects.toThrow("WebSocket connect timeout");
     await vi.advanceTimersByTimeAsync(10_000);
