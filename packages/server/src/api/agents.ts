@@ -42,6 +42,7 @@ type AgentRow = {
   avatarImageData?: Buffer | null;
   avatarImageMime?: string | null;
   avatarImageUpdatedAt?: Date | null;
+  runtimeState?: string | null;
   [key: string]: unknown;
 };
 
