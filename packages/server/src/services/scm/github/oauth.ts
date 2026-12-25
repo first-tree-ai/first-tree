@@ -1,4 +1,5 @@
 import { GITHUB_API_BASE } from "./api-base.js";
+import { fetchWithDeadline } from "./fetch-deadline.js";
 
 /**
  * Direct GitHub API helpers — what used to be the legacy-OAuth client
@@ -68,7 +69,7 @@ export async function listUserRepos(
   accessToken: string,
   opts: { fetcher?: typeof fetch; perPage?: number; maxPages?: number } = {},
 ): Promise<GithubRepo[]> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const perPage = opts.perPage ?? 100;
   const maxPages = opts.maxPages ?? 3;
   const out: GithubRepo[] = [];
@@ -108,7 +109,7 @@ export async function createUserRepo(
   input: { name: string; description?: string; private: boolean },
   opts: { fetcher?: typeof fetch } = {},
 ): Promise<GithubCreatedRepo> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const payload: Record<string, unknown> = {
     name: input.name,
     private: input.private,
@@ -132,7 +133,7 @@ export async function createRepoFile(
   input: { owner: string; repo: string; path: string; branch: string; message: string; contentBase64: string },
   opts: { fetcher?: typeof fetch } = {},
 ): Promise<void> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const path = encodePath(input.path);
   const res = await fetcher(
     `${GITHUB_API_BASE}/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}/contents/${path}`,

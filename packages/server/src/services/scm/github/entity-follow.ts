@@ -33,6 +33,7 @@ import { insertMappingIfAbsent } from "./entity-chat.js";
 import { githubEntityDedupKey, githubEntityKeyCandidates, legacyDiscussionEntityKey } from "./entity-key.js";
 import { materializeChatGithubEntity } from "./entity-live.js";
 import { type EntityState, setEntityTitle } from "./entity-state.js";
+import { boundedFetch, fetchWithDeadline } from "./fetch-deadline.js";
 
 const log = createLogger("GithubEntityFollow");
 
@@ -161,17 +162,19 @@ type GhResponse =
   | { kind: "unavailable" };
 
 async function ghGet(path: string, token: string, fetcher: typeof fetch): Promise<GhResponse> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GITHUB_FETCH_TIMEOUT_MS);
   try {
-    const res = await fetcher(`${GITHUB_API_BASE}${path}`, {
-      headers: {
-        Authorization: `token ${token}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
+    const res = await fetchWithDeadline(
+      `${GITHUB_API_BASE}${path}`,
+      {
+        headers: {
+          Authorization: `token ${token}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
       },
-      signal: controller.signal,
-    });
+      GITHUB_FETCH_TIMEOUT_MS,
+      fetcher,
+    );
     if (res.ok) {
       const body: unknown = await res.json();
       if (typeof body !== "object" || body === null) return { kind: "unavailable" };
@@ -189,10 +192,8 @@ async function ghGet(path: string, token: string, fetcher: typeof fetch): Promis
     // 5xx and anything unexpected → transient.
     return { kind: "unavailable" };
   } catch {
-    // Network errors and AbortController timeouts collapse to "unavailable".
+    // Network errors and deadline timeouts collapse to "unavailable".
     return { kind: "unavailable" };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -361,7 +362,7 @@ export async function declareEntityFollow(
 ): Promise<DeclareFollowResult> {
   const ref = parseEntityReferenceOrThrow(params.entity);
 
-  const fetcher = deps.fetcher ?? fetch;
+  const fetcher = deps.fetcher ?? boundedFetch;
   const installation = await findInstallationByOrg(db, params.organizationId);
   const mint = await mintContextTreeInstallationToken(installation, deps.appCredentials, { fetcher });
   if (!mint.ok) {

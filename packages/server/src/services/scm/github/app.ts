@@ -1,6 +1,7 @@
 import { importPKCS8, SignJWT } from "jose";
 import type { GithubProfile } from "../../auth/identity.js";
 import { GITHUB_API_BASE } from "./api-base.js";
+import { fetchWithDeadline } from "./fetch-deadline.js";
 import type { GithubCreatedRepo, GithubRepo } from "./oauth.js";
 
 /**
@@ -149,7 +150,7 @@ export async function fetchInstallation(
   installationId: number,
   opts: { fetcher?: typeof fetch } = {},
 ): Promise<AppInstallation> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const res = await fetcher(APP_INSTALLATION_URL(installationId), {
     headers: {
       Authorization: `Bearer ${appJwt}`,
@@ -218,7 +219,7 @@ export async function verifyUserCanAdministerInstallation(
   if (installation.accountType === "User") {
     return installation.accountGithubId === userGithubId;
   }
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const res = await fetcher(USER_MEMBERSHIPS_API_URL(installation.accountLogin), {
     headers: {
       Authorization: `Bearer ${userAccessToken}`,
@@ -273,7 +274,7 @@ export async function mintInstallationToken(
     permissions?: Record<string, "read" | "write">;
   } = {},
 ): Promise<InstallationToken> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const res = await fetcher(APP_INSTALLATION_TOKEN_URL(installationId), {
     method: "POST",
     headers: {
@@ -344,7 +345,7 @@ export async function getPullRequestForReview(
   prNumber: number,
   opts: { fetcher?: typeof fetch } = {},
 ): Promise<GithubPullRequestForReview> {
-  const res = await (opts.fetcher ?? fetch)(pullRequestUrl(owner, repo, prNumber), {
+  const res = await (opts.fetcher ?? fetchWithDeadline)(pullRequestUrl(owner, repo, prNumber), {
     headers: installationHeaders(installationToken),
   });
   if (!res.ok) {
@@ -383,11 +384,14 @@ export async function createPullRequestReview(
   },
   opts: { fetcher?: typeof fetch } = {},
 ): Promise<GithubPullRequestReview> {
-  const res = await (opts.fetcher ?? fetch)(`${pullRequestUrl(input.owner, input.repo, input.prNumber)}/reviews`, {
-    method: "POST",
-    headers: { ...installationHeaders(installationToken), "Content-Type": "application/json" },
-    body: JSON.stringify({ commit_id: input.commitId, event: input.event, body: input.body }),
-  });
+  const res = await (opts.fetcher ?? fetchWithDeadline)(
+    `${pullRequestUrl(input.owner, input.repo, input.prNumber)}/reviews`,
+    {
+      method: "POST",
+      headers: { ...installationHeaders(installationToken), "Content-Type": "application/json" },
+      body: JSON.stringify({ commit_id: input.commitId, event: input.event, body: input.body }),
+    },
+  );
   if (!res.ok) {
     throw new GithubAppApiError(res.status, `GitHub pull request review creation failed (${res.status})`);
   }
@@ -402,7 +406,7 @@ export async function listPullRequestReviewsForRun(
   const matches: GithubPullRequestReview[] = [];
   for (let page = 1; ; page += 1) {
     const pageParam = page === 1 ? "" : `&page=${page}`;
-    const res = await (opts.fetcher ?? fetch)(
+    const res = await (opts.fetcher ?? fetchWithDeadline)(
       `${pullRequestUrl(input.owner, input.repo, input.prNumber)}/reviews?per_page=100${pageParam}`,
       { headers: installationHeaders(installationToken) },
     );
@@ -446,11 +450,14 @@ export async function createIssueComment(
   input: { owner: string; repo: string; issueNumber: number; body: string },
   opts: { fetcher?: typeof fetch } = {},
 ): Promise<GithubIssueComment> {
-  const res = await (opts.fetcher ?? fetch)(ISSUE_COMMENTS_URL(input.owner, input.repo, input.issueNumber), {
-    method: "POST",
-    headers: { ...installationHeaders(installationToken), "Content-Type": "application/json" },
-    body: JSON.stringify({ body: input.body }),
-  });
+  const res = await (opts.fetcher ?? fetchWithDeadline)(
+    ISSUE_COMMENTS_URL(input.owner, input.repo, input.issueNumber),
+    {
+      method: "POST",
+      headers: { ...installationHeaders(installationToken), "Content-Type": "application/json" },
+      body: JSON.stringify({ body: input.body }),
+    },
+  );
   if (!res.ok) {
     throw new GithubAppApiError(res.status, `GitHub issue comment creation failed (${res.status})`);
   }
@@ -465,7 +472,7 @@ export async function listIssueCommentsForRun(
   const matches: GithubIssueComment[] = [];
   for (let page = 1; ; page += 1) {
     const pageParam = page === 1 ? "" : `&page=${page}`;
-    const res = await (opts.fetcher ?? fetch)(
+    const res = await (opts.fetcher ?? fetchWithDeadline)(
       `${ISSUE_COMMENTS_URL(input.owner, input.repo, input.issueNumber)}?per_page=100${pageParam}`,
       { headers: installationHeaders(installationToken) },
     );
@@ -533,7 +540,7 @@ export async function listInstallationRepos(
   installationToken: string,
   opts: { fetcher?: typeof fetch; perPage?: number; maxPages?: number } = {},
 ): Promise<GithubRepo[]> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const perPage = opts.perPage ?? 100;
   const maxPages = opts.maxPages ?? 5;
   const out: GithubRepo[] = [];
@@ -590,7 +597,7 @@ export async function createOrganizationRepo(
   input: { org: string; name: string; description?: string; private: boolean },
   opts: { fetcher?: typeof fetch } = {},
 ): Promise<GithubCreatedRepo> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const payload: Record<string, unknown> = {
     name: input.name,
     private: input.private,
@@ -621,7 +628,7 @@ export async function getRepository(
   repo: string,
   opts: { fetcher?: typeof fetch } = {},
 ): Promise<GithubCreatedRepo> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const res = await fetcher(REPOSITORY_URL(owner, repo), {
     headers: githubJsonHeaders(installationToken),
   });
@@ -636,7 +643,7 @@ export async function getRepoFileWithToken(
   input: { owner: string; repo: string; path: string; branch: string },
   opts: { fetcher?: typeof fetch } = {},
 ): Promise<void> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const url = new URL(REPOSITORY_CONTENTS_URL(input.owner, input.repo, input.path));
   url.searchParams.set("ref", input.branch);
   const res = await fetcher(url.toString(), {
@@ -652,7 +659,7 @@ export async function createRepoFileWithToken(
   input: { owner: string; repo: string; path: string; branch: string; message: string; contentBase64: string },
   opts: { fetcher?: typeof fetch } = {},
 ): Promise<void> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const res = await fetcher(REPOSITORY_CONTENTS_URL(input.owner, input.repo, input.path), {
     method: "PUT",
     headers: githubJsonHeaders(installationToken),
@@ -781,7 +788,7 @@ export async function refreshAppUserToken(
   refreshToken: string,
   opts: { fetcher?: typeof fetch; now?: () => Date } = {},
 ): Promise<RefreshedUserToken> {
-  const fetcher = opts.fetcher ?? fetch;
+  const fetcher = opts.fetcher ?? fetchWithDeadline;
   const now = opts.now ?? (() => new Date());
   const res = await fetcher(OAUTH_TOKEN_URL, {
     method: "POST",
@@ -937,7 +944,7 @@ export async function exchangeCodeForAppUserProfile(
   },
   callOpts: { fetcher?: typeof fetch; now?: () => Date } = {},
 ): Promise<ExchangeAppCodeResult> {
-  const fetcher = callOpts.fetcher ?? fetch;
+  const fetcher = callOpts.fetcher ?? fetchWithDeadline;
   const now = callOpts.now ?? (() => new Date());
 
   const tokenRes = await fetcher(OAUTH_TOKEN_URL, {
