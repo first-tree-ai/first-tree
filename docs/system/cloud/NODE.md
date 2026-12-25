@@ -62,6 +62,7 @@ First Tree Cloud != Context Tree
 | **[automation/](automation/NODE.md)** | External SCM event authority, normalization, entity/personnel routing, and provider-specific automation boundaries. |
 | **[github/](github/NODE.md)** | GitHub App identity, installation permissions, GitHub collaboration surface, and Breeze. |
 | **[onboarding.md](onboarding.md)** | OAuth-created-Team entry, selected-Team admin and invitee setup journeys, and the permanent selected-Team Getting Started readiness summary, including the product handoff to computer, agent, code, and Context Tree capabilities. |
+| **[data-transfer.md](data-transfer.md)** | Member data export and import between deployments, and the deployment shutdown notice. |
 | **[rate-limiting.md](rate-limiting.md)** | Cloud HTTP rate limiting as an actor-aware safety backstop rather than product quota. |
 | **[release/](release/NODE.md)** | Hosted service boundary, dev/staging/prod channel contract, and release verification. |
 

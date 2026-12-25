@@ -38,6 +38,9 @@ export async function bootstrapConfigRoutes(app: FastifyInstance): Promise<void>
       // Product flag for growth landing funnels. Kept separate from release
       // channel so staging/dev do not implicitly expose public campaigns.
       growthLandingPagesEnabled: app.config.growth.landingPagesEnabled,
+      // Set only on a deployment that is going to shut down. Public on purpose:
+      // the landing page shows the notice before sign-in.
+      sunsetAt: app.config.sunset?.shutdownAt ?? null,
       authMode: app.config.authMode,
       authProviders:
         app.config.authMode === "oidc-required"

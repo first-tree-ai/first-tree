@@ -62,6 +62,7 @@ import { orgContextEnablementRoutes } from "./api/orgs/context-enablement.js";
 import { orgContextReviewerRoutes } from "./api/orgs/context-reviewer.js";
 import { orgContextTreeRoutes } from "./api/orgs/context-tree.js";
 import { orgContextTreeSnapshotRoutes } from "./api/orgs/context-tree-snapshot.js";
+import { orgDataTransferRoutes } from "./api/orgs/data-transfer.js";
 import { orgDocumentRoutes } from "./api/orgs/documents.js";
 import { orgGithubAppRoutes } from "./api/orgs/github-app.js";
 import { orgGitlabConnectionRoutes } from "./api/orgs/gitlab-connections.js";
@@ -628,6 +629,7 @@ export async function buildApp(config: Config, options: BuildAppOptions = {}) {
           await scope.register(orgContextTreeSnapshotRoutes, { prefix: "/context-tree" });
           await scope.register(orgSetupCapabilitiesRoutes, { prefix: "/setup-capabilities" });
           await scope.register(orgAttachmentRoutes, { prefix: "/attachments" });
+          await scope.register(orgDataTransferRoutes, { prefix: "/data-transfer" });
           if (config.docs.enabled) {
             await scope.register(orgDocumentRoutes, { prefix: "/documents" });
           }

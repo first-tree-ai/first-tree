@@ -13,6 +13,7 @@ type ServerBootstrapConfig = {
   connectBootstrapCommandTemplate: ConnectBootstrapCommandTemplate | null;
   growthLandingPagesEnabled: boolean;
   authProviders: AuthProviderAvailability;
+  sunsetAt: Date | null;
 };
 
 /**
@@ -42,6 +43,17 @@ export function extractGrowthLandingPagesEnabled(data: unknown): boolean {
   return false;
 }
 
+/**
+ * Shutdown time of this deployment. Null for older servers, malformed values,
+ * and deployments that are not going to shut down.
+ */
+export function extractSunsetAt(data: unknown): Date | null {
+  if (typeof data !== "object" || data === null || !("sunsetAt" in data)) return null;
+  if (typeof data.sunsetAt !== "string") return null;
+  const date = new Date(data.sunsetAt);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 export function extractAuthProviderAvailability(data: unknown): AuthProviderAvailability {
   if (typeof data !== "object" || data === null || !("authProviders" in data)) {
     return { google: false, github: false, oidc: false };
@@ -69,6 +81,7 @@ function extractServerBootstrapConfig(data: unknown): ServerBootstrapConfig {
     connectBootstrapCommandTemplate: extractConnectBootstrapCommandTemplate(data),
     growthLandingPagesEnabled: extractGrowthLandingPagesEnabled(data),
     authProviders: extractAuthProviderAvailability(data),
+    sunsetAt: extractSunsetAt(data),
   };
 }
 
@@ -143,4 +156,9 @@ export function useAuthProviderAvailabilityState(): {
     providers: config?.authProviders ?? { google: false, github: false, oidc: false },
     settled,
   };
+}
+
+export function useSunsetState(): { sunsetAt: Date | null; settled: boolean } {
+  const { config, settled } = useServerBootstrapConfig();
+  return { sunsetAt: config?.sunsetAt ?? null, settled };
 }

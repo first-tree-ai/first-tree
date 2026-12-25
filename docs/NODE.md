@@ -36,6 +36,8 @@ for its durable decisions, contracts, and guides. New readers start with the
   surface.
 - **[context-integration.md](context-integration.md)** — Using authorized
   Context Trees from an existing Claude Code or Codex session.
+- **[self-hosting.md](self-hosting.md)** — Running your own First Tree server
+  and moving your data to it.
 - **[observability.md](observability.md)** — Logs and opt-in tracing.
 - **[oidc-sso-guide.md](oidc-sso-guide.md)** — OIDC single sign-on for private
   deployments.

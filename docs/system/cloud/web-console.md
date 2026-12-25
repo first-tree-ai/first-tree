@@ -44,6 +44,8 @@ command-palette results.
 | `/quickstart` | known landing-campaign handoff and tenant-local trial chat; the exact landing-campaign destination survives authentication | [runtime/landing-campaign-trial-runtime.md](runtime/landing-campaign-trial-runtime.md) and [onboarding.md](onboarding.md) |
 | `/settings/account` | personal Google and GitHub authentication-provider connections; remains account-scoped independently of Team selection and provides the account/sign-out escape hatch | [Account Authentication](../../product/foundations/account-authentication.md) |
 | `/settings/computers` | connected computers, connect-token dialog, disconnect/retire | [runtime/computer-disconnect.md](runtime/computer-disconnect.md) |
+| `/settings/data` | export and import of the member's own chats and agents, and of team documents and skills | [data-transfer.md](data-transfer.md) |
+| `/announcements/shutdown` | public shutdown announcement; redirects to `/` when the deployment has no shutdown time | [data-transfer.md](data-transfer.md) |
 | `/settings/setup` | permanent selected-team readiness summary for the current member; capability facts are shared across roles while actions link to their owning Settings surfaces | [onboarding.md](onboarding.md) plus the capability owners below |
 | `/settings/repositories` | provider-neutral Team code repository catalog | [agents/resources.md](agents/resources.md) |
 | `/settings/context` | persistent **Context Tree** Settings entry for binding, automatic review, and coding-agent access | [context-tree/binding.md](context-tree/binding.md) |

@@ -85,6 +85,8 @@ export type CreateTestAppOptions = {
   jwtSecret?: string;
   /** Optional previous JWT secret to exercise the rotation verification window. */
   jwtPreviousSecret?: string;
+  /** Shutdown time (FIRST_TREE_SUNSET_AT). Unset by default. */
+  sunsetAt?: string;
   growthLandingPagesEnabled?: boolean;
   landingCampaignServiceUserId?: string;
   landingCampaignServiceOrgId?: string;
@@ -151,6 +153,7 @@ export async function createTestApp(opts: CreateTestAppOptions = {}): Promise<Fa
           }
         : {}),
     },
+    ...(opts.sunsetAt !== undefined ? { sunset: { shutdownAt: opts.sunsetAt } } : {}),
     docs: {
       // Docloop is off by default in production config but on in tests so
       // the document routes are exercised without per-test wiring.

@@ -11,6 +11,7 @@ import { isAskAgentNavLocked, useAskAgentNavLocked } from "./chat/ask-agent-nav-
 import { DisconnectChip } from "./disconnect-chip.js";
 import { FirstTreeLogo } from "./first-tree-logo.js";
 import { NewVersionChip } from "./new-version-chip.js";
+import { SunsetNotice } from "./sunset-notice.js";
 import { SupportMenu } from "./support-menu.js";
 import { TeamSwitchOverlay } from "./team-switch-overlay.js";
 import { TeamSwitcher } from "./team-switcher.js";
@@ -128,6 +129,7 @@ export function Layout() {
       // on phones.
       style={{ height: "100vh", minHeight: "100dvh", background: "var(--bg)" }}
     >
+      <SunsetNotice />
       {/* Top bar. Trial surface gets a stripped header (brand + one conversion
           CTA + user menu); everything else gets the full workspace chrome. */}
       {isTrial ? (

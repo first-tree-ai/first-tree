@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Outlet, useLocation, useSearchParams } from "react-router";
 import { useAuth } from "../../auth/auth-context.js";
 import { useAskAgentNavLocked } from "../../components/chat/ask-agent-nav-lock.js";
+import { SunsetNotice } from "../../components/sunset-notice.js";
 import { TeamSwitchOverlay } from "../../components/team-switch-overlay.js";
 import { useAdminWs } from "../../hooks/use-admin-ws.js";
 import { shouldEnterOnboarding } from "../onboarding/steps.js";
@@ -71,6 +72,7 @@ export function MobileShell() {
 
   return (
     <div className="h-dvh-screen pt-safe-top flex flex-col overflow-hidden" style={{ background: "var(--bg)" }}>
+      {immersiveChat ? null : <SunsetNotice />}
       <TeamSwitchOverlay />
       <main className="flex-1 min-h-0 overflow-hidden">
         <Outlet />

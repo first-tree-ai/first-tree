@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { SunsetNotice } from "../../components/sunset-notice.js";
 import { Features } from "./features.js";
 import { Footer } from "./footer.js";
 import { Hero } from "./hero.js";
@@ -30,6 +31,7 @@ export function LandingPage() {
     // first-tree.ai palette (near-black + cool-light), shared with the parent
     // brand. Scoping it here means the dashboard chrome stays unaffected.
     <div className="landing-marketing flex min-h-screen flex-col bg-background text-foreground">
+      <SunsetNotice />
       <LandingNav />
       <main className="flex-1">
         <Hero />

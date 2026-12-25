@@ -231,6 +231,17 @@ export const serverConfigSchema = defineConfig({
       }),
     }),
   },
+  sunset: optional({
+    /**
+     * Shutdown time of this deployment (ISO 8601 with a time zone, for example
+     * `2026-12-31T00:00:00Z`). When set, the Web app shows the shutdown notice
+     * and the announcement page. Self-hosted deployments leave it unset and
+     * never show the notice.
+     */
+    shutdownAt: field(z.string().trim().datetime({ offset: true }), {
+      env: "FIRST_TREE_SUNSET_AT",
+    }),
+  }),
   docs: {
     /**
      * Enables the document review (docloop) surface: the org document
