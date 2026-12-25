@@ -22,6 +22,7 @@ Primary source files:
 - [`turbo.json`](https://github.com/first-tree-ai/first-tree/blob/main/turbo.json)
 - [`Dockerfile`](https://github.com/first-tree-ai/first-tree/blob/main/Dockerfile)
 - [`scripts/check-migrations.mjs`](https://github.com/first-tree-ai/first-tree/blob/main/scripts/check-migrations.mjs)
+- [`packages/server/drizzle/artifact-hashes.json`](https://github.com/first-tree-ai/first-tree/blob/main/packages/server/drizzle/artifact-hashes.json)
 - [`.github/workflows/website-changelog-rebuild.yml`](https://github.com/first-tree-ai/first-tree/blob/main/.github/workflows/website-changelog-rebuild.yml)
 
 ## Why CI/CD Matters for Open Source
@@ -141,8 +142,24 @@ migration indexes and still merge cleanly. The migration guard checks that:
 - `packages/server/drizzle/LATEST` matches the latest journal tag, forcing a
   deterministic merge conflict when two PRs race to append migrations.
 - Snapshot files remain linear and point to valid parents.
+- Every published `.sql` file and snapshot matches the SHA-256 recorded in
+  `packages/server/drizzle/artifact-hashes.json`. The guard also reads
+  the manifest from `origin/main`, so changing a historical artifact or its
+  recorded hash requires an explicit, reviewed PR; there is no silent skip
+  or environment-variable bypass. Exceptional repairs go through that same
+  visible manifest change, paired with a new migration when schema semantics
+  need to change.
 - New PR migrations have indexes greater than the maximum index on
   `origin/main`.
+
+To generate a migration, run `pnpm --filter @first-tree/server db:generate`.
+Drizzle writes the new `.sql`, snapshot, and `_journal.json` entry, then
+`scripts/sync-migration-head.mjs` updates `LATEST` and appends SHA-256 entries
+for every generated `.sql` and snapshot to
+`packages/server/drizzle/artifact-hashes.json`. The sync step is additive: it
+never rewrites or removes an existing hash. If historical bytes no longer
+match or a manifest entry has no file, `db:generate` fails and the repository
+needs an explicitly reviewed repair procedure instead of a silent override.
 
 The legacy-name guard prevents regressions to retired CLI, environment variable,
 and product naming. It blocks the retired hub-era command syntax, its
