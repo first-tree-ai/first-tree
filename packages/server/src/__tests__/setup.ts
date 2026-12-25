@@ -60,6 +60,7 @@ const TRUNCATE_TABLES = [
   "adapter_agent_mappings",
   "github_entity_chat_mappings",
   "context_tree_io_events",
+  "context_tree_io_skipped_events",
   "im_chat_bindings",
   "im_bot_bindings",
   "inbox_entries",

@@ -12,6 +12,7 @@ import { sessionEvents } from "../db/schema/session-events.js";
 import { appendEvent } from "../services/chat/sessions/events.js";
 import {
   buildContextTreeIoSummary,
+  evaluateContextTreeIoSessionEvents,
   explainContextTreeIoDecision,
   reconcileContextTreeWrites,
   recordFromSessionEvent,
@@ -1437,6 +1438,9 @@ describe("context-tree IO service", () => {
       },
     });
 
+    // Evaluation is a separate, explicit step now: the aggregator only reads
+    // persisted decisions (PERF-031 moved the scan out of the GET path).
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: seed.organizationId, windowDays: 7 });
     const skipped = await summarizeContextTreeIoSkippedEvents(app.db, seed.organizationId, 7);
 
     expect(skipped.totalEventCount).toBe(3);
@@ -1503,27 +1507,39 @@ describe("context-tree IO service", () => {
       runtimeProvider: "claude-code",
       sessionEvent: recorded,
     });
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: seed.organizationId, windowDays: 7 });
 
     const skipped = await summarizeContextTreeIoSkippedEvents(app.db, seed.organizationId, 7, {
       timing: (name, _ms, fields) => timings.push({ name, fields }),
     });
 
+    // The recorded event already had an io_events row, so evaluation only
+    // decided the one skip candidate; the aggregate then read 1 skipped row.
     expect(skipped.totalEventCount).toBe(1);
     expect(timings.find((timing) => timing.name === "io_skipped_rows")?.fields).toMatchObject({ rowCount: 1 });
   });
 
-  it("prefilters skipped diagnostics by organization agents before scanning session events", async () => {
+  it("finds pending events through the organization's agents, not a global session_events sweep", async () => {
     const app = getApp();
     const seed = await seedContextTreeChat();
     const timings: Array<{ name: string; fields?: Record<string, unknown> }> = [];
+    await appendEvent(app.db, seed.agent.uuid, seed.chatId, {
+      kind: "tool_call",
+      payload: {
+        toolUseId: "tu-org-filtered",
+        name: "Bash",
+        args: { command: "cat /tmp/context-tree/NODE.md" },
+        status: "ok",
+      },
+    });
 
-    await summarizeContextTreeIoSkippedEvents(app.db, seed.organizationId, 7, {
+    await evaluateContextTreeIoSessionEvents(app.db, {
       timing: (name, _ms, fields) => timings.push({ name, fields }),
     });
 
-    const agentRows = timings.find((timing) => timing.name === "io_skipped_agents_rows")?.fields;
-    expect(agentRows).toBeDefined();
-    expect(Number(agentRows?.agentCount)).toBeGreaterThanOrEqual(1);
+    expect(timings.find((timing) => timing.name === "io_eval_scan")?.fields).toMatchObject({
+      organizationId: seed.organizationId,
+    });
   });
 
   it("filters unrelated tool calls out of skipped diagnostics candidates", async () => {
@@ -1550,6 +1566,7 @@ describe("context-tree IO service", () => {
       },
     });
 
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: seed.organizationId, windowDays: 7 });
     const skipped = await summarizeContextTreeIoSkippedEvents(app.db, seed.organizationId, 7, {
       timing: (name, _ms, fields) => timings.push({ name, fields }),
     });
@@ -1567,7 +1584,7 @@ describe("context-tree IO service", () => {
     expect(timings.find((timing) => timing.name === "io_skipped_rows")?.fields).toMatchObject({ rowCount: 1 });
   });
 
-  it("fast-paths skipped diagnostics decisions for no-ref candidates", async () => {
+  it("classifies no-ref candidates without persisting a fake read", async () => {
     const app = getApp();
     const seed = await seedContextTreeChat();
     const timings: Array<{ name: string; fields?: Record<string, unknown> }> = [];
@@ -1600,6 +1617,7 @@ describe("context-tree IO service", () => {
       },
     });
 
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: seed.organizationId, windowDays: 7 });
     const skipped = await summarizeContextTreeIoSkippedEvents(app.db, seed.organizationId, 7, {
       timing: (name, _ms, fields) => timings.push({ name, fields }),
     });
@@ -1609,15 +1627,9 @@ describe("context-tree IO service", () => {
       { reason: "no_tool_file_refs", eventCount: 2 },
       { reason: "unsupported_shell_command", eventCount: 1 },
     ]);
-    expect(timings.find((timing) => timing.name === "io_skipped_decide_fast_rows")?.fields).toMatchObject({
-      rowCount: 3,
-    });
-    expect(timings.find((timing) => timing.name === "io_skipped_decide_slow_rows")?.fields).toMatchObject({
-      rowCount: 0,
-    });
   });
 
-  it("fast-paths codex file-change and custom-runtime no-ref skip diagnostics", async () => {
+  it("classifies codex file-change and custom-runtime no-ref skips", async () => {
     const app = getApp();
     const codexSeed = await seedContextTreeChat();
     await app.db.update(agents).set({ runtimeProvider: "codex" }).where(eq(agents.uuid, codexSeed.agent.uuid));
@@ -1631,6 +1643,7 @@ describe("context-tree IO service", () => {
       },
     });
 
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: codexSeed.organizationId, windowDays: 7 });
     const codexSkipped = await summarizeContextTreeIoSkippedEvents(app.db, codexSeed.organizationId, 7);
     expect(codexSkipped.reasons.map((row) => ({ reason: row.reason, eventCount: row.eventCount }))).toEqual([
       { reason: "no_tool_file_refs", eventCount: 1 },
@@ -1651,6 +1664,7 @@ describe("context-tree IO service", () => {
       },
     });
 
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: customSeed.organizationId, windowDays: 7 });
     const customSkipped = await summarizeContextTreeIoSkippedEvents(app.db, customSeed.organizationId, 7);
     expect(customSkipped.reasons.map((row) => ({ reason: row.reason, eventCount: row.eventCount }))).toContainEqual({
       reason: "unsupported_tool",
@@ -1658,7 +1672,7 @@ describe("context-tree IO service", () => {
     });
   });
 
-  it("keeps no-binding skipped diagnostics off the no-ref fast path", async () => {
+  it("classifies no-binding candidates as no_org_context_tree_binding", async () => {
     const app = getApp();
     const seed = await createTestAgent(app);
     const chatId = `chat-${crypto.randomUUID()}`;
@@ -1674,6 +1688,7 @@ describe("context-tree IO service", () => {
       },
     });
 
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: seed.organizationId, windowDays: 7 });
     const skipped = await summarizeContextTreeIoSkippedEvents(app.db, seed.organizationId, 7, {
       timing: (name, _ms, fields) => timings.push({ name, fields }),
     });
@@ -1681,15 +1696,9 @@ describe("context-tree IO service", () => {
     expect(skipped.reasons.map((row) => ({ reason: row.reason, eventCount: row.eventCount }))).toEqual([
       { reason: "no_org_context_tree_binding", eventCount: 1 },
     ]);
-    expect(timings.find((timing) => timing.name === "io_skipped_decide_fast_rows")?.fields).toMatchObject({
-      rowCount: 0,
-    });
-    expect(timings.find((timing) => timing.name === "io_skipped_decide_slow_rows")?.fields).toMatchObject({
-      rowCount: 1,
-    });
   });
 
-  it("classifies malformed skipped-diagnostics candidate payloads through the slow path", async () => {
+  it("classifies malformed candidate payloads as event_kind_not_io", async () => {
     const app = getApp();
     const seed = await seedContextTreeChat();
     const timings: Array<{ name: string; fields?: Record<string, unknown> }> = [];
@@ -1708,6 +1717,7 @@ describe("context-tree IO service", () => {
       createdAt: new Date(),
     });
 
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: seed.organizationId, windowDays: 7 });
     const skipped = await summarizeContextTreeIoSkippedEvents(app.db, seed.organizationId, 7, {
       timing: (name, _ms, fields) => timings.push({ name, fields }),
     });
@@ -1715,79 +1725,9 @@ describe("context-tree IO service", () => {
     expect(skipped.reasons.map((row) => ({ reason: row.reason, eventCount: row.eventCount }))).toEqual([
       { reason: "event_kind_not_io", eventCount: 1 },
     ]);
-    expect(timings.find((timing) => timing.name === "io_skipped_decide_fast_rows")?.fields).toMatchObject({
-      rowCount: 0,
-    });
-    expect(timings.find((timing) => timing.name === "io_skipped_decide_slow_rows")?.fields).toMatchObject({
-      rowCount: 1,
-    });
   });
 
-  it("classifies fake skipped-diagnostics rows that are awkward to produce through SQL", async () => {
-    const selectResults = [
-      [{ agentId: "agent-known", runtimeProvider: "codex" }],
-      [
-        {
-          id: "ev-array-payload",
-          agentId: "agent-known",
-          chatId: "chat-1",
-          kind: "tool_call",
-          payload: [],
-          chatOrganizationId: "org-1",
-        },
-        {
-          id: "ev-status-error",
-          agentId: "agent-known",
-          chatId: "chat-1",
-          kind: "tool_call",
-          payload: { toolUseId: "tu-error", name: "command", args: {}, status: "error" },
-          chatOrganizationId: "org-1",
-        },
-        {
-          id: "ev-missing-agent",
-          agentId: "agent-missing",
-          chatId: "chat-1",
-          kind: "tool_call",
-          payload: { toolUseId: "tu-no-refs", name: "command", args: { command: "cat NODE.md" }, status: "ok" },
-          chatOrganizationId: "org-1",
-        },
-        {
-          id: "ev-bad-refs",
-          agentId: "agent-known",
-          chatId: "chat-1",
-          kind: "tool_call",
-          payload: { toolUseId: "tu-bad-refs", name: "command", args: {}, status: "ok", toolFileRefs: "bad" },
-          chatOrganizationId: "org-1",
-        },
-      ],
-    ];
-    const db = {
-      select: vi.fn(() => {
-        const result = selectResults.shift() ?? [];
-        const builder = {
-          from: vi.fn(() => builder),
-          leftJoin: vi.fn(() => builder),
-          where: vi.fn(async () => result),
-        };
-        return builder;
-      }),
-    } as unknown as Database;
-
-    const skipped = await summarizeContextTreeIoSkippedEvents(db, "org-1", 7, {
-      contextTreeBinding: { repo: TREE_REPO },
-    });
-
-    expect(skipped.reasons.map((row) => ({ reason: row.reason, eventCount: row.eventCount }))).toEqual([
-      { reason: "event_kind_not_io", eventCount: 2 },
-      { reason: "status_not_ok", eventCount: 1 },
-      { reason: "unsupported_tool", eventCount: 1 },
-    ]);
-    expect(skipped.reasons.find((row) => row.reason === "unsupported_tool")?.runtimeProviders).toEqual([
-      { runtimeProvider: "unknown", eventCount: 1 },
-    ]);
-  });
-
-  it("ignores malformed toolFileRefs while filtering skipped diagnostics candidates", async () => {
+  it("ignores non-candidate events while pending evaluation", async () => {
     const app = getApp();
     const seed = await seedContextTreeChat();
 
@@ -1807,6 +1747,11 @@ describe("context-tree IO service", () => {
       createdAt: new Date(),
     });
 
+    const evaluated = await evaluateContextTreeIoSessionEvents(app.db, {
+      organizationId: seed.organizationId,
+      windowDays: 7,
+    });
+    expect(evaluated.evaluatedEvents).toBe(0);
     await expect(summarizeContextTreeIoSkippedEvents(app.db, seed.organizationId, 7)).resolves.toEqual({
       windowDays: 7,
       totalEventCount: 0,
@@ -1833,7 +1778,7 @@ describe("context-tree IO service", () => {
       write: { agentCount: 0, eventCount: 0, targetCount: 0 },
     });
     expect(summary.skipped).toEqual({ windowDays: 7, totalEventCount: 0, reasons: [] });
-    expect(timings.find((timing) => timing.name === "io_backfill_rows")?.fields).toMatchObject({ rowCount: 0 });
+    expect(timings.find((timing) => timing.name === "io_eval_rows")?.fields).toMatchObject({ rowCount: 0 });
     expect(timings.find((timing) => timing.name === "io_skipped_rows")?.fields).toMatchObject({ rowCount: 0 });
   });
 
@@ -2044,7 +1989,7 @@ describe("context-tree IO service", () => {
     expect(summary.summary.write.eventCount).toBeGreaterThanOrEqual(1);
   });
 
-  it("builds full IO summary with a single session-event backfill pass", async () => {
+  it("builds the full IO summary without evaluating session events on the read path", async () => {
     const app = getApp();
     const seed = await seedContextTreeChat();
     const timings: string[] = [];
@@ -2054,7 +1999,11 @@ describe("context-tree IO service", () => {
     });
 
     expect(summary.writes).toEqual([]);
-    expect(timings.filter((name) => name === "io_backfill_scan")).toHaveLength(1);
+    expect(
+      timings.filter(
+        (name) => name.startsWith("io_eval") || name.startsWith("io_backfill") || name.startsWith("io_skipped_scan"),
+      ),
+    ).toEqual([]);
   });
 
   it("includes skipped diagnostics in the snapshot aggregate path", async () => {
@@ -2081,6 +2030,7 @@ describe("context-tree IO service", () => {
       },
     });
 
+    await evaluateContextTreeIoSessionEvents(app.db, { organizationId: seed.organizationId, windowDays: 7 });
     const summary = await buildContextTreeIoSummary(app.db, seed.organizationId, 7, [], undefined, {
       timing: (name) => timings.push(name),
     });
@@ -2089,7 +2039,7 @@ describe("context-tree IO service", () => {
     expect(summary.skipped.reasons.map((row) => ({ reason: row.reason, eventCount: row.eventCount }))).toEqual([
       { reason: "unsupported_shell_command", eventCount: 1 },
     ]);
-    expect(timings).toContain("io_skipped_scan");
+    expect(timings).toContain("io_skipped_rows_query");
   });
 
   it("reuses snapshot binding for skipped diagnostics in the aggregate path", async () => {
@@ -2116,13 +2066,20 @@ describe("context-tree IO service", () => {
       },
     });
 
+    // Decide against the caller's binding: the ref points at ALT_TREE_REPO, so
+    // it is recordable IO rather than a skip.
+    await evaluateContextTreeIoSessionEvents(app.db, {
+      organizationId: seed.organizationId,
+      windowDays: 7,
+      contextTreeBinding: { repo: ALT_TREE_REPO, branch: "main" },
+    });
     const summary = await buildContextTreeIoSummary(app.db, seed.organizationId, 7, [], undefined, {
       contextTreeBinding: { repo: ALT_TREE_REPO, branch: "main" },
       timing: (name) => timings.push(name),
     });
 
     expect(summary.skipped.totalEventCount).toBe(0);
-    expect(timings).toContain("io_skipped_scan");
+    expect(timings).toContain("io_skipped_rows_query");
     expect(timings).not.toContain("io_skipped_binding");
   });
 

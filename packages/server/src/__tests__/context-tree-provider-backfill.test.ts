@@ -169,7 +169,10 @@ describe("Context Tree provider backfill migration", () => {
         updatedAt: organizationSettings.updatedAt,
       })
       .from(organizationSettings)
-      .where(eq(organizationSettings.namespace, "context_tree"));
+      .where(eq(organizationSettings.namespace, "context_tree"))
+      // The migration UPDATEs some rows, so a second SELECT can return them in
+      // a different heap order; both runs are compared as arrays below.
+      .orderBy(organizationSettings.organizationId);
     expect(firstRun).toHaveLength(fixtures.length);
     for (const row of firstRun) {
       const fixture = expected.get(row.organizationId);
@@ -194,7 +197,8 @@ describe("Context Tree provider backfill migration", () => {
         updatedAt: organizationSettings.updatedAt,
       })
       .from(organizationSettings)
-      .where(eq(organizationSettings.namespace, "context_tree"));
+      .where(eq(organizationSettings.namespace, "context_tree"))
+      .orderBy(organizationSettings.organizationId);
     expect(secondRun).toEqual(firstRun);
   });
 

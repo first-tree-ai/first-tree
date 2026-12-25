@@ -13,25 +13,76 @@ import {
   type ContextTreeWriteEvent,
   canonicalGitRepoUrl,
   classifyShellCommandIo,
+  contextTreeIoSkipReasonSchema,
   contextTreeIoSourceSchema,
   type SessionEvent,
   sessionEventSchema,
   type ToolFileRef,
   toolFileRefSchema,
 } from "@first-tree/shared";
-import { and, desc, eq, gte, inArray, lt, lte, or, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, lt, lte, or, type SQL, sql } from "drizzle-orm";
 import type { Database } from "../../db/connection.js";
+import { agentChatSessions } from "../../db/schema/agent-chat-sessions.js";
 import { agents } from "../../db/schema/agents.js";
 import { chatMembership } from "../../db/schema/chat-membership.js";
 import { chats } from "../../db/schema/chats.js";
 import { contextTreeIoEvents } from "../../db/schema/context-tree-io-events.js";
+import { contextTreeIoSkippedEvents } from "../../db/schema/context-tree-io-skipped-events.js";
 import { sessionEvents } from "../../db/schema/session-events.js";
 import { BadRequestError } from "../../errors.js";
 import { createLogger } from "../../observability/index.js";
-import { type TimingSink, timeSyncWithSink, timeWithSink } from "../../observability/timing.js";
+import { type TimingSink, timeWithSink } from "../../observability/timing.js";
+import { lockOrganizationForSettingsMutation } from "../settings/store.js";
 import { getOrgContextTreeBinding } from "./settings.js";
 
 const CONTEXT_TREE_IO_FEED_LIMIT = 50;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * JSONB key stamped on source rows retained by Reset cleanup. The read filter
+ * hides these rows permanently, even after the session is reactivated, until
+ * a rebind consumes them. No schema change is needed: `session_events.payload`
+ * is already a JSONB column.
+ */
+export const RETAINED_SOURCE_HIDDEN_KEY = "_retainedSourceHidden";
+
+function jsonbExtractTextSql(value: SQL | typeof sessionEvents.payload, key: string): SQL {
+  return sql`COALESCE(jsonb_extract_path_text(${value}, ${key}::text), '')`;
+}
+
+export function retainedSourceHiddenFilterSql(payload: SQL | typeof sessionEvents.payload): SQL {
+  return sql`${jsonbExtractTextSql(payload, RETAINED_SOURCE_HIDDEN_KEY)} = 'true'`;
+}
+/** Max snapshot window; background evaluation never looks further back. */
+export const CONTEXT_TREE_IO_BACKFILL_WINDOW_DAYS = 30;
+const CONTEXT_TREE_IO_BACKFILL_BATCH_SIZE = 100;
+const CONTEXT_TREE_IO_BACKFILL_MAX_BATCHES_PER_ORGANIZATION = 2;
+const CONTEXT_TREE_IO_BACKFILL_MAX_ORGANIZATIONS_PER_RUN = 5;
+const CONTEXT_TREE_IO_BACKFILL_MAX_EVENTS_PER_RUN = 500;
+const PG_FOREIGN_KEY_VIOLATION = "23503";
+const SKIPPED_CHAT_FK = "context_tree_io_skipped_events_chat_id_chats_id_fk";
+/**
+ * Skip reasons a later Context Tree binding change can overturn. Cleanup
+ * retains these source session events so a rebind's skip-row invalidation can
+ * re-evaluate them; other skip reasons are final and their sources can be
+ * deleted with the session.
+ */
+const BINDING_DEPENDENT_SKIP_REASONS: ContextTreeIoSkipReason[] = [
+  "no_org_context_tree_binding",
+  "ref_repo_mismatch",
+  "chat_not_in_org",
+];
+
+/**
+ * Skip reasons whose source session event must be kept for a later re-judge
+ * when the Context Tree binding is initialized or changed. Unlike
+ * `BINDING_DEPENDENT_SKIP_REASONS`, `chat_not_in_org` is terminal here: no
+ * binding change can make an event from another organization recordable.
+ */
+export const RETAINED_SOURCE_SKIP_REASONS: ContextTreeIoSkipReason[] = [
+  "no_org_context_tree_binding",
+  "ref_repo_mismatch",
+];
+
 // Grep/Glob count as reads at the granularity their refs carry: the client
 // emits one directory-level ref for the explicit search root, never one ref
 // per matched file (see the client's TREE_SEARCH_TOOL_NAMES).
@@ -53,7 +104,7 @@ const OPENCODE_READ_TOOLS = new Set(["read", "grep", "glob"]);
 const OPENCODE_WRITE_TOOLS = new Set(["edit", "write", "patch"]);
 const PI_READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const PI_WRITE_TOOLS = new Set(["write", "edit"]);
-const CONTEXT_TREE_IO_TOOL_NAMES = [
+export const CONTEXT_TREE_IO_TOOL_NAMES = [
   "Bash",
   "Edit",
   "Glob",
@@ -84,13 +135,18 @@ export type ContextTreeIoViewer = {
   memberId: string;
 };
 
-type ContextTreeIoBinding = {
+export type ContextTreeIoBinding = {
   repo?: string | null;
   branch?: string | null;
 };
 
 export type ContextTreeIoSummaryOptions = {
   timing?: TimingSink;
+  /**
+   * Evaluate undecided events in this window before reading (direct callers
+   * and tests). Snapshot GETs pass `false` and rely on the background task
+   * instead, so their read path stays side-effect free.
+   */
   backfillSessionEvents?: boolean;
   contextTreeBinding?: ContextTreeIoBinding;
 };
@@ -132,11 +188,6 @@ type NormalizedFileRefRecord = {
   derivation: EventIoDerivation;
 };
 
-type ContextTreeIoCandidateAgent = {
-  agentId: string;
-  runtimeProvider: string;
-};
-
 export type ContextTreeIoDecision =
   | {
       recordable: true;
@@ -166,16 +217,6 @@ type InternalContextTreeIoDecision =
   | {
       recordable: false;
       reason: ContextTreeIoSkipReason;
-    };
-
-type SkippedDecisionFastPath =
-  | {
-      handled: true;
-      decision: ContextTreeIoDecision;
-      toolName: string | null;
-    }
-  | {
-      handled: false;
     };
 
 function normalizeTargetPath(rawPath: string, targetKind: ContextTreeIoTargetKind): string | null {
@@ -225,58 +266,226 @@ function recordFromUnknown(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-function skippedDecisionFastPathForNoRefs(
-  kind: string,
-  payload: unknown,
-  runtimeProvider: string,
-  bindingRepo: string | null | undefined,
-): SkippedDecisionFastPath {
-  if (!bindingRepo) return { handled: false };
-  if (kind !== "tool_call") return { handled: false };
-
+/**
+ * JS mirror of the SQL candidate predicate below. Context Tree IO only ever
+ * evaluates `context_tree_usage` rows and completed tool calls that either
+ * name a known IO tool or carry file refs. Live writes use this so they don't
+ * persist skip rows for unrelated events (`assistant_text`, `TodoWrite`, ...).
+ */
+function isContextTreeIoCandidate(kind: string, payload: unknown): boolean {
+  if (kind === "context_tree_usage") return true;
+  if (kind !== "tool_call") return false;
   const record = recordFromUnknown(payload);
-  if (!record) return { handled: false };
-  const toolName = typeof record.name === "string" ? record.name : null;
-  if (typeof record.toolUseId !== "string" || !toolName) return { handled: false };
-  if (record.status !== "ok") {
-    return { handled: true, decision: { recordable: false, reason: "status_not_ok" }, toolName };
-  }
-  if ("toolFileRefs" in record) {
-    if (!Array.isArray(record.toolFileRefs)) return { handled: false };
-    if (record.toolFileRefs.length > 0) return { handled: false };
-  }
+  if (!record || record.status !== "ok") return false;
+  if (typeof record.name === "string" && CONTEXT_TREE_IO_TOOL_NAMES.includes(record.name)) return true;
+  return Array.isArray(record.toolFileRefs) && record.toolFileRefs.length > 0;
+}
 
-  if (runtimeProvider === "codex" && toolName === "file_change") {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (runtimeProvider === "cursor" && (CURSOR_READ_TOOLS.has(toolName) || CURSOR_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (runtimeProvider === "grok" && (GROK_READ_TOOLS.has(toolName) || GROK_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (runtimeProvider === "kimi-code" && (KIMI_READ_TOOLS.has(toolName) || KIMI_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (runtimeProvider === "opencode" && (OPENCODE_READ_TOOLS.has(toolName) || OPENCODE_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (runtimeProvider === "pi" && (PI_READ_TOOLS.has(toolName) || PI_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (isClaudeRuntime(runtimeProvider) && (CLAUDE_READ_TOOLS.has(toolName) || CLAUDE_WRITE_TOOLS.has(toolName))) {
-    return { handled: true, decision: { recordable: false, reason: "no_tool_file_refs" }, toolName };
-  }
-  if (isShellTool(runtimeProvider, toolName)) {
-    const args = recordFromUnknown(record.args);
-    const command = typeof args?.command === "string" ? args.command : null;
-    const classification = command ? classifyShellCommandIo(command) : null;
-    const reason =
-      classification?.supported && classification.action === "read" ? "no_tool_file_refs" : "unsupported_shell_command";
-    return { handled: true, decision: { recordable: false, reason }, toolName };
-  }
+export function contextTreeIoCandidateSql(): SQL {
+  return sql`(
+    ${sessionEvents.kind} = 'context_tree_usage'
+    OR (
+      ${sessionEvents.kind} = 'tool_call'
+      AND ${sessionEvents.payload}->>'status' = 'ok'
+      AND (
+        ${inArray(sql<string>`${sessionEvents.payload}->>'name'`, CONTEXT_TREE_IO_TOOL_NAMES)}
+        OR CASE
+          WHEN jsonb_typeof(${sessionEvents.payload}->'toolFileRefs') = 'array'
+          THEN jsonb_array_length(${sessionEvents.payload}->'toolFileRefs')
+          ELSE 0
+        END > 0
+      )
+    )
+  )`;
+}
 
-  return { handled: true, decision: { recordable: false, reason: "unsupported_tool" }, toolName };
+/** An event is decided once: it has an `io_events` row or a skipped row. */
+export function pendingEvaluationSql(): SQL {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM context_tree_io_events existing
+    WHERE existing.source_session_event_id = ${sessionEvents.id}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM context_tree_io_skipped_events skipped
+    WHERE skipped.source_session_event_id = ${sessionEvents.id}
+  )`;
+}
+
+function retainedPendingIoExistsSql(eventId: SQL | typeof sessionEvents.id): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM ${contextTreeIoSkippedEvents}
+    WHERE ${contextTreeIoSkippedEvents.sourceSessionEventId} = ${eventId}
+      AND ${inArray(contextTreeIoSkippedEvents.reason, RETAINED_SOURCE_SKIP_REASONS)}
+  )`;
+}
+
+/**
+ * The session `(agentId, chatId)` is evicted. Shared by the read filter and
+ * the binding-change re-judge split so "retained rows" has one definition:
+ * only evicted sessions hide and consume retained sources.
+ */
+function evictedSessionExistsSql(
+  agentId: SQL | typeof sessionEvents.agentId,
+  chatId: SQL | typeof sessionEvents.chatId,
+): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM ${agentChatSessions}
+    WHERE ${agentChatSessions.agentId} = ${agentId}
+      AND ${agentChatSessions.chatId} = ${chatId}
+      AND ${agentChatSessions.state} = 'evicted'
+  )`;
+}
+
+/**
+ * Read-side filter: an evicted session's `session_events` row backed by a
+ * re-judgeable skip is retained for a later re-judge, but must stay invisible
+ * on every read surface (events, speaker feed, Context Tree usage) so Reset
+ * never leaves old history visible. Live sessions keep every row visible.
+ */
+export function retainedPendingIoFilterSql(
+  eventId: SQL | typeof sessionEvents.id = sessionEvents.id,
+  agentId: SQL | typeof sessionEvents.agentId = sessionEvents.agentId,
+  chatId: SQL | typeof sessionEvents.chatId = sessionEvents.chatId,
+  payload: SQL | typeof sessionEvents.payload = sessionEvents.payload,
+): SQL {
+  return sql`NOT (
+    ${retainedSourceHiddenFilterSql(payload)}
+    OR (
+      ${retainedPendingIoExistsSql(eventId)}
+      AND ${evictedSessionExistsSql(agentId, chatId)}
+    )
+  )`;
+}
+
+/**
+ * Cleanup-side predicate: the same re-judgeable-skip check used by
+ * `retainedPendingIoFilterSql`, without the evicted-session gate because
+ * cleanup itself only runs on evicted sessions.
+ */
+export function retainedPendingIoRetentionSql(eventId: SQL | typeof sessionEvents.id = sessionEvents.id): SQL {
+  return retainedPendingIoExistsSql(eventId);
+}
+
+function buildContextTreeIoEventRows(input: {
+  organizationId: string;
+  agentId: string;
+  chatId: string;
+  runtimeProvider: string;
+  sessionEventId: string;
+  createdAt: Date;
+  decision: Extract<InternalContextTreeIoDecision, { recordable: true }>;
+}): Array<typeof contextTreeIoEvents.$inferInsert> {
+  return input.decision.refs.map(({ normalized, sourceIndex, derivation }) => ({
+    id: `${input.sessionEventId}:${sourceIndex}`,
+    organizationId: input.organizationId,
+    agentId: input.agentId,
+    chatId: input.chatId,
+    sourceSessionEventId: input.sessionEventId,
+    sourceIndex,
+    runtimeProvider: input.runtimeProvider,
+    action: derivation.action,
+    source: derivation.source,
+    treeRepoUrl: normalized.treeRepoUrl,
+    treeBranch: normalized.treeBranch,
+    targetKind: normalized.targetKind,
+    targetPath: normalized.targetPath,
+    metadata: normalized.metadata,
+    createdAt: input.createdAt,
+  }));
+}
+
+function buildContextTreeIoSkippedRow(input: {
+  organizationId: string;
+  agentId: string;
+  chatId: string | null;
+  runtimeProvider: string;
+  sessionEventId: string;
+  createdAt: Date;
+  reason: ContextTreeIoSkipReason;
+  toolName: string | null;
+  decidedAt?: Date;
+}): typeof contextTreeIoSkippedEvents.$inferInsert {
+  return {
+    sourceSessionEventId: input.sessionEventId,
+    organizationId: input.organizationId,
+    agentId: input.agentId,
+    chatId: input.chatId,
+    runtimeProvider: input.runtimeProvider,
+    toolName: input.toolName,
+    reason: input.reason,
+    eventCreatedAt: input.createdAt,
+    ...(input.decidedAt ? { decidedAt: input.decidedAt } : {}),
+  };
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function postgresErrorField(error: unknown, field: "code" | "constraint" | "constraint_name"): string | undefined {
+  // postgres-js surfaces `code`/`constraint_name` on the error, but a driver
+  // or wrapper change could nest it under `cause`; walk the chain like the
+  // existing identity services do.
+  const visited = new Set<object>();
+  let current: unknown = error;
+  while (current && typeof current === "object" && !visited.has(current)) {
+    visited.add(current);
+    const value = Reflect.get(current, field);
+    if (typeof value === "string") return value;
+    current = Reflect.get(current, "cause");
+  }
+  return undefined;
+}
+
+/**
+ * True only for the skipped table's dangling `chat_id` FK violation. Other
+ * 23503s (e.g. a removed agent) must keep propagating.
+ */
+function isSkippedChatForeignKeyViolation(error: unknown): boolean {
+  if (postgresErrorField(error, "code") !== PG_FOREIGN_KEY_VIOLATION) return false;
+  return (postgresErrorField(error, "constraint_name") ?? postgresErrorField(error, "constraint")) === SKIPPED_CHAT_FK;
+}
+
+/**
+ * Persist one skipped decision on the live write path.
+ *
+ * The live hot path cannot pre-check the chat row: that would restore the
+ * per-event chat query PERF-031 removed, for every event, to serve a case that
+ * only occurs when a chat is deleted mid-session. Instead the insert is
+ * attempted optimistically and, if and only if it fails on the `chat_id`
+ * foreign key, retried once without the reference — mirroring what the
+ * background evaluator already does with `existingChats`. Any other error
+ * propagates to the caller's non-fatal warn path.
+ */
+async function insertSkippedRowDroppingMissingChat(
+  db: Database,
+  row: typeof contextTreeIoSkippedEvents.$inferInsert,
+): Promise<void> {
+  if (row.chatId === null) {
+    await db
+      .insert(contextTreeIoSkippedEvents)
+      .values(row)
+      .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+    return;
+  }
+  try {
+    // A nested transaction is a savepoint when `db` is already a transaction:
+    // a dangling-chat FK violation rolls back only this insert so the
+    // enclosing binding-lock transaction stays usable.
+    await db.transaction(async (savepoint) => {
+      await savepoint
+        .insert(contextTreeIoSkippedEvents)
+        .values(row)
+        .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+    });
+  } catch (error) {
+    if (!isSkippedChatForeignKeyViolation(error)) throw error;
+    await db
+      .insert(contextTreeIoSkippedEvents)
+      .values({ ...row, chatId: null })
+      .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+  }
 }
 
 function deriveEventIo(event: SessionEvent, runtimeProvider: string): EventIoDerivation | ContextTreeIoSkipReason {
@@ -448,29 +657,6 @@ function incrementCount(map: Map<string, number>, key: string): void {
   map.set(key, (map.get(key) ?? 0) + 1);
 }
 
-async function listContextTreeIoCandidateAgents(
-  db: Database,
-  organizationId: string,
-  timing: TimingSink | undefined,
-  stage: string,
-): Promise<ContextTreeIoCandidateAgent[]> {
-  const rows = await timeWithSink(
-    timing,
-    `${stage}_agents`,
-    () =>
-      db
-        .select({
-          agentId: agents.uuid,
-          runtimeProvider: agents.runtimeProvider,
-        })
-        .from(agents)
-        .where(eq(agents.organizationId, organizationId)),
-    { organizationId },
-  );
-  timing?.(`${stage}_agents_rows`, 0, { agentCount: rows.length });
-  return rows;
-}
-
 function sortedCountEntries(
   map: Map<string, number>,
   keyName: "runtimeProvider" | "toolName",
@@ -505,59 +691,22 @@ export async function summarizeContextTreeIoSkippedEvents(
   windowDays: number,
   options: ContextTreeIoSummaryOptions = {},
 ): Promise<ContextTreeIoSkipSummary> {
+  // Read-only: skipped decisions are persisted by the background evaluator
+  // (`evaluateContextTreeIoSessionEvents`). This never scans session_events.
   const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
-  const binding =
-    options.contextTreeBinding ??
-    (await timeWithSink(options.timing, "io_skipped_binding", () => getOrgContextTreeBinding(db, organizationId), {
-      organizationId,
-    })) ??
-    {};
-  const bindingBranch = binding.branch ?? "main";
-  const candidateAgents = await listContextTreeIoCandidateAgents(db, organizationId, options.timing, "io_skipped");
-  const runtimeProviderByAgent = new Map(candidateAgents.map((agent) => [agent.agentId, agent.runtimeProvider]));
-  if (candidateAgents.length === 0) {
-    options.timing?.("io_skipped_rows", 0, { rowCount: 0 });
-    return { windowDays, totalEventCount: 0, reasons: [] };
-  }
-  const rows = await timeWithSink(options.timing, "io_skipped_scan", () =>
+  const rows = await timeWithSink(options.timing, "io_skipped_rows_query", () =>
     db
       .select({
-        id: sessionEvents.id,
-        agentId: sessionEvents.agentId,
-        chatId: sessionEvents.chatId,
-        kind: sessionEvents.kind,
-        payload: sessionEvents.payload,
-        chatOrganizationId: chats.organizationId,
+        reason: contextTreeIoSkippedEvents.reason,
+        agentId: contextTreeIoSkippedEvents.agentId,
+        runtimeProvider: contextTreeIoSkippedEvents.runtimeProvider,
+        toolName: contextTreeIoSkippedEvents.toolName,
       })
-      .from(sessionEvents)
-      .leftJoin(chats, eq(chats.id, sessionEvents.chatId))
+      .from(contextTreeIoSkippedEvents)
       .where(
         and(
-          inArray(
-            sessionEvents.agentId,
-            candidateAgents.map((agent) => agent.agentId),
-          ),
-          gte(sessionEvents.createdAt, since),
-          or(
-            eq(sessionEvents.kind, "context_tree_usage"),
-            and(
-              eq(sessionEvents.kind, "tool_call"),
-              sql`${sessionEvents.payload}->>'status' = 'ok'`,
-              or(
-                inArray(sql<string>`${sessionEvents.payload}->>'name'`, CONTEXT_TREE_IO_TOOL_NAMES),
-                sql`CASE
-                  WHEN jsonb_typeof(${sessionEvents.payload}->'toolFileRefs') = 'array'
-                  THEN jsonb_array_length(${sessionEvents.payload}->'toolFileRefs')
-                  ELSE 0
-                END > 0`,
-              ),
-            ),
-          ),
-          sql`NOT EXISTS (
-            SELECT 1
-            FROM context_tree_io_events existing
-            WHERE existing.source_session_event_id = ${sessionEvents.id}
-          )`,
+          eq(contextTreeIoSkippedEvents.organizationId, organizationId),
+          gte(contextTreeIoSkippedEvents.eventCreatedAt, since),
         ),
       ),
   );
@@ -572,15 +721,9 @@ export async function summarizeContextTreeIoSkippedEvents(
       toolNames: Map<string, number>;
     }
   >();
-
-  const recordSkippedDecision = (
-    decision: ContextTreeIoDecision,
-    row: (typeof rows)[number],
-    toolName: string | null,
-  ): void => {
-    if (decision.recordable) return;
-
-    const bucket = byReason.get(decision.reason) ?? {
+  for (const row of rows) {
+    const reason = contextTreeIoSkipReasonSchema.parse(row.reason);
+    const bucket = byReason.get(reason) ?? {
       eventCount: 0,
       agentIds: new Set<string>(),
       runtimeProviders: new Map<string, number>(),
@@ -588,44 +731,10 @@ export async function summarizeContextTreeIoSkippedEvents(
     };
     bucket.eventCount += 1;
     bucket.agentIds.add(row.agentId);
-    incrementCount(bucket.runtimeProviders, runtimeProviderByAgent.get(row.agentId) ?? "unknown");
-    if (toolName) incrementCount(bucket.toolNames, toolName);
-    byReason.set(decision.reason, bucket);
-  };
-
-  let fastPathRows = 0;
-  let slowPathRows = 0;
-  timeSyncWithSink(
-    options.timing,
-    "io_skipped_decide",
-    () => {
-      for (const row of rows) {
-        const runtimeProvider = runtimeProviderByAgent.get(row.agentId) ?? "unknown";
-        const fastPath = skippedDecisionFastPathForNoRefs(row.kind, row.payload, runtimeProvider, binding.repo);
-        if (fastPath.handled) {
-          fastPathRows += 1;
-          recordSkippedDecision(fastPath.decision, row, fastPath.toolName);
-          continue;
-        }
-        slowPathRows += 1;
-        const parsed = sessionEventSchema.safeParse({ kind: row.kind, payload: row.payload });
-        const event = parsed.success ? parsed.data : null;
-        const decision = event
-          ? buildContextTreeIoDecision({
-              event,
-              runtimeProvider,
-              bindingRepo: binding.repo,
-              bindingBranch,
-              chatInOrg: row.chatOrganizationId === organizationId,
-            })
-          : ({ recordable: false, reason: "event_kind_not_io" } as const);
-        recordSkippedDecision(decision, row, event ? toolNameOf(event) : null);
-      }
-    },
-    { rowCount: rows.length },
-  );
-  options.timing?.("io_skipped_decide_fast_rows", 0, { rowCount: fastPathRows });
-  options.timing?.("io_skipped_decide_slow_rows", 0, { rowCount: slowPathRows });
+    incrementCount(bucket.runtimeProviders, row.runtimeProvider);
+    if (row.toolName) incrementCount(bucket.toolNames, row.toolName);
+    byReason.set(reason, bucket);
+  }
 
   const reasons = [...byReason.entries()]
     .sort(
@@ -652,100 +761,364 @@ export async function summarizeContextTreeIoSkippedEvents(
   };
 }
 
-export async function recordFromSessionEvent(db: Database, input: RecordContextTreeIoInput): Promise<void> {
-  const binding: ContextTreeIoBinding = (await getOrgContextTreeBinding(db, input.organizationId)) ?? {};
-  const bindingBranch = binding.branch ?? "main";
-
-  const event = sessionEventSchema.parse({ kind: input.sessionEvent.kind, payload: input.sessionEvent.payload });
-  const decision = buildContextTreeIoDecision({
-    event,
-    runtimeProvider: input.runtimeProvider,
-    bindingRepo: binding.repo,
-    bindingBranch,
+/**
+ * Persist Context Tree IO decisions under the organization settings lock.
+ * Reads the current binding once inside the lock. When `binding` is supplied
+ * (a caller-preloaded value) it is compared against the current binding and
+ * the write is dropped if the binding moved; binding mutations take the same
+ * lock and clear the org's skip rows, so a stale decision cannot land after
+ * a rebind commits.
+ */
+async function writeUnderContextTreeBindingLock(
+  db: Database,
+  organizationId: string,
+  binding: ContextTreeIoBinding | null,
+  write: (txDb: Database, currentBinding: ContextTreeIoBinding) => Promise<void>,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const txDb = tx as unknown as Database;
+    await lockOrganizationForSettingsMutation(txDb, organizationId);
+    const currentBinding: ContextTreeIoBinding = (await getOrgContextTreeBinding(txDb, organizationId)) ?? {};
+    if (binding !== null && !sameContextTreeIoBinding(binding, currentBinding)) return false;
+    await write(txDb, currentBinding);
+    return true;
   });
-  if (!decision.recordable) {
-    log.debug(
-      {
-        reason: decision.reason,
-        organizationId: input.organizationId,
-        agentId: input.agentId,
-        chatId: input.chatId,
-        sessionEventId: input.sessionEvent.id,
-        runtimeProvider: input.runtimeProvider,
-        eventKind: event.kind,
-        toolName: toolNameOf(event),
-      },
-      "context tree io event skipped",
-    );
-    return;
-  }
-
-  const [chat] = await db
-    .select({ id: chats.id })
-    .from(chats)
-    .where(and(eq(chats.id, input.chatId), eq(chats.organizationId, input.organizationId)))
-    .limit(1);
-  if (!chat) {
-    log.debug(
-      {
-        reason: "chat_not_in_org",
-        organizationId: input.organizationId,
-        agentId: input.agentId,
-        chatId: input.chatId,
-        sessionEventId: input.sessionEvent.id,
-        runtimeProvider: input.runtimeProvider,
-        eventKind: event.kind,
-        toolName: toolNameOf(event),
-      },
-      "context tree io event skipped",
-    );
-    return;
-  }
-
-  const createdAt = new Date(input.sessionEvent.createdAt);
-  const rows = [];
-  for (const { normalized, sourceIndex, derivation } of decision.refs) {
-    rows.push({
-      id: `${input.sessionEvent.id}:${sourceIndex}`,
-      organizationId: input.organizationId,
-      agentId: input.agentId,
-      chatId: input.chatId,
-      sourceSessionEventId: input.sessionEvent.id,
-      sourceIndex,
-      runtimeProvider: input.runtimeProvider,
-      action: derivation.action,
-      source: derivation.source,
-      treeRepoUrl: normalized.treeRepoUrl,
-      treeBranch: normalized.treeBranch,
-      targetKind: normalized.targetKind,
-      targetPath: normalized.targetPath,
-      metadata: normalized.metadata,
-      createdAt,
-    });
-  }
-
-  if (rows.length === 0) return;
-  await db
-    .insert(contextTreeIoEvents)
-    .values(rows)
-    .onConflictDoNothing({
-      target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
-    });
 }
 
-async function backfillContextTreeIoSessionEvents(
+/**
+ * Evaluate one session event for Context Tree IO and persist the decision:
+ * `context_tree_io_events` rows when recordable, one skipped row otherwise.
+ *
+ * Non-candidates return before taking the org lock or reading settings. For
+ * candidates the binding is read exactly once, inside the write transaction;
+ * a caller-supplied `contextTreeBinding` is compared against that current
+ * value and the write is dropped if the binding moved.
+ */
+export async function recordFromSessionEvent(
+  db: Database,
+  input: RecordContextTreeIoInput & { contextTreeBinding?: ContextTreeIoBinding },
+): Promise<void> {
+  if (!isContextTreeIoCandidate(input.sessionEvent.kind, input.sessionEvent.payload)) return;
+
+  const parsed = sessionEventSchema.safeParse({ kind: input.sessionEvent.kind, payload: input.sessionEvent.payload });
+  const event = parsed.success ? parsed.data : null;
+  const toolName = event ? toolNameOf(event) : null;
+  const createdAt = new Date(input.sessionEvent.createdAt);
+
+  let skipReason: ContextTreeIoSkipReason | null = null;
+  const persisted = await writeUnderContextTreeBindingLock(
+    db,
+    input.organizationId,
+    input.contextTreeBinding ?? null,
+    async (txDb, currentBinding) => {
+      const decisionBinding = input.contextTreeBinding ?? currentBinding;
+      const bindingBranch = decisionBinding.branch ?? "main";
+      const decision: InternalContextTreeIoDecision = event
+        ? buildContextTreeIoDecision({
+            event,
+            runtimeProvider: input.runtimeProvider,
+            bindingRepo: decisionBinding.repo,
+            bindingBranch,
+          })
+        : { recordable: false, reason: "event_kind_not_io" };
+
+      if (!decision.recordable) {
+        skipReason = decision.reason;
+        await insertSkippedRowDroppingMissingChat(
+          txDb,
+          buildContextTreeIoSkippedRow({
+            organizationId: input.organizationId,
+            agentId: input.agentId,
+            chatId: input.chatId,
+            runtimeProvider: input.runtimeProvider,
+            sessionEventId: input.sessionEvent.id,
+            createdAt,
+            reason: decision.reason,
+            toolName,
+          }),
+        );
+        return;
+      }
+
+      const [chat] = await txDb
+        .select({ id: chats.id })
+        .from(chats)
+        .where(and(eq(chats.id, input.chatId), eq(chats.organizationId, input.organizationId)))
+        .limit(1);
+      if (!chat) {
+        // The chat is gone or belongs to another organization. Persist the
+        // decision without a chat reference so the event is decided once and
+        // stops being re-evaluated; `io_events.chat_id` cannot hold it.
+        await insertSkippedRowDroppingMissingChat(
+          txDb,
+          buildContextTreeIoSkippedRow({
+            organizationId: input.organizationId,
+            agentId: input.agentId,
+            chatId: null,
+            runtimeProvider: input.runtimeProvider,
+            sessionEventId: input.sessionEvent.id,
+            createdAt,
+            reason: "chat_not_in_org",
+            toolName,
+          }),
+        );
+        return;
+      }
+
+      const rows = buildContextTreeIoEventRows({
+        organizationId: input.organizationId,
+        agentId: input.agentId,
+        chatId: input.chatId,
+        runtimeProvider: input.runtimeProvider,
+        sessionEventId: input.sessionEvent.id,
+        createdAt,
+        decision,
+      });
+      if (rows.length === 0) return;
+      await txDb
+        .insert(contextTreeIoEvents)
+        .values(rows)
+        .onConflictDoNothing({
+          target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
+        });
+    },
+  );
+
+  if (persisted && skipReason) {
+    log.debug(
+      {
+        reason: skipReason,
+        organizationId: input.organizationId,
+        agentId: input.agentId,
+        chatId: input.chatId,
+        sessionEventId: input.sessionEvent.id,
+        runtimeProvider: input.runtimeProvider,
+        eventKind: input.sessionEvent.kind,
+        toolName,
+      },
+      "context tree io event skipped",
+    );
+  }
+}
+
+export type ContextTreeIoEvaluationResult = {
+  /** Organizations the run visited (bounded by `maxOrganizations`). */
+  organizationsVisited: number;
+  evaluatedEvents: number;
+  recordedEvents: number;
+  skippedEvents: number;
+  /** True when a bound stopped the run before every visited org was drained. */
+  truncated: boolean;
+  /**
+   * Where the next run should resume organization discovery; `null` means the
+   * candidate list was exhausted. Fairness only — never correctness.
+   */
+  nextOrganizationPageAfter: string | null;
+};
+
+type ContextTreeIoEvaluationCandidate = {
+  id: string;
+  agentId: string;
+  chatId: string;
+  createdAt: Date;
+  runtimeProvider: string;
+  /** Parsed row; null when the stored payload violates sessionEventSchema. */
+  event: SessionEvent | null;
+};
+
+/**
+ * Bounded, resumable Context Tree IO evaluation — replaces the per-GET
+ * backfill. Every tick starts from durable, undecided state (events that have
+ * neither an `io_events` row nor a skipped row), so it needs no cursor and is
+ * safe to run on every server instance: `ON CONFLICT DO NOTHING` on both
+ * inserts makes a duplicate evaluation across instances a no-op.
+ *
+ * Bounds: at most `maxOrganizations` (default 5) organizations, `maxEvents`
+ * (default 500) events per run, and `maxBatchesPerOrganization` (default 2)
+ * batches of `batchSize` (default 100) inside one organization, yielding to
+ * the event loop between batches. Hitting a bound returns; the next tick
+ * continues from whatever is still undecided in the database.
+ *
+ * Every session_events read is bounded: `windowDays` (default 30, the largest
+ * snapshot window) plus `LIMIT batchSize` per organization. Organization
+ * discovery never reads session_events at all.
+ */
+export async function evaluateContextTreeIoSessionEvents(
+  db: Database,
+  options: {
+    batchSize?: number;
+    maxBatchesPerOrganization?: number;
+    maxOrganizations?: number;
+    maxEvents?: number;
+    windowDays?: number;
+    /** Restrict the run to one organization (direct callers, tests). */
+    organizationId?: string;
+    /**
+     * Resume candidate-organization discovery after this organization id (the
+     * previous run's `nextOrganizationPageAfter`). `null` starts from the
+     * beginning. Fairness only: pending work is always re-derived from the
+     * database, so a lost or duplicated cursor cannot lose a decision.
+     */
+    organizationPageAfter?: string | null;
+    /**
+     * Binding to decide against instead of re-reading settings. Direct
+     * callers that already resolved a binding pass it so decisions match the
+     * read they are about to perform.
+     */
+    contextTreeBinding?: ContextTreeIoBinding;
+    /** Restrict candidate selection to one agent (session cleanup path). */
+    agentId?: string;
+    /** Restrict candidate selection to one chat (session cleanup path). */
+    chatId?: string;
+    /**
+     * Classify candidates with this provider instead of
+     * `agents.runtime_provider` (runtime-switch cleanup evaluates events
+     * emitted by the old provider after the agent row already switched).
+     */
+    runtimeProvider?: string;
+    now?: Date;
+    timing?: TimingSink;
+  } = {},
+): Promise<ContextTreeIoEvaluationResult> {
+  const batchSize = Math.max(1, options.batchSize ?? CONTEXT_TREE_IO_BACKFILL_BATCH_SIZE);
+  const maxBatchesPerOrganization = Math.max(
+    1,
+    options.maxBatchesPerOrganization ?? CONTEXT_TREE_IO_BACKFILL_MAX_BATCHES_PER_ORGANIZATION,
+  );
+  const maxOrganizations = Math.max(0, options.maxOrganizations ?? CONTEXT_TREE_IO_BACKFILL_MAX_ORGANIZATIONS_PER_RUN);
+  const maxEvents = Math.max(0, options.maxEvents ?? CONTEXT_TREE_IO_BACKFILL_MAX_EVENTS_PER_RUN);
+  const windowDays = options.windowDays ?? CONTEXT_TREE_IO_BACKFILL_WINDOW_DAYS;
+  const since = new Date((options.now ?? new Date()).getTime() - windowDays * DAY_MS);
+  const result: ContextTreeIoEvaluationResult = {
+    organizationsVisited: 0,
+    evaluatedEvents: 0,
+    recordedEvents: 0,
+    skippedEvents: 0,
+    truncated: false,
+    nextOrganizationPageAfter: null,
+  };
+  if (maxEvents <= 0 || maxOrganizations <= 0) return result;
+
+  const organizationPage = options.organizationId
+    ? { organizationIds: [options.organizationId], nextCursor: null }
+    : await selectCandidateOrganizationPage(
+        db,
+        options.organizationPageAfter ?? null,
+        maxOrganizations,
+        options.timing,
+      );
+  const pendingOrganizations = organizationPage.organizationIds;
+  const pageHasMoreOrganizations = organizationPage.nextCursor !== null;
+  // Resume after the last organization this run actually looked at while
+  // there are still later organizations (or a next page) to visit, so a run
+  // cut short inside one org's backlog does not starve them. When the last
+  // organization of a terminal page is cut short there is nothing later to
+  // visit: returning its own ID would make the next tick fetch an empty page
+  // and waste a full interval, so restart from the top instead.
+  let resumeAfter: string | null = null;
+
+  if (pageHasMoreOrganizations) {
+    // A full page means candidate organizations are left for the next tick.
+    result.truncated = true;
+  }
+  for (let index = 0; index < pendingOrganizations.length; index++) {
+    const organizationId = pendingOrganizations[index];
+    if (!organizationId) continue;
+    const hasLaterOrganizations = index + 1 < pendingOrganizations.length || pageHasMoreOrganizations;
+    result.organizationsVisited += 1;
+    resumeAfter = organizationId;
+    const binding: ContextTreeIoBinding =
+      options.contextTreeBinding ?? (await getOrgContextTreeBinding(db, organizationId)) ?? {};
+    for (let batch = 0; batch < maxBatchesPerOrganization; batch++) {
+      const remaining = maxEvents - result.evaluatedEvents;
+      if (remaining <= 0) {
+        result.truncated = true;
+        result.nextOrganizationPageAfter = hasLaterOrganizations ? organizationId : null;
+        return result;
+      }
+      const limit = Math.min(batchSize, remaining);
+      const candidates = await selectPendingCandidates(db, organizationId, since, limit, options.timing, {
+        ...(options.agentId ? { agentId: options.agentId } : {}),
+        ...(options.chatId ? { chatId: options.chatId } : {}),
+        ...(options.runtimeProvider ? { runtimeProvider: options.runtimeProvider } : {}),
+      });
+      if (candidates.length === 0) break;
+      // Yield before the writes so a backlog never monopolizes one tick.
+      await yieldToEventLoop();
+      const evaluated = await evaluateCandidateBatch(db, organizationId, binding, candidates, options.now);
+      if (evaluated.discarded) break;
+      result.evaluatedEvents += candidates.length;
+      result.recordedEvents += evaluated.recordedEvents;
+      result.skippedEvents += evaluated.skippedEvents;
+      if (candidates.length < limit) break;
+      if (batch + 1 >= maxBatchesPerOrganization) {
+        result.truncated = true;
+        result.nextOrganizationPageAfter = hasLaterOrganizations ? organizationId : null;
+        return result;
+      }
+    }
+  }
+  result.nextOrganizationPageAfter = pageHasMoreOrganizations ? resumeAfter : null;
+  return result;
+}
+
+/**
+ * One page of candidate organizations, discovered without reading
+ * session_events.
+ *
+ * Discovery reads `agents` (one small, org-indexed table) with keyset
+ * pagination on `organization_id`, instead of running a whole-window
+ * `SELECT DISTINCT organization_id FROM session_events` join. The old shape
+ * made every 30s tick scan all IO candidates of the last 30 days — exactly the
+ * unbounded long run PERF-031 exists to remove. Whether an organization
+ * actually has pending work is decided afterwards by the per-organization
+ * bounded candidate query (`LIMIT batchSize`), so an org with nothing pending
+ * costs one indexed LIMIT query and no writes.
+ *
+ * The returned cursor is page-local: it only decides where the next tick
+ * starts. Correctness never depends on it (pending work is always re-derived
+ * from the database), so a restart or several instances only affect fairness.
+ */
+async function selectCandidateOrganizationPage(
+  db: Database,
+  afterOrganizationId: string | null,
+  limit: number,
+  timing: TimingSink | undefined,
+): Promise<{ organizationIds: string[]; nextCursor: string | null }> {
+  const run = () =>
+    db
+      .select({ organizationId: agents.organizationId })
+      .from(agents)
+      .where(afterOrganizationId === null ? undefined : gt(agents.organizationId, afterOrganizationId))
+      .groupBy(agents.organizationId)
+      .orderBy(agents.organizationId)
+      .limit(limit + 1);
+  const rows = await timeWithSink(timing, "io_eval_orgs", run);
+  const hasMore = rows.length > limit;
+  const organizationIds = rows.slice(0, limit).map((row) => row.organizationId);
+  return {
+    organizationIds,
+    nextCursor: hasMore ? (organizationIds.at(-1) ?? null) : null,
+  };
+}
+
+async function selectPendingCandidates(
   db: Database,
   organizationId: string,
   since: Date,
-  options: ContextTreeIoSummaryOptions = {},
-): Promise<void> {
-  const candidateAgents = await listContextTreeIoCandidateAgents(db, organizationId, options.timing, "io_backfill");
-  const runtimeProviderByAgent = new Map(candidateAgents.map((agent) => [agent.agentId, agent.runtimeProvider]));
-  if (candidateAgents.length === 0) {
-    options.timing?.("io_backfill_rows", 0, { rowCount: 0 });
-    return;
-  }
-  const rows = await timeWithSink(options.timing, "io_backfill_scan", () =>
+  limit: number,
+  timing: TimingSink | undefined,
+  scope: { agentId?: string; chatId?: string; runtimeProvider?: string } = {},
+): Promise<ContextTreeIoEvaluationCandidate[]> {
+  const filters = [
+    eq(agents.organizationId, organizationId),
+    gte(sessionEvents.createdAt, since),
+    contextTreeIoCandidateSql(),
+    pendingEvaluationSql(),
+  ];
+  if (scope.agentId) filters.push(eq(sessionEvents.agentId, scope.agentId));
+  if (scope.chatId) filters.push(eq(sessionEvents.chatId, scope.chatId));
+  const run = () =>
     db
       .select({
         id: sessionEvents.id,
@@ -754,64 +1127,391 @@ async function backfillContextTreeIoSessionEvents(
         kind: sessionEvents.kind,
         payload: sessionEvents.payload,
         createdAt: sessionEvents.createdAt,
+        runtimeProvider: agents.runtimeProvider,
       })
       .from(sessionEvents)
-      .where(
-        and(
-          inArray(
-            sessionEvents.agentId,
-            candidateAgents.map((agent) => agent.agentId),
-          ),
-          or(
-            eq(sessionEvents.kind, "context_tree_usage"),
-            and(
-              eq(sessionEvents.kind, "tool_call"),
-              sql`${sessionEvents.payload}->>'status' = 'ok'`,
-              sql`EXISTS (
-                SELECT 1
-                FROM jsonb_array_elements(
-                  CASE
-                    WHEN jsonb_typeof(${sessionEvents.payload}->'toolFileRefs') = 'array'
-                    THEN ${sessionEvents.payload}->'toolFileRefs'
-                    ELSE '[]'::jsonb
-                  END
-                ) AS ref
-                WHERE ref ? 'repoUrl' AND ref ? 'repoRelativePath'
-              )`,
-            ),
-          ),
-          gte(sessionEvents.createdAt, since),
-          sql`NOT EXISTS (
-            SELECT 1
-            FROM context_tree_io_events existing
-            WHERE existing.source_session_event_id = ${sessionEvents.id}
-          )`,
-        ),
-      ),
-  );
-  options.timing?.("io_backfill_rows", 0, { rowCount: rows.length });
+      .innerJoin(agents, eq(agents.uuid, sessionEvents.agentId))
+      .where(and(...filters))
+      // Oldest first so a long backlog drains forward instead of ping-ponging
+      // between the newest events.
+      .orderBy(sessionEvents.createdAt, sessionEvents.id)
+      .limit(limit);
+  const rows = await timeWithSink(timing, "io_eval_scan", run, { organizationId });
+  timing?.("io_eval_rows", 0, { rowCount: rows.length, organizationId });
+  return rows.map((row) => {
+    const parsed = sessionEventSchema.safeParse({ kind: row.kind, payload: row.payload });
+    return {
+      id: row.id,
+      agentId: row.agentId,
+      chatId: row.chatId,
+      createdAt: row.createdAt,
+      runtimeProvider: scope.runtimeProvider ?? row.runtimeProvider,
+      event: parsed.success ? parsed.data : null,
+    };
+  });
+}
 
-  await timeWithSink(
-    options.timing,
-    "io_backfill_record",
-    async () => {
-      for (const row of rows) {
-        await recordFromSessionEvent(db, {
+async function evaluateCandidateBatch(
+  db: Database,
+  organizationId: string,
+  binding: ContextTreeIoBinding,
+  candidates: ContextTreeIoEvaluationCandidate[],
+  now: Date | undefined,
+): Promise<{ recordedEvents: number; skippedEvents: number; discarded: boolean }> {
+  const bindingBranch = binding.branch ?? "main";
+  const chatIds = [...new Set(candidates.map((row) => row.chatId))];
+  const existingChats = new Set(
+    (await db.select({ id: chats.id }).from(chats).where(inArray(chats.id, chatIds))).map((row) => row.id),
+  );
+  const inOrgChats = new Set(
+    (
+      await db
+        .select({ id: chats.id })
+        .from(chats)
+        .where(and(eq(chats.organizationId, organizationId), inArray(chats.id, chatIds)))
+    ).map((row) => row.id),
+  );
+
+  const ioRows: Array<typeof contextTreeIoEvents.$inferInsert> = [];
+  const skippedRows: Array<typeof contextTreeIoSkippedEvents.$inferInsert> = [];
+  const decidedAt = now;
+  for (const row of candidates) {
+    const event = row.event;
+    const toolName = event ? toolNameOf(event) : null;
+    let reason: ContextTreeIoSkipReason | null = null;
+    let decision: InternalContextTreeIoDecision;
+    if (!event) {
+      decision = { recordable: false, reason: "event_kind_not_io" };
+    } else {
+      decision = buildContextTreeIoDecision({
+        event,
+        runtimeProvider: row.runtimeProvider,
+        bindingRepo: binding.repo,
+        bindingBranch,
+        chatInOrg: inOrgChats.has(row.chatId),
+      });
+    }
+    if (!decision.recordable) {
+      reason = decision.reason;
+      skippedRows.push(
+        buildContextTreeIoSkippedRow({
           organizationId,
           agentId: row.agentId,
-          chatId: row.chatId,
-          runtimeProvider: runtimeProviderByAgent.get(row.agentId) ?? "unknown",
-          sessionEvent: {
-            id: row.id,
-            kind: row.kind,
-            payload: row.payload,
-            createdAt: isoOrNull(row.createdAt) ?? new Date().toISOString(),
-          },
+          // A vanished chat has no row to reference; the decision is still
+          // persisted so the event never comes back for re-evaluation.
+          chatId: existingChats.has(row.chatId) ? row.chatId : null,
+          runtimeProvider: row.runtimeProvider,
+          sessionEventId: row.id,
+          createdAt: row.createdAt,
+          reason,
+          toolName,
+          decidedAt,
+        }),
+      );
+      continue;
+    }
+    ioRows.push(
+      ...buildContextTreeIoEventRows({
+        organizationId,
+        agentId: row.agentId,
+        chatId: row.chatId,
+        runtimeProvider: row.runtimeProvider,
+        sessionEventId: row.id,
+        createdAt: row.createdAt,
+        decision,
+      }),
+    );
+  }
+
+  if (skippedRows.length === 0 && ioRows.length === 0) {
+    return { recordedEvents: 0, skippedEvents: 0, discarded: false };
+  }
+
+  // Serialize with every settings mutation (putOrgSetting, initialize,
+  // delete) on the same organization lock. A rebind that committed after
+  // we loaded `binding` would have cleared the org's skip rows; letting this
+  // batch insert skips decided against the stale binding would mark those
+  // events decided forever. Re-read under the lock and drop the whole batch
+  // if the binding moved, so the events stay pending for the next tick.
+  const persisted = await writeUnderContextTreeBindingLock(db, organizationId, binding, async (txDb) => {
+    if (skippedRows.length > 0) {
+      await txDb
+        .insert(contextTreeIoSkippedEvents)
+        .values(skippedRows)
+        .onConflictDoNothing({ target: contextTreeIoSkippedEvents.sourceSessionEventId });
+    }
+    if (ioRows.length > 0) {
+      await txDb
+        .insert(contextTreeIoEvents)
+        .values(ioRows)
+        .onConflictDoNothing({
+          target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
         });
-      }
-    },
-    { rowCount: rows.length },
-  );
+    }
+  });
+  if (!persisted) {
+    return { recordedEvents: 0, skippedEvents: 0, discarded: true };
+  }
+  return { recordedEvents: ioRows.length, skippedEvents: skippedRows.length, discarded: false };
+}
+
+function sameContextTreeIoBinding(left: ContextTreeIoBinding, right: ContextTreeIoBinding): boolean {
+  const leftRepo = left.repo ? (canonicalGitRepoUrl(left.repo) ?? left.repo) : null;
+  const rightRepo = right.repo ? (canonicalGitRepoUrl(right.repo) ?? right.repo) : null;
+  return leftRepo === rightRepo && (left.branch ?? "main") === (right.branch ?? "main");
+}
+
+export type ContextTreeIoCleanupEvaluation = {
+  /** Nothing in the cleanup scope is undecided and no binding-dependent skip blocks the delete. */
+  drained: boolean;
+  /** Candidates decided (io rows or skip rows persisted) by this evaluation round. */
+  decidedEvents: number;
+  /** A binding-dependent skip row still blocks cleanup until a rebind re-judges it. */
+  bindingDependentSkip: boolean;
+};
+
+/**
+ * Decide one bounded slice of pending Context Tree IO candidates for one agent
+ * (optionally one chat) before session cleanup deletes their `session_events`
+ * rows. The evaluation is bounded by the same per-run defaults as the
+ * background tick, so callers that must drain a backlog loop on the result:
+ * `decidedEvents > 0` means the round made progress, `drained` means nothing
+ * is left to decide, and `bindingDependentSkip` means no amount of further
+ * evaluation can help until the Context Tree binding changes.
+ */
+export async function evaluatePendingContextTreeIoBeforeCleanup(
+  db: Database,
+  input: { agentId: string; organizationId?: string; chatId?: string; runtimeProvider?: string },
+): Promise<ContextTreeIoCleanupEvaluation> {
+  let organizationId = input.organizationId;
+  if (!organizationId) {
+    const [agent] = await db
+      .select({ organizationId: agents.organizationId })
+      .from(agents)
+      .where(eq(agents.uuid, input.agentId))
+      .limit(1);
+    if (!agent) return { drained: true, decidedEvents: 0, bindingDependentSkip: false };
+    organizationId = agent.organizationId;
+  }
+  const now = new Date();
+  const since = new Date(now.getTime() - CONTEXT_TREE_IO_BACKFILL_WINDOW_DAYS * DAY_MS);
+  const scope = {
+    agentId: input.agentId,
+    ...(input.chatId ? { chatId: input.chatId } : {}),
+  };
+  const hasPending = async (target: Database) =>
+    (await selectPendingCandidates(target, organizationId, since, 1, undefined, scope)).length > 0;
+  const hasBindingDependentSkip = async (target: Database) =>
+    (
+      await target
+        .select({ sourceSessionEventId: contextTreeIoSkippedEvents.sourceSessionEventId })
+        .from(contextTreeIoSkippedEvents)
+        .where(
+          and(
+            eq(contextTreeIoSkippedEvents.organizationId, organizationId),
+            eq(contextTreeIoSkippedEvents.agentId, input.agentId),
+            ...(input.chatId ? [eq(contextTreeIoSkippedEvents.chatId, input.chatId)] : []),
+            inArray(contextTreeIoSkippedEvents.reason, BINDING_DEPENDENT_SKIP_REASONS),
+          ),
+        )
+        .limit(1)
+    ).length > 0;
+  if (!(await hasPending(db))) {
+    const bindingDependentSkip = await hasBindingDependentSkip(db);
+    return { drained: !bindingDependentSkip, decidedEvents: 0, bindingDependentSkip };
+  }
+  const evaluated = await evaluateContextTreeIoSessionEvents(db, {
+    organizationId,
+    ...scope,
+    now,
+    ...(input.runtimeProvider ? { runtimeProvider: input.runtimeProvider } : {}),
+  });
+  const pending = await hasPending(db);
+  const bindingDependentSkip = await hasBindingDependentSkip(db);
+  return {
+    drained: !pending && !bindingDependentSkip,
+    decidedEvents: evaluated.evaluatedEvents,
+    bindingDependentSkip,
+  };
+}
+
+export type RejudgeRetainedContextTreeIoResult = {
+  /** Retained skip rows whose source event was still present. */
+  rejudged: number;
+  /** Source events recorded as Context Tree IO and consumed. */
+  recorded: number;
+  /** Source events that stayed on a re-judgeable skip for a later rebind. */
+  retained: number;
+  /** Source events re-judged to a terminal skip and consumed. */
+  terminal: number;
+  /** Retained skip rows dropped because their source event was already gone. */
+  droppedDangling: number;
+};
+
+/**
+ * Re-judge every re-judgeable skip row of one organization against a new
+ * Context Tree binding, inside the caller's settings transaction.
+ *
+ * A source event that is still in `session_events` is re-classified with the
+ * same decision logic as the live/background paths:
+ * - recordable, evicted session: write `context_tree_io_events`, consume the
+ *   source and skip rows (visibility never returns);
+ * - recordable, live session: write `context_tree_io_events`, drop the skip
+ *   row, keep the source row and its visibility;
+ * - re-judgeable skip: update the skip reason and keep the source row hidden;
+ * - terminal skip: update the skip reason; consume the source row only for an
+ *   evicted session (a live session keeps its history).
+ * Retained skip rows whose source row is gone can never be re-judged and are
+ * dropped.
+ */
+export async function rejudgeRetainedContextTreeIoForOrganization(
+  db: Database,
+  organizationId: string,
+  binding: ContextTreeIoBinding | null,
+  options: { now?: Date } = {},
+): Promise<RejudgeRetainedContextTreeIoResult> {
+  const now = options.now ?? new Date();
+  const result: RejudgeRetainedContextTreeIoResult = {
+    rejudged: 0,
+    recorded: 0,
+    retained: 0,
+    terminal: 0,
+    droppedDangling: 0,
+  };
+
+  const rows = await db
+    .select({
+      sourceSessionEventId: contextTreeIoSkippedEvents.sourceSessionEventId,
+      runtimeProvider: contextTreeIoSkippedEvents.runtimeProvider,
+      agentId: sessionEvents.agentId,
+      chatId: sessionEvents.chatId,
+      kind: sessionEvents.kind,
+      payload: sessionEvents.payload,
+      createdAt: sessionEvents.createdAt,
+      sessionEvicted: sql<boolean>`${evictedSessionExistsSql(
+        sql`${sessionEvents.agentId}`,
+        sql`${sessionEvents.chatId}`,
+      )}`,
+    })
+    .from(contextTreeIoSkippedEvents)
+    .innerJoin(sessionEvents, eq(sessionEvents.id, contextTreeIoSkippedEvents.sourceSessionEventId))
+    .where(
+      and(
+        eq(contextTreeIoSkippedEvents.organizationId, organizationId),
+        inArray(contextTreeIoSkippedEvents.reason, RETAINED_SOURCE_SKIP_REASONS),
+      ),
+    );
+
+  const dangling = await db
+    .delete(contextTreeIoSkippedEvents)
+    .where(
+      and(
+        eq(contextTreeIoSkippedEvents.organizationId, organizationId),
+        inArray(contextTreeIoSkippedEvents.reason, RETAINED_SOURCE_SKIP_REASONS),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${sessionEvents}
+          WHERE ${sessionEvents.id} = ${contextTreeIoSkippedEvents.sourceSessionEventId}
+        )`,
+      ),
+    )
+    .returning({ sourceSessionEventId: contextTreeIoSkippedEvents.sourceSessionEventId });
+  result.droppedDangling = dangling.length;
+
+  if (rows.length === 0) return result;
+
+  const chatIds = [...new Set(rows.map((row) => row.chatId))];
+  const chatRows = await db
+    .select({ id: chats.id, organizationId: chats.organizationId })
+    .from(chats)
+    .where(inArray(chats.id, chatIds));
+  const inOrgChatIds = new Set(chatRows.filter((row) => row.organizationId === organizationId).map((row) => row.id));
+  const bindingBranch = binding?.branch ?? "main";
+
+  const ioRows: Array<typeof contextTreeIoEvents.$inferInsert> = [];
+  const consumedSourceIds: string[] = [];
+  const consumedSkipIds: string[] = [];
+  const skipUpdates: Array<{ sourceSessionEventId: string; reason: ContextTreeIoSkipReason; toolName: string | null }> =
+    [];
+
+  for (const row of rows) {
+    result.rejudged += 1;
+    const sessionEvicted = row.sessionEvicted === true;
+    const parsed = sessionEventSchema.safeParse({ kind: row.kind, payload: row.payload });
+    const event = parsed.success ? parsed.data : null;
+    const toolName = event ? toolNameOf(event) : null;
+    const decision: InternalContextTreeIoDecision = event
+      ? buildContextTreeIoDecision({
+          event,
+          runtimeProvider: row.runtimeProvider,
+          bindingRepo: binding?.repo,
+          bindingBranch,
+          chatInOrg: inOrgChatIds.has(row.chatId),
+        })
+      : { recordable: false, reason: "event_kind_not_io" };
+
+    if (!decision.recordable) {
+      const stillRetained = RETAINED_SOURCE_SKIP_REASONS.includes(decision.reason);
+      if (stillRetained) result.retained += 1;
+      else result.terminal += 1;
+      skipUpdates.push({ sourceSessionEventId: row.sourceSessionEventId, reason: decision.reason, toolName });
+      if (!stillRetained && sessionEvicted) consumedSourceIds.push(row.sourceSessionEventId);
+      continue;
+    }
+
+    result.recorded += 1;
+    ioRows.push(
+      ...buildContextTreeIoEventRows({
+        organizationId,
+        agentId: row.agentId,
+        chatId: row.chatId,
+        runtimeProvider: row.runtimeProvider,
+        sessionEventId: row.sourceSessionEventId,
+        createdAt: row.createdAt,
+        decision,
+      }),
+    );
+    if (sessionEvicted) consumedSourceIds.push(row.sourceSessionEventId);
+    consumedSkipIds.push(row.sourceSessionEventId);
+  }
+
+  if (ioRows.length > 0) {
+    await db
+      .insert(contextTreeIoEvents)
+      .values(ioRows)
+      .onConflictDoNothing({
+        target: [contextTreeIoEvents.sourceSessionEventId, contextTreeIoEvents.sourceIndex],
+      });
+  }
+
+  if (skipUpdates.length > 0) {
+    const values = sql.join(
+      skipUpdates.map(
+        (update) =>
+          sql`(${update.sourceSessionEventId}::text, ${update.reason}::text, ${update.toolName}::text, ${now.toISOString()}::timestamptz)`,
+      ),
+      sql`, `,
+    );
+    await db.execute(sql`
+      UPDATE context_tree_io_skipped_events AS skipped
+         SET reason = update_row.reason,
+             tool_name = COALESCE(update_row.tool_name, skipped.tool_name),
+             decided_at = update_row.decided_at
+        FROM (VALUES ${values}) AS update_row(source_session_event_id, reason, tool_name, decided_at)
+       WHERE skipped.source_session_event_id = update_row.source_session_event_id
+    `);
+  }
+
+  if (consumedSkipIds.length > 0) {
+    await db
+      .delete(contextTreeIoSkippedEvents)
+      .where(inArray(contextTreeIoSkippedEvents.sourceSessionEventId, consumedSkipIds));
+  }
+
+  if (consumedSourceIds.length > 0) {
+    await db.delete(sessionEvents).where(inArray(sessionEvents.id, consumedSourceIds));
+  }
+
+  return result;
 }
 
 function allEventsSql(organizationId: string, sinceIso: string) {
@@ -962,9 +1662,12 @@ export async function reconcileContextTreeWrites(
   const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
   const sinceIso = since.toISOString();
   if (options.backfillSessionEvents !== false) {
-    await timeWithSink(options.timing, "write_reconcile_backfill", () =>
-      backfillContextTreeIoSessionEvents(db, organizationId, since, options),
-    );
+    await evaluateContextTreeIoSessionEvents(db, {
+      organizationId,
+      windowDays,
+      timing: options.timing,
+      ...(options.contextTreeBinding ? { contextTreeBinding: options.contextTreeBinding } : {}),
+    });
   }
 
   const writeRows = await timeWithSink(options.timing, "write_reconcile_query", () =>
@@ -1074,9 +1777,12 @@ export async function summarizeContextTreeIo(
   const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
   const sinceIso = since.toISOString();
   if (options.backfillSessionEvents !== false) {
-    await timeWithSink(options.timing, "io_backfill", () =>
-      backfillContextTreeIoSessionEvents(db, organizationId, since, options),
-    );
+    await evaluateContextTreeIoSessionEvents(db, {
+      organizationId,
+      windowDays,
+      timing: options.timing,
+      ...(options.contextTreeBinding ? { contextTreeBinding: options.contextTreeBinding } : {}),
+    });
   }
 
   const countRows = await timeWithSink(options.timing, "io_counts", () =>
@@ -1250,11 +1956,9 @@ export async function buildContextTreeIoSummary(
   viewer?: ContextTreeIoViewer,
   options: ContextTreeIoSummaryOptions = {},
 ): Promise<ContextTreeIoSummary> {
-  const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
-  await timeWithSink(options.timing, "io_backfill", () =>
-    backfillContextTreeIoSessionEvents(db, organizationId, since, options),
-  );
-  const downstreamOptions = { ...options, backfillSessionEvents: false };
+  // Read-only by contract: evaluation runs in the background task, never on
+  // a snapshot GET. See `evaluateContextTreeIoSessionEvents`.
+  const downstreamOptions: ContextTreeIoSummaryOptions = { ...options, backfillSessionEvents: false };
   const io = await summarizeContextTreeIo(db, organizationId, windowDays, viewer, downstreamOptions);
   const writes = await timeWithSink(options.timing, "write_reconcile", () =>
     reconcileContextTreeWrites(db, organizationId, windowDays, gitWrites, downstreamOptions),
