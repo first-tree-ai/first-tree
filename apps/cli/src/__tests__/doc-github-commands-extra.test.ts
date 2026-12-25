@@ -515,10 +515,9 @@ describe("doc command actions", () => {
     const first = docSummary({ id: "doc_1", slug: "one", title: "One" });
     const second = docSummary({ id: "doc_2", slug: "two", title: "Two", status: "approved" });
     const sdk = {
-      getDoc: vi
-        .fn()
-        .mockResolvedValueOnce({ version: { content: "# One\n" } })
-        .mockResolvedValueOnce({ version: { content: "# Two\n" } }),
+      getDoc: vi.fn(async (id: string) => ({
+        version: { content: id === "doc_1" ? "# One\n" : "# Two\n" },
+      })),
       listDocs: vi
         .fn()
         .mockResolvedValueOnce({ items: [first], nextCursor: "page-2" })
@@ -548,7 +547,7 @@ describe("doc command actions", () => {
       await expect(readFile(join(outDir, "one.md"), "utf8")).resolves.toBe("# One\n");
       await expect(readFile(join(outDir, "two.md"), "utf8")).resolves.toBe("# Two\n");
       await expect(readFile(join(outDir, "manifest.json"), "utf8")).resolves.toContain('"slug": "one"');
-      expect(outputMocks.success.mock.calls.at(-1)?.[0]).toEqual({ exported: 2, dir: outDir });
+      expect(outputMocks.success.mock.calls.at(-1)?.[0]).toEqual({ exported: 2, failed: 0, dir: outDir });
 
       const blocked = join(base, "blocked-file");
       await writeFile(blocked, "not a directory", "utf8");
@@ -556,11 +555,19 @@ describe("doc command actions", () => {
         "DIR_UNWRITABLE",
       );
 
-      sdk.getDoc.mockRejectedValueOnce(new Error("download failed"));
+      sdk.getDoc.mockRejectedValue(new Error("download failed"));
       sdk.listDocs.mockResolvedValueOnce({ items: [first], nextCursor: null });
-      await expect(subcommand(root, "export").parseAsync([join(base, "sdk-fails")], { from: "user" })).rejects.toThrow(
-        "download failed",
+      const failDir = join(base, "sdk-fails");
+      await expect(subcommand(root, "export").parseAsync([failDir], { from: "user" })).rejects.toThrow(
+        "DOC_EXPORT_FAILED",
       );
+      // An incomplete export publishes no authoritative manifest; entries stay under .partial names.
+      await expect(readFile(join(failDir, "manifest.json"), "utf8")).rejects.toThrow();
+      const failManifest: unknown = JSON.parse(await readFile(join(failDir, "manifest.json.partial"), "utf8"));
+      expect(failManifest).toEqual([]);
+      await expect(readFile(join(failDir, "manifest.failures.json"), "utf8")).rejects.toThrow();
+      const failures = JSON.parse(await readFile(join(failDir, "manifest.failures.json.partial"), "utf8"));
+      expect(failures).toEqual([expect.objectContaining({ id: "doc_1", slug: "one" })]);
     } finally {
       await rm(base, { recursive: true, force: true });
     }
