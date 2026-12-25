@@ -45,7 +45,7 @@ describe("WS client reconnect race — late onClose must not clobber a fresh sta
   let humanAgentUuid: string;
   let orgId: string;
   let role: string;
-  const jwtSecret = process.env.JWT_SECRET ?? "test-jwt-secret-key-for-vitest";
+  const jwtSecret = process.env.JWT_SECRET ?? "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q";
 
   async function signAccess(): Promise<string> {
     const secret = new TextEncoder().encode(jwtSecret);

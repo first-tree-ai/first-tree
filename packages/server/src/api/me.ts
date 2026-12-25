@@ -119,7 +119,12 @@ export async function meRoutes(app: FastifyInstance): Promise<void> {
   app.post("/me/context-activation/session-candidate/validate", contextActivationRouteOptions, async (request) => {
     const { userId } = requireUser(request);
     const input = contextSessionCandidateValidateRequestSchema.parse(request.body);
-    const candidate = await verifyContextSessionCandidate(app.config.secrets.jwtSecret, userId, input.receipt);
+    const candidate = await verifyContextSessionCandidate(
+      app.config.secrets.jwtSecret,
+      userId,
+      input.receipt,
+      app.config.secrets.jwtPreviousSecret,
+    );
     if (candidate.provider !== input.provider || JSON.stringify(candidate.project) !== JSON.stringify(input.project)) {
       throw new ForbiddenError("The Context session candidate does not match this provider/project handoff.");
     }

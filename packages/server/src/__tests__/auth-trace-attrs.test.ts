@@ -20,7 +20,7 @@ import { exchangeConnectToken, refreshAccessToken } from "../services/auth/token
 // sentinel never gets dereferenced.
 const NEVER_USED_DB = null as unknown as Database;
 
-const SECRET = "test-jwt-secret-key-for-vitest";
+const SECRET = "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q";
 const WRONG_SECRET = "this-is-the-wrong-secret-key-on-purpose";
 const EXPIRIES = { accessTokenExpiry: "30m", refreshTokenExpiry: "30d", connectTokenExpiry: "10m" };
 

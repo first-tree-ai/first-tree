@@ -31,7 +31,7 @@ import { uuidv7 } from "../uuid.js";
 export const INVALID_BCRYPT_PLACEHOLDER = `$2b$04$${"x".repeat(22)}${"y".repeat(31)}`;
 
 const DEFAULT_TEST_PASSWORD = "testpassword123";
-const TEST_JWT_SECRET = "test-jwt-secret-key-for-vitest";
+export const TEST_JWT_SECRET = "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q";
 
 /**
  * Cache the bcrypt hash for the default test password so we only pay the
@@ -81,6 +81,10 @@ export type CreateTestAppOptions = {
   oidc?: Config["oidc"];
   /** Document review (docloop) routes. Defaults to enabled in tests. */
   docsEnabled?: boolean;
+  /** Override the operator JWT signing secret (defaults to a valid 32-byte fixture). */
+  jwtSecret?: string;
+  /** Optional previous JWT secret to exercise the rotation verification window. */
+  jwtPreviousSecret?: string;
   /** Shutdown time (FIRST_TREE_SUNSET_AT). Unset by default. */
   sunsetAt?: string;
   growthLandingPagesEnabled?: boolean;
@@ -171,7 +175,8 @@ export async function createTestApp(opts: CreateTestAppOptions = {}): Promise<Fa
       root: "/tmp/first-tree-test-workspaces",
     },
     secrets: {
-      jwtSecret: process.env.JWT_SECRET ?? "test-jwt-secret-key-for-vitest",
+      jwtSecret: opts.jwtSecret ?? process.env.JWT_SECRET ?? "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q",
+      jwtPreviousSecret: opts.jwtPreviousSecret,
       encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     },
     auth: {

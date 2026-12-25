@@ -2,8 +2,9 @@ import {
   type ContextSessionCandidateIssueRequest,
   contextSessionCandidateIssueRequestSchema,
 } from "@first-tree/shared";
-import { jwtVerify, SignJWT } from "jose";
+import { SignJWT } from "jose";
 import { UnauthorizedError } from "../../errors.js";
+import { encodeJwtSecret, verifyJwtWithRotation } from "../auth/jwt-secret.js";
 
 const TOKEN_TYPE = "context_session_candidate";
 const TOKEN_TTL = "24h";
@@ -24,25 +25,26 @@ export async function issueContextSessionCandidate(
     .setSubject(userId)
     .setIssuedAt()
     .setExpirationTime(TOKEN_TTL)
-    .sign(new TextEncoder().encode(jwtSecret));
+    .sign(encodeJwtSecret(jwtSecret));
 }
 
 export async function verifyContextSessionCandidate(
   jwtSecret: string,
   userId: string,
   receipt: string,
+  jwtPreviousSecret?: string,
 ): Promise<ContextSessionCandidateIssueRequest> {
   try {
-    const verified = await jwtVerify(receipt, new TextEncoder().encode(jwtSecret), {
+    const payload = await verifyJwtWithRotation(receipt, jwtSecret, jwtPreviousSecret, {
       algorithms: ["HS256"],
       subject: userId,
     });
-    if (verified.payload.type !== TOKEN_TYPE) throw new Error("wrong token type");
+    if (payload.type !== TOKEN_TYPE) throw new Error("wrong token type");
     return contextSessionCandidateIssueRequestSchema.parse({
       schemaVersion: 1,
-      provider: verified.payload.provider,
-      project: verified.payload.project,
-      organizationId: verified.payload.organizationId,
+      provider: payload.provider,
+      project: payload.project,
+      organizationId: payload.organizationId,
     });
   } catch (error) {
     throw new UnauthorizedError("Invalid or expired Context session candidate receipt.", {

@@ -150,6 +150,19 @@ FIRST_TREE_CHANNEL=dev
 The local `dev` channel can auto-generate `FIRST_TREE_JWT_SECRET` and
 `FIRST_TREE_ENCRYPTION_KEY` when they are omitted. Set stable values only when
 you need tokens or encrypted local rows to survive config regeneration.
+`FIRST_TREE_JWT_SECRET` is used verbatim as the HS256 signing key (its UTF-8
+bytes). To boot, it must be a well-formed encoding of at least 32 random
+bytes — canonical unpadded base64url (43+ chars) or hex (64+ chars, upper or
+lower case); `openssl rand -hex 32` is the easiest way to generate one.
+Weak/default, well-known passphrase, low-entropy, too-short, or invalidly
+encoded values fail boot. Rotation is two-phase: first set
+`FIRST_TREE_JWT_PREVIOUS_SECRET` to the new secret while
+`FIRST_TREE_JWT_SECRET` stays on the old value and roll the replicas, then
+swap them so signing uses the new secret and the old one stays available for
+verification until its tokens expire (the two must differ; same rules; see
+[docs/cli-reference.md](docs/cli-reference.md)). Deployments whose current key
+the boot guard rejects must first switch to a compliant
+`FIRST_TREE_JWT_SECRET` — the old value cannot be placed in the previous slot.
 
 The Vite web dev server proxies `/api/v1` to
 `http://localhost:8000` by default. If your server is on another port or host,

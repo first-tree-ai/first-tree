@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { signOAuthState, verifyOAuthState } from "../services/auth/oauth/state.js";
 
-const SECRET = "test-jwt-secret-key-for-vitest";
+const SECRET = "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q";
+const PREVIOUS_SECRET = "Z9x8C7v6B5n4M3k2J1h0G9f8D7s6A5p4O3i2U1y0T9r8";
 
 describe("OAuth state JWT", () => {
   it("round-trips a fresh state token", async () => {
@@ -73,6 +74,25 @@ describe("OAuth state JWT", () => {
   it("rejects a state token signed with a different secret", async () => {
     const { token, nonce } = await signOAuthState(SECRET, "/welcome");
     await expect(verifyOAuthState(`${SECRET}-other`, token, nonce)).rejects.toThrow();
+  });
+
+  it("accepts a state token signed with the previous secret during the rotation window", async () => {
+    const { token, nonce } = await signOAuthState(PREVIOUS_SECRET, "/settings/integrations/github", {
+      provider: "github",
+      targetOrganizationId: "01961234-aaaa-7000-8000-000000000001",
+    });
+    await expect(verifyOAuthState(SECRET, token, nonce)).rejects.toThrow("Invalid or expired OAuth state");
+    await expect(verifyOAuthState(SECRET, token, nonce, PREVIOUS_SECRET)).resolves.toMatchObject({
+      next: "/settings/integrations/github",
+      provider: "github",
+      targetOrganizationId: "01961234-aaaa-7000-8000-000000000001",
+    });
+  });
+
+  it("signs new state tokens with the current secret only", async () => {
+    const { token, nonce } = await signOAuthState(SECRET, "/welcome");
+    await expect(verifyOAuthState(SECRET, token, nonce, PREVIOUS_SECRET)).resolves.toMatchObject({ next: "/welcome" });
+    await expect(verifyOAuthState(PREVIOUS_SECRET, token, nonce)).rejects.toThrow("Invalid or expired OAuth state");
   });
 
   it("rejects when the cookie nonce is missing", async () => {

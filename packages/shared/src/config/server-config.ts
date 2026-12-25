@@ -92,10 +92,29 @@ function serverSecretOptions(env: string, auto: string, autoGenerateSecrets: boo
 
 function serverSecretFields(autoGenerateSecrets: boolean) {
   return {
+    /**
+     * Operator JWT signing secret shared by access, refresh, connect,
+     * agent-outbox, and OAuth-state tokens. Must encode at least 32 random
+     * bytes as unpadded base64url (43+ chars) or hex (64+ chars); the server
+     * boot guard rejects weak/default, low-entropy, too-short, and invalidly
+     * encoded values. Used directly as the HS256 key bytes.
+     */
     jwtSecret: field(
       z.string().min(1),
       serverSecretOptions("FIRST_TREE_JWT_SECRET", "random:base64url:32", autoGenerateSecrets),
     ),
+    /**
+     * Optional previous JWT secret kept for verification only during a
+     * controlled rotation window. New tokens are always signed with
+     * `jwtSecret`; tokens already issued under this value remain valid until
+     * they expire. Subject to the same encoding and strength checks as
+     * `jwtSecret`. Never auto-generated; remove it after the longest token
+     * lifetime (default refresh token: 30 days) has elapsed.
+     */
+    jwtPreviousSecret: field(optionalTrimmedStringSchema, {
+      env: "FIRST_TREE_JWT_PREVIOUS_SECRET",
+      secret: true,
+    }),
     encryptionKey: field(
       z.string().min(1),
       serverSecretOptions("FIRST_TREE_ENCRYPTION_KEY", "random:hex:32", autoGenerateSecrets),

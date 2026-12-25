@@ -90,7 +90,7 @@ function routeHarness(
     commandVersion: () => "test-version",
     config: {
       inbox: { maxInFlightPerAgent: 1, maxInFlightPerAgentChat: 1, ...inbox },
-      secrets: { jwtSecret: "test-jwt-secret-key-for-vitest" },
+      secrets: { jwtSecret: "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q" },
     },
     db,
     get: vi.fn((_path: string, _options: unknown, routeHandler: WsHandler) => {
@@ -114,7 +114,7 @@ async function signAccess(payload: Record<string, unknown> = {}): Promise<string
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt(now);
   if (!("exp" in payload)) jwt.setExpirationTime(now + 300);
-  return jwt.sign(new TextEncoder().encode("test-jwt-secret-key-for-vitest"));
+  return jwt.sign(new TextEncoder().encode("q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q"));
 }
 
 async function emitMessage(socket: FakeSocket, frame: unknown): Promise<void> {

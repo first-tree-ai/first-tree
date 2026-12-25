@@ -435,7 +435,7 @@ export async function buildApp(config: Config, options: BuildAppOptions = {}) {
   app.addHook("onSend", bodyCaptureOnSendHook);
 
   // Auth hooks
-  const userAuth = userAuthHook(db, config.secrets.jwtSecret);
+  const userAuth = userAuthHook(db, config.secrets.jwtSecret, config.secrets.jwtPreviousSecret);
   const agentSelector = agentSelectorHook(db);
 
   // Helper: build a user-authenticated plugin scope. Each scope mounts:
@@ -638,7 +638,9 @@ export async function buildApp(config: Config, options: BuildAppOptions = {}) {
       );
 
       // ── Class B — Admin WS (mounted separately because of the websocket plugin scope) ─
-      await api.register(orgWsRoutes(notifier, config.secrets.jwtSecret), { prefix: "/orgs/:orgId/ws" });
+      await api.register(orgWsRoutes(notifier, config.secrets.jwtSecret, config.secrets.jwtPreviousSecret), {
+        prefix: "/orgs/:orgId/ws",
+      });
 
       // ── Class C — resource-scoped (`/agents/:uuid`, `/chats/:chatId`, …) ─
       await api.register(

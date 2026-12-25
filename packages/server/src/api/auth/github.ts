@@ -165,7 +165,12 @@ export async function githubOauthRoutes(app: FastifyInstance): Promise<void> {
     let targetIdentityId: string | null = null;
     let verified: Awaited<ReturnType<typeof verifyOAuthState>>;
     try {
-      verified = await verifyOAuthState(app.config.secrets.jwtSecret, state, cookieNonce);
+      verified = await verifyOAuthState(
+        app.config.secrets.jwtSecret,
+        state,
+        cookieNonce,
+        app.config.secrets.jwtPreviousSecret,
+      );
       next = verified.next;
       targetOrganizationId = verified.targetOrganizationId ?? null;
       kickoffUserId = verified.kickoffUserId ?? null;

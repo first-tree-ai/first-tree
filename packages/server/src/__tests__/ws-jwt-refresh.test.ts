@@ -17,7 +17,7 @@ describe("WS auth expiry — server push auth:expired + reconnect with fresh JWT
   let adminMemberId: string;
   let adminOrgId: string;
   let adminRole: string;
-  const jwtSecret = process.env.JWT_SECRET ?? "test-jwt-secret-key-for-vitest";
+  const jwtSecret = process.env.JWT_SECRET ?? "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q";
 
   async function signJwt(expSecondsFromNow: number): Promise<string> {
     const secret = new TextEncoder().encode(jwtSecret);

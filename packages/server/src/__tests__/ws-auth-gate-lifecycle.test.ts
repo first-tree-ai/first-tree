@@ -204,16 +204,16 @@ async function waitForLookupStarted(lookup: DeferredLookup): Promise<void> {
   }
 }
 
-async function signAccessToken(expSecondsFromNow = 3600): Promise<string> {
+async function signAccessToken(expSecondsFromNow = 3600, secret: Uint8Array = jwtSecretBytes): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({ sub: TEST_USER_ID, type: "access", organizationId: "org-gate-test" })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt(now)
     .setExpirationTime(now + expSecondsFromNow)
-    .sign(jwtSecretBytes);
+    .sign(secret);
 }
 
-function createGate(socket: FakeSocket, app: FakeApp, fakeContext: FakeContext) {
+function createGate(socket: FakeSocket, app: FakeApp, fakeContext: FakeContext, previousSecretBytes?: Uint8Array) {
   // Casts are unavoidable: the gate is exercised against a minimal scripted
   // harness instead of booting Fastify + a database.
   return createClientWsAuthGate(
@@ -221,6 +221,7 @@ function createGate(socket: FakeSocket, app: FakeApp, fakeContext: FakeContext) 
     socket as never,
     jwtSecretBytes,
     fakeContext.context as never,
+    previousSecretBytes,
   );
 }
 
@@ -231,6 +232,25 @@ describe("client WS auth gate — single attempt and terminal state", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("accepts a previous-secret access token during the rotation window", async () => {
+    const previousSecretBytes = new TextEncoder().encode("Z9x8C7v6B5n4M3k2J1h0G9f8D7s6A5p4O3i2U1y0T9r8");
+    const socket = createFakeSocket();
+    const lookup = createDeferredLookup();
+    const app = createFakeApp(lookup);
+    const fakeContext = createFakeContext();
+    const gate = createGate(socket, app, fakeContext, previousSecretBytes);
+    gate.start();
+
+    const token = await signAccessToken(3600, previousSecretBytes);
+    const pending = gate.handle({ type: "auth", token }, "auth");
+    await waitForLookupStarted(lookup);
+    lookup.resolve([{ id: TEST_USER_ID, status: "active" }]);
+    await pending;
+
+    expect(fakeContext.state.authentications).toBe(1);
+    expect(socket.sent.filter((frame) => frame.type === "auth:ok")).toHaveLength(1);
   });
 
   it("verifies only once when duplicate auth frames arrive during a slow lookup", async () => {

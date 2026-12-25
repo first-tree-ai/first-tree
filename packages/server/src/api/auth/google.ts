@@ -75,7 +75,12 @@ export async function googleOauthRoutes(app: FastifyInstance): Promise<void> {
     );
     let verified: Awaited<ReturnType<typeof verifyOAuthState>>;
     try {
-      verified = await verifyOAuthState(app.config.secrets.jwtSecret, state, cookieNonce);
+      verified = await verifyOAuthState(
+        app.config.secrets.jwtSecret,
+        state,
+        cookieNonce,
+        app.config.secrets.jwtPreviousSecret,
+      );
     } catch (error) {
       app.log.warn({ err: error, event: "oauth.callback_rejected", provider: "google" }, "OAuth state rejected");
       return redirectError(reply, "state-expired");

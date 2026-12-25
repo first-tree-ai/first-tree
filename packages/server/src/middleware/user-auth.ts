@@ -1,11 +1,11 @@
 import { AGENT_SELECTOR_HEADER } from "@first-tree/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { jwtVerify } from "jose";
 import type { Database } from "../db/connection.js";
 import { users } from "../db/schema/users.js";
 import { UnauthorizedError } from "../errors.js";
 import { classifyJoseError, decodeJwtForTrace, untrustedAttrs } from "../observability/jwt-trace.js";
+import { verifyJwtWithRotation } from "../services/auth/jwt-secret.js";
 
 /**
  * Replaces `memberAuthHook`. Verifies the JWT, confirms the user is still
@@ -17,9 +17,7 @@ import { classifyJoseError, decodeJwtForTrace, untrustedAttrs } from "../observa
  * `memberId / organizationId / role` continue to validate, because we only
  * read `sub` and `type`. The extra fields are ignored.
  */
-export function userAuthHook(db: Database, jwtSecret: string) {
-  const secret = new TextEncoder().encode(jwtSecret);
-
+export function userAuthHook(db: Database, jwtSecret: string, jwtPreviousSecret?: string) {
   return async (request: FastifyRequest, _reply: FastifyReply): Promise<void> => {
     const header = request.headers.authorization;
     if (!header?.startsWith("Bearer ")) {
@@ -32,7 +30,7 @@ export function userAuthHook(db: Database, jwtSecret: string) {
 
     let payload: { sub?: string; type?: string; agentId?: unknown; chatId?: unknown };
     try {
-      const { payload: p } = await jwtVerify(token, secret);
+      const p = await verifyJwtWithRotation(token, jwtSecret, jwtPreviousSecret);
       payload = p as typeof payload & { agentId?: unknown; chatId?: unknown };
     } catch (err) {
       // see jwt-trace.ts for the trace-only safety contract

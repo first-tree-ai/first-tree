@@ -29,7 +29,8 @@ const baseConfig: Config = {
   server: { port: 0, host: "127.0.0.1", publicUrl: undefined },
   workspace: { root: "/tmp/first-tree-test-workspaces" },
   secrets: {
-    jwtSecret: "test-jwt-secret-key-for-vitest",
+    jwtSecret: "q1W2e3R4t5Y6u7I8o9P0aS1dF2gH3jK4l5M6n7O8p9Q",
+    jwtPreviousSecret: undefined,
     encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   },
   auth: { accessTokenExpiry: "30m", refreshTokenExpiry: "30d", connectTokenExpiry: "10m" },
